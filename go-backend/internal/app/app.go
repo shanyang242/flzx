@@ -1,0 +1,81 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"go-backend/internal/config"
+	httpserver "go-backend/internal/http"
+	"go-backend/internal/http/handler"
+	"go-backend/internal/store/repo"
+)
+
+type App struct {
+	cfg    config.Config
+	server *http.Server
+	repo   *repo.Repository
+	h      *handler.Handler
+}
+
+// OpenRepository opens the SQLite database the config points at.
+// It fails fast when legacy PostgreSQL settings (DB_TYPE != sqlite or a
+// non-empty DATABASE_URL) are present so upgraded PostgreSQL deployments never
+// silently fall back to an empty or stale SQLite file.
+func OpenRepository(cfg config.Config) (*repo.Repository, error) {
+	switch strings.ToLower(strings.TrimSpace(cfg.DBType)) {
+	case "", "sqlite":
+		if strings.TrimSpace(cfg.DatabaseURL) != "" {
+			return nil, fmt.Errorf("DATABASE_URL is configured, but PostgreSQL is no longer supported; refusing to open SQLite (%s) until data is migrated and DATABASE_URL is cleared", cfg.DBPath)
+		}
+		r, err := repo.Open(cfg.DBPath)
+		if err != nil {
+			return nil, fmt.Errorf("open sqlite: %w", err)
+		}
+		return r, nil
+	default:
+		return nil, fmt.Errorf("unsupported DB_TYPE %q: PostgreSQL is no longer supported; migrate existing data to SQLite and set DB_TYPE=sqlite (and clear DATABASE_URL) before starting", cfg.DBType)
+	}
+}
+
+func New(cfg config.Config) (*App, error) {
+	r, err := OpenRepository(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	h := handler.New(r, cfg.JWTSecret)
+	router := httpserver.NewRouter(h, cfg.JWTSecret)
+
+	s := &http.Server{
+		Addr:              cfg.Addr,
+		Handler:           router,
+		ReadTimeout:       30 * time.Second,
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      5 * time.Minute,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	return &App{cfg: cfg, server: s, repo: r, h: h}, nil
+}
+
+func (a *App) Run() error {
+	if a.h != nil {
+		a.h.StartBackgroundJobs()
+	}
+	return a.server.ListenAndServe()
+}
+
+func (a *App) Shutdown(ctx context.Context) error {
+	if a.h != nil {
+		a.h.StopBackgroundJobs()
+	}
+	shutdownErr := a.server.Shutdown(ctx)
+	closeErr := a.repo.Close()
+	if shutdownErr != nil {
+		return shutdownErr
+	}
+	return closeErr
+}

@@ -1,0 +1,62 @@
+services:
+  backend:
+    image: ghcr.io/shanyang242/flzx-panel-backend:${FLZX_VERSION:-latest}
+    container_name: ${PANEL_BACKEND_CONTAINER:-flzx-panel-backend}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    environment:
+      DB_TYPE: ${DB_TYPE:-sqlite}
+      DB_PATH: /app/data/gost.db
+      DATABASE_URL: ${DATABASE_URL:-}
+      JWT_SECRET: ${JWT_SECRET}
+      SERVER_ADDR: :6365
+      TZ: Asia/Shanghai
+      FLZX_VERSION: ${FLZX_VERSION:-dev}
+    ports:
+      - "${BACKEND_PORT}:6365"
+    volumes:
+      - sqlite_data:/app/data
+    networks:
+      - gost-network
+    stop_grace_period: 30s
+    stop_signal: SIGTERM
+    healthcheck:
+      test: ["CMD", "sh", "-c", "wget --no-verbose --tries=1 --spider http://localhost:6365/flow/test || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  frontend:
+    image: ghcr.io/shanyang242/flzx-panel-frontend:${FLZX_VERSION:-latest}
+    container_name: ${PANEL_FRONTEND_CONTAINER:-flzx-panel-frontend}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+    ports:
+      - "${FRONTEND_PORT}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - gost-network
+
+volumes:
+  sqlite_data:
+    name: ${FLZX_SQLITE_VOLUME:-flzx_sqlite_data}
+    driver: local
+
+networks:
+  gost-network:
+    name: ${FLZX_NETWORK:-flzx-network}
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.80.0.0/16

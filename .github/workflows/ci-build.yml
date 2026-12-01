@@ -1,0 +1,145 @@
+name: CI Build Check
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: ['**']
+
+jobs:
+  frontend:
+    name: Build Frontend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: vite-frontend
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Test API skill installer
+        run: node --test ../skills/flyx-api/install.test.cjs
+
+      - name: Install pnpm
+        run: npm install -g pnpm@10.28.1
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm exec eslint .
+
+      - name: Build
+        run: pnpm run build
+
+      # The online demo answers the API from a recording: fail when a page
+      # breaks or asks for something that was never recorded.
+      - name: Check online demo
+        run: |
+          VITE_DEMO=true VITE_BASE=/flzx/demo/ pnpm exec vite build --outDir dist-demo
+          node scripts/demo/check.mjs dist-demo
+
+  backend:
+    name: Build and Test Go Backend
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go-backend
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache-dependency-path: go-backend/go.sum
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "run gofmt -w on the files above"; exit 1; }
+
+      - name: Build
+        run: go build -v ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 ./...
+
+  # Build the backend Docker image (amd64 only, not pushed) and verify the
+  # container starts and responds on its health endpoint.
+  backend-image:
+    name: Backend Docker Image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build backend image
+        run: |
+          docker buildx build \
+            --platform linux/amd64 \
+            --cache-from type=gha,scope=backend-image \
+            --cache-to type=gha,mode=max,scope=backend-image \
+            --load \
+            -t flyx-backend-ci \
+            -f go-backend/Dockerfile \
+            .
+
+      - name: Check backend health endpoint
+        run: |
+          docker run -d --name flyx-backend-ci -p 6365:6365 -e JWT_SECRET=ci-secret flyx-backend-ci
+          ready=0
+          for i in $(seq 1 30); do
+            if [ "$(curl -fsS http://127.0.0.1:6365/flow/test 2>/dev/null || true)" = "test" ]; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "1" ]; then
+            echo "backend did not become ready on /flow/test"; exit 1
+          fi
+          echo "ok: /flow/test responded with test"
+
+      - name: Panel log
+        if: always()
+        run: docker logs flyx-backend-ci 2>&1 | tail -50 || true
+
+  agent:
+    name: Build Agent
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go-gost
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.25'
+          cache-dependency-path: go-gost/go.sum
+
+      - name: Download dependencies
+        run: go mod download
+
+      - name: Build
+        run: go build -v .
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test agent and protocol modules
+        run: |
+          go test ./...
+          cd x && go test ./...
