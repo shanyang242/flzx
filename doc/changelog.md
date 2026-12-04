@@ -4,6 +4,12 @@
 
 完整的提交记录见 [GitHub Releases](https://github.com/shanyang242/flzx/releases)。
 
+## 0.0.1
+
+2026-12-04
+
+test版本
+
 ## 3.11.1
 
 2026-11-30

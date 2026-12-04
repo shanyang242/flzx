@@ -4,7 +4,7 @@ layout: home
 hero:
   name: FLYX
   text: 转发 + 多内核节点面板
-  tagline: 在一个面板里统一管理服务器、多内核节点、中转线路、订阅分发与轻量多用户，支持中英文实时切换
+  tagline: 0.0.1 test版本。在一个面板里统一管理服务器、多内核节点、中转线路、订阅分发与轻量多用户，支持中英文实时切换
   image:
     src: /screenshots/overview.png
     alt: FLYX 控制台概览
