@@ -14,7 +14,7 @@ func TestAgentConfigRequiresPanelAddress(t *testing.T) {
 		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "FLYX_AGENT_ADDR") {
+		if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "FLZX_AGENT_ADDR") {
 			t.Fatalf("config %s: error = %v", raw, err)
 		}
 	}
