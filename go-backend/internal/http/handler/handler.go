@@ -648,7 +648,7 @@ func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	now := time.Now().UnixMilli()
+	values := make(map[string]string, len(payload))
 	for k, v := range payload {
 		key := strings.TrimSpace(k)
 		if key == "" {
@@ -669,10 +669,15 @@ func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if err := h.repo.UpsertConfig(key, value, now); err != nil {
-			response.WriteJSON(w, response.Err(-2, err.Error()))
+		if _, exists := values[key]; exists {
+			response.WriteJSON(w, response.ErrDefault("配置名称重复"))
 			return
 		}
+		values[key] = value
+	}
+	if err := h.repo.UpsertConfigs(values, time.Now().UnixMilli()); err != nil {
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
 	}
 
 	response.WriteJSON(w, response.OKEmpty())

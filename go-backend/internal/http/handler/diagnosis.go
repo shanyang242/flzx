@@ -124,6 +124,10 @@ func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []dia
 	if forward == nil {
 		return "", nil, errForwardNotFound
 	}
+	forward, err := h.prepareForwardForRuntime(forward)
+	if err != nil {
+		return "", nil, err
+	}
 	targets, err := resolveDiagnosisTargets(forward.RemoteAddr)
 	if err != nil {
 		return "", nil, err

@@ -26,6 +26,9 @@ var preferredConfigURL string
 var reportDo = func(ctx context.Context, req *http.Request, timeout time.Duration) (*http.Response, error) {
 	client := &http.Client{
 		Timeout: timeout,
+		// Panel reports carry the node PSK; do not forward them to a redirect
+		// destination (including an HTTPS-to-HTTP downgrade).
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	return client.Do(req.WithContext(ctx))
 }
@@ -67,19 +70,12 @@ func buildReportURLCandidates(addr string, secret string) (upload []string, conf
 		normalizedAddr = strings.TrimSpace(addr)
 	}
 
-	schemes := []string{"https", "http"}
+	scheme := "https"
 	if mappedScheme := mapToHTTPScheme(explicitScheme); mappedScheme == "http" {
-		schemes = []string{"http", "https"}
+		scheme = "http"
 	}
-
-	upload = []string{
-		schemes[0] + "://" + normalizedAddr + "/flow/upload?secret=" + secret,
-		schemes[1] + "://" + normalizedAddr + "/flow/upload?secret=" + secret,
-	}
-	config = []string{
-		schemes[0] + "://" + normalizedAddr + "/flow/config?secret=" + secret,
-		schemes[1] + "://" + normalizedAddr + "/flow/config?secret=" + secret,
-	}
+	upload = []string{scheme + "://" + normalizedAddr + "/flow/upload?secret=" + url.QueryEscape(secret)}
+	config = []string{scheme + "://" + normalizedAddr + "/flow/config?secret=" + url.QueryEscape(secret)}
 	return upload, config
 }
 

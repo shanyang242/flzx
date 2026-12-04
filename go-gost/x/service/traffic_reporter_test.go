@@ -7,6 +7,7 @@ import (
 	"github.com/go-gost/x/config"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,142 +15,85 @@ import (
 	"time"
 )
 
-func TestBuildReportURLCandidatesSecureFirst(t *testing.T) {
-	upload, config := buildReportURLCandidates("panel.example.com:443", "abc")
-
-	if len(upload) != 2 {
-		t.Fatalf("expected 2 upload candidates, got %d", len(upload))
-	}
-	if len(config) != 2 {
-		t.Fatalf("expected 2 config candidates, got %d", len(config))
-	}
-
-	if upload[0] != "https://panel.example.com:443/flow/upload?secret=abc" {
-		t.Fatalf("unexpected upload[0]: %s", upload[0])
-	}
-	if upload[1] != "http://panel.example.com:443/flow/upload?secret=abc" {
-		t.Fatalf("unexpected upload[1]: %s", upload[1])
-	}
-	if config[0] != "https://panel.example.com:443/flow/config?secret=abc" {
-		t.Fatalf("unexpected config[0]: %s", config[0])
-	}
-	if config[1] != "http://panel.example.com:443/flow/config?secret=abc" {
-		t.Fatalf("unexpected config[1]: %s", config[1])
-	}
-}
-
-func TestBuildReportURLCandidatesNormalizeSchemeAddr(t *testing.T) {
-	upload, config := buildReportURLCandidates("https://panel.example.com:8443/path", "abc")
-
-	if upload[0] != "https://panel.example.com:8443/flow/upload?secret=abc" {
-		t.Fatalf("unexpected upload[0]: %s", upload[0])
-	}
-	if upload[1] != "http://panel.example.com:8443/flow/upload?secret=abc" {
-		t.Fatalf("unexpected upload[1]: %s", upload[1])
-	}
-	if config[0] != "https://panel.example.com:8443/flow/config?secret=abc" {
-		t.Fatalf("unexpected config[0]: %s", config[0])
-	}
-	if config[1] != "http://panel.example.com:8443/flow/config?secret=abc" {
-		t.Fatalf("unexpected config[1]: %s", config[1])
-	}
-}
-
-func TestPostJSONWithFallbackUsesHTTPAfterHTTPSFailure(t *testing.T) {
-	orig := reportDo
-	defer func() { reportDo = orig }()
-
-	var calls []string
-	reportDo = func(_ context.Context, req *http.Request, _ time.Duration) (*http.Response, error) {
-		calls = append(calls, req.URL.String())
-		if strings.HasPrefix(req.URL.String(), "https://") {
-			return nil, errors.New("tls handshake failed")
+func TestBuildReportURLCandidatesNeverDowngrades(t *testing.T) {
+	for _, tc := range []struct{ addr, scheme string }{
+		{"panel.example.com:443", "https"},
+		{"https://panel.example.com:443/path", "https"},
+		{"wss://panel.example.com:443", "https"},
+		{"http://panel.example.com:6365", "http"},
+		{"ws://panel.example.com:6365", "http"},
+	} {
+		upload, config := buildReportURLCandidates(tc.addr, "a&b")
+		for _, candidates := range [][]string{upload, config} {
+			if len(candidates) != 1 || !strings.HasPrefix(candidates[0], tc.scheme+"://panel.example.com:") || !strings.Contains(candidates[0], "secret=a%26b") {
+				t.Fatalf("%s: unexpected candidates %v", tc.addr, candidates)
+			}
 		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader("ok")),
-		}, nil
-	}
-
-	ok, err := postJSONWithFallback(
-		context.Background(),
-		[]string{
-			"https://panel.example.com:443/flow/upload?secret=abc",
-			"http://panel.example.com:443/flow/upload?secret=abc",
-		},
-		[]byte(`[]`),
-		"GOST-Traffic-Reporter/1.0",
-		5*time.Second,
-		nil,
-	)
-	if !ok || err != nil {
-		t.Fatalf("expected fallback success, ok=%v err=%v", ok, err)
-	}
-	if len(calls) != 2 {
-		t.Fatalf("expected 2 calls, got %d", len(calls))
-	}
-	if !strings.HasPrefix(calls[0], "https://") || !strings.HasPrefix(calls[1], "http://") {
-		t.Fatalf("unexpected call order: %#v", calls)
 	}
 }
 
-func TestPostJSONWithFallbackRemembersDetectedURL(t *testing.T) {
+func TestReportDoesNotDowngradeAfterTLSFailure(t *testing.T) {
 	orig := reportDo
 	defer func() { reportDo = orig }()
-
-	targets := []string{
-		"https://panel.example.com:443/flow/upload?secret=abc",
-		"http://panel.example.com:443/flow/upload?secret=abc",
+	for _, addr := range []string{"https://panel.example.com:443", "panel.example.com:443"} {
+		var calls []string
+		reportDo = func(_ context.Context, req *http.Request, _ time.Duration) (*http.Response, error) {
+			calls = append(calls, req.URL.String())
+			return nil, errors.New("TLS verification failed")
+		}
+		upload, config := buildReportURLCandidates(addr, "test-secret")
+		for _, targets := range [][]string{upload, config} {
+			calls = nil
+			preferred := "http://panel.example.com:443/flow/upload?secret=test-secret"
+			ok, err := postJSONWithFallback(context.Background(), targets, []byte("[]"), "test", time.Second, &preferred)
+			if ok || err == nil || len(calls) != 1 || !strings.HasPrefix(calls[0], "https://") {
+				t.Fatalf("TLS failure caused downgrade: %v, %v", calls, err)
+			}
+		}
 	}
+}
 
+func TestReportAllowsExplicitHTTP(t *testing.T) {
+	orig := reportDo
+	defer func() { reportDo = orig }()
+	calls := 0
+	reportDo = func(_ context.Context, req *http.Request, _ time.Duration) (*http.Response, error) {
+		calls++
+		if req.URL.Scheme != "http" {
+			t.Fatal("explicit HTTP not honored")
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+	}
+	targets, _ := buildReportURLCandidates("http://panel.example.com:6365", "test-secret")
 	var preferred string
-	var calls []string
-	reportDo = func(_ context.Context, req *http.Request, _ time.Duration) (*http.Response, error) {
-		calls = append(calls, req.URL.String())
-		if strings.HasPrefix(req.URL.String(), "https://") {
-			return nil, errors.New("tls handshake failed")
-		}
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Body:       io.NopCloser(strings.NewReader("ok")),
-		}, nil
+	ok, err := postJSONWithFallback(context.Background(), targets, []byte("[]"), "test", time.Second, &preferred)
+	if !ok || err != nil || calls != 1 || preferred != targets[0] {
+		t.Fatalf("explicit HTTP: %v %v %d", ok, err, calls)
 	}
+}
 
-	ok, err := postJSONWithFallback(
-		context.Background(),
-		targets,
-		[]byte(`[]`),
-		"GOST-Traffic-Reporter/1.0",
-		5*time.Second,
-		&preferred,
-	)
-	if !ok || err != nil {
-		t.Fatalf("expected first call success, ok=%v err=%v", ok, err)
+func TestReportDoesNotFollowRedirects(t *testing.T) {
+	hits := 0
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer destination.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destination.URL+"/?secret=test", http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+	req, err := http.NewRequest(http.MethodPost, source.URL+"/?secret=test", strings.NewReader("encrypted report"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if preferred != targets[1] {
-		t.Fatalf("expected preferred url to be remembered as %s, got %s", targets[1], preferred)
+	resp, err := reportDo(context.Background(), req, time.Second)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(calls) != 2 {
-		t.Fatalf("expected 2 calls on first attempt, got %d", len(calls))
-	}
-
-	calls = nil
-	ok, err = postJSONWithFallback(
-		context.Background(),
-		targets,
-		[]byte(`[]`),
-		"GOST-Traffic-Reporter/1.0",
-		5*time.Second,
-		&preferred,
-	)
-	if !ok || err != nil {
-		t.Fatalf("expected second call success, ok=%v err=%v", ok, err)
-	}
-	if len(calls) != 1 {
-		t.Fatalf("expected second call to use remembered url once, got %d calls", len(calls))
-	}
-	if !strings.HasPrefix(calls[0], "http://") {
-		t.Fatalf("expected remembered http url first, got %s", calls[0])
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusTemporaryRedirect || hits != 0 {
+		t.Fatalf("report followed redirect: status=%d hits=%d", resp.StatusCode, hits)
 	}
 }
 

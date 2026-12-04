@@ -27,6 +27,10 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 	if tunnelIsRealm(tunnel) {
 		return h.syncRealmForward(forward, nil)
 	}
+	forward, err = h.prepareForwardForRuntime(forward)
+	if err != nil {
+		return nil, err
+	}
 	ports, err := h.listForwardPorts(forward.ID)
 	if err != nil {
 		return nil, err
@@ -239,12 +243,33 @@ func (h *Handler) controlForwardServices(forward *forwardRecord, commandType str
 	if tunnel, err := h.getTunnelRecord(forward.TunnelID); err == nil && tunnelIsRealm(tunnel) {
 		return h.controlRealmForward(forward, commandType)
 	}
+	var prepared *forwardRecord
+	if strings.EqualFold(commandType, "ResumeService") {
+		var err error
+		prepared, err = h.prepareForwardForRuntime(forward)
+		if err != nil {
+			return err
+		}
+	}
 	ports, err := h.listForwardPorts(forward.ID)
 	if err != nil {
 		return err
 	}
 	if len(ports) == 0 {
 		return nil
+	}
+	if prepared != nil && prepared != forward {
+		refresh := prepared.RemoteAddr != forward.RemoteAddr
+		for _, fp := range ports {
+			if _, _, err := net.SplitHostPort(fp.InIP); err == nil {
+				refresh = true
+			}
+		}
+		if refresh {
+			// Replace old domain/embedded-port configurations before resuming.
+			prepared.Status, prepared.PausePending = 1, 0
+			return h.syncForwardServices(prepared, "UpdateService", true)
+		}
 	}
 	userTunnelID, _, _, err := h.resolveUserTunnelAndLimiter(forward.UserID, forward.TunnelID)
 	if err != nil {
@@ -518,14 +543,9 @@ func buildForwardServiceConfigs(baseName string, forward *forwardRecord, tunnel 
 		}
 		var serviceAddr string
 		if bindIP != "" {
-			trimmedBindIP := strings.TrimSpace(bindIP)
-			if _, _, err := net.SplitHostPort(trimmedBindIP); err == nil {
-				serviceAddr = processServerAddress(trimmedBindIP)
-			} else {
-				serviceAddr = processServerAddress(net.JoinHostPort(strings.Trim(trimmedBindIP, "[]"), strconv.Itoa(port)))
-			}
+			serviceAddr = forwardListenAddr(bindIP, port)
 		} else {
-			serviceAddr = processServerAddress(fmt.Sprintf("%s:%d", listenerAddr, port))
+			serviceAddr = forwardListenAddr(listenerAddr, port)
 		}
 		service := map[string]interface{}{
 			"name": fmt.Sprintf("%s_%s", baseName, protocol),

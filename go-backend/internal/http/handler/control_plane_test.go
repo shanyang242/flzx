@@ -462,8 +462,8 @@ func TestBuildForwardServiceConfigs_BindIPAlreadyContainsPort(t *testing.T) {
 	}
 	for _, svc := range services {
 		addr, _ := svc["addr"].(string)
-		if addr != "3.3.3.3:12345" {
-			t.Fatalf("expected bind IP with port 3.3.3.3:12345, got %q", addr)
+		if addr != "3.3.3.3:55555" {
+			t.Fatalf("embedded port must not override allocated port, got %q", addr)
 		}
 	}
 }
@@ -491,7 +491,7 @@ func TestBuildForwardServiceConfigs_IPv6BindIP(t *testing.T) {
 			name:     "bracketed ipv6 with port",
 			bindIP:   "[2001:db8::3]:8080",
 			port:     55555,
-			wantAddr: "[2001:db8::3]:8080",
+			wantAddr: "[2001:db8::3]:55555",
 		},
 		{
 			name:     "ipv6 link-local with zone",

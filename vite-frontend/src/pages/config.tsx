@@ -77,9 +77,9 @@ const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: "ip",
     label: "面板后端地址",
-    placeholder: "请输入面板后端IP:PORT",
+    placeholder: "https://panel.example.com:443",
     description:
-      "服务器连接面板用，格式 ip:port 或 域名:port；可套 CDN / HTTPS，通讯已加密",
+      "服务器连接面板用，默认使用 HTTPS，连接失败不会降级；不加密的后端需显式填写 http://IP:端口，仅用于受信任网络",
     type: "input",
   },
   {

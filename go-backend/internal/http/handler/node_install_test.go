@@ -36,6 +36,7 @@ func TestNodeInstallPanelAddress(t *testing.T) {
 		{name: "whitespace", address: " \t\n "},
 		{name: "path-only", address: "/api/v1"},
 		{name: "backend-url", address: " https://panel.example.com:6365/api/v1/ ", valid: true},
+		{name: "explicit-http", address: "http://panel.example.com:6365/api/v1/", valid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !tc.missing {
@@ -63,6 +64,13 @@ func TestNodeInstallPanelAddress(t *testing.T) {
 				}
 				if strings.Contains(rec.Body.String(), "https://panel.example.com:6365/api/v1/") {
 					t.Fatalf("%s did not normalize backend URL: %s", mode, rec.Body.String())
+				}
+				wantScheme := "https://"
+				if strings.HasPrefix(tc.address, "http://") {
+					wantScheme = "http://"
+				}
+				if !strings.Contains(rec.Body.String(), wantScheme+"panel.example.com:6365") {
+					t.Fatalf("%s lost transport scheme: %s", mode, rec.Body.String())
 				}
 			}
 		})

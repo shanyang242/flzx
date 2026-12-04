@@ -201,8 +201,8 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	address := processServerAddress(panelAddr)
-	if address == "" {
+	address, addressErr := panelAgentAddress(panelAddr)
+	if addressErr != nil || address == "" {
 		response.WriteJSON(w, response.ErrDefault("请先在设置 → 基本中填写并保存面板后端地址（IP:端口或域名:端口），再生成安装命令"))
 		return
 	}
@@ -234,6 +234,27 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 	default:
 		response.WriteJSON(w, response.OK(cmd))
 	}
+}
+
+// Keep an explicitly selected transport in generated agent configurations.
+// Addresses without a scheme use TLS, matching the agent's secure default.
+func panelAgentAddress(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	scheme := "https"
+	if index := strings.Index(raw, "://"); index >= 0 {
+		switch strings.ToLower(raw[:index]) {
+		case "https", "wss":
+		case "http", "ws":
+			scheme = "http"
+		default:
+			return "", fmt.Errorf("不支持的面板地址协议")
+		}
+	}
+	host := processServerAddress(raw)
+	if host == "" {
+		return "", fmt.Errorf("面板地址不能为空")
+	}
+	return scheme + "://" + host, nil
 }
 
 type nodeInstallCommands struct {

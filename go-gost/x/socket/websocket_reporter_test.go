@@ -41,79 +41,36 @@ func captureStdout(t *testing.T, fn func()) string {
 	return buf.String()
 }
 
-func TestBuildWebSocketCandidatesSecureFirst(t *testing.T) {
-	candidates := buildWebSocketCandidates("panel.example.com:443", "abc", "2.0.2", 1, 0, 1, "")
-
-	if len(candidates) != 2 {
-		t.Fatalf("expected 2 candidates, got %d", len(candidates))
-	}
-	if !strings.HasPrefix(candidates[0], "wss://") {
-		t.Fatalf("expected first candidate to start with wss://, got %s", candidates[0])
-	}
-	if !strings.HasPrefix(candidates[1], "ws://") {
-		t.Fatalf("expected second candidate to start with ws://, got %s", candidates[1])
-	}
-}
-
-func TestBuildWebSocketCandidatesUsesPreferredScheme(t *testing.T) {
-	candidates := buildWebSocketCandidates("panel.example.com:443", "abc", "2.0.2", 1, 0, 1, "ws")
-
-	if len(candidates) != 2 {
-		t.Fatalf("expected 2 candidates, got %d", len(candidates))
-	}
-	if !strings.HasPrefix(candidates[0], "ws://") {
-		t.Fatalf("expected preferred ws:// candidate first, got %s", candidates[0])
-	}
-	if !strings.HasPrefix(candidates[1], "wss://") {
-		t.Fatalf("expected fallback wss:// candidate second, got %s", candidates[1])
+func TestBuildWebSocketCandidatesNeverDowngrades(t *testing.T) {
+	for _, tc := range []struct{ addr, preferred, scheme string }{
+		{"panel.example.com:443", "", "wss"},
+		{"panel.example.com:443", "ws", "wss"},
+		{"https://panel.example.com:443/path?q=1", "ws", "wss"},
+		{"wss://panel.example.com:443", "ws", "wss"},
+		{"http://panel.example.com:6365", "", "ws"},
+		{"ws://panel.example.com:6365", "wss", "ws"},
+	} {
+		candidates := buildWebSocketCandidates(tc.addr, "a&b", "test", 1, 0, 1, tc.preferred)
+		if len(candidates) != 1 || !strings.HasPrefix(candidates[0], tc.scheme+"://panel.example.com:") || !strings.Contains(candidates[0], "secret=a%26b") {
+			t.Fatalf("%s: unexpected candidates %v", tc.addr, candidates)
+		}
 	}
 }
 
-func TestBuildWebSocketCandidatesNormalizesSchemePrefixedAddr(t *testing.T) {
-	candidates := buildWebSocketCandidates("https://panel.example.com:443/path?q=1", "abc", "2.0.2", 0, 0, 0, "")
-
-	if len(candidates) != 2 {
-		t.Fatalf("expected 2 candidates, got %d", len(candidates))
-	}
-	if !strings.HasPrefix(candidates[0], "wss://panel.example.com:443/") {
-		t.Fatalf("expected normalized wss candidate, got %s", candidates[0])
-	}
-	if !strings.HasPrefix(candidates[1], "ws://panel.example.com:443/") {
-		t.Fatalf("expected normalized ws fallback candidate, got %s", candidates[1])
-	}
-}
-
-func TestDialWebSocketWithFallbackTriesWSAfterWSSFailure(t *testing.T) {
+func TestDialWebSocketDoesNotDowngradeAfterTLSFailure(t *testing.T) {
 	orig := wsDial
 	defer func() { wsDial = orig }()
-
-	var attempts []string
-	wsDial = func(_ *websocket.Dialer, rawURL string) (*websocket.Conn, *http.Response, error) {
-		attempts = append(attempts, rawURL)
-		if strings.HasPrefix(rawURL, "wss://") {
-			return nil, nil, errors.New("tls failed")
+	for _, addr := range []string{"https://panel.example.com:443", "panel.example.com:443"} {
+		var attempts []string
+		wsDial = func(_ *websocket.Dialer, raw string) (*websocket.Conn, *http.Response, error) {
+			attempts = append(attempts, raw)
+			return nil, nil, errors.New("tls certificate rejected")
 		}
-		return &websocket.Conn{}, nil, nil
-	}
-
-	_, usedURL, err := dialWebSocketWithFallback(
-		&websocket.Dialer{},
-		[]string{
-			"wss://panel.example.com/system-info?type=1&secret=abc",
-			"ws://panel.example.com/system-info?type=1&secret=abc",
-		},
-	)
-	if err != nil {
-		t.Fatalf("expected fallback success, got err=%v", err)
-	}
-	if !strings.HasPrefix(usedURL, "ws://") {
-		t.Fatalf("expected fallback ws:// url, got %s", usedURL)
-	}
-	if len(attempts) != 2 {
-		t.Fatalf("expected 2 attempts, got %d", len(attempts))
-	}
-	if !strings.HasPrefix(attempts[0], "wss://") || !strings.HasPrefix(attempts[1], "ws://") {
-		t.Fatalf("unexpected attempt order: %#v", attempts)
+		candidates := buildWebSocketCandidates(addr, "test-secret", "test", 1, 0, 1, "ws")
+		conn, _, err := dialWebSocketWithFallback(&websocket.Dialer{}, candidates)
+		if err == nil || conn != nil || len(attempts) != 1 || !strings.HasPrefix(attempts[0], "wss://") {
+			t.Fatalf("unexpected TLS failure handling: %v %v", attempts, err)
+		}
 	}
 }
 

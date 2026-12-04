@@ -397,7 +397,7 @@ func (w *WebSocketReporter) connect() error {
 	return nil
 }
 
-func buildWebSocketCandidates(addr string, secret string, version string, http int, tls int, socks int, preferredScheme string) []string {
+func buildWebSocketCandidates(addr string, secret string, version string, http int, tls int, socks int, _ string) []string {
 	normalizedAddr, explicitScheme := normalizeReporterAddress(addr)
 	if normalizedAddr == "" {
 		normalizedAddr = strings.TrimSpace(addr)
@@ -406,19 +406,13 @@ func buildWebSocketCandidates(addr string, secret string, version string, http i
 	query := "/system-info?type=1&secret=" + url.QueryEscape(secret) + "&version=" + url.QueryEscape(version) +
 		"&http=" + strconv.Itoa(http) + "&tls=" + strconv.Itoa(tls) + "&socks=" + strconv.Itoa(socks)
 
-	schemes := []string{"wss", "ws"}
-	if mappedScheme := mapToWebSocketScheme(explicitScheme); mappedScheme != "" {
-		if mappedScheme == "ws" {
-			schemes = []string{"ws", "wss"}
-		}
-	} else if preferredScheme == "ws" {
-		schemes = []string{"ws", "wss"}
+	// Cleartext requires an explicit http:// or ws:// address. Never reuse a
+	// historical WS preference or downgrade after a TLS/connection failure.
+	scheme := "wss"
+	if mapToWebSocketScheme(explicitScheme) == "ws" {
+		scheme = "ws"
 	}
-
-	return []string{
-		schemes[0] + "://" + normalizedAddr + query,
-		schemes[1] + "://" + normalizedAddr + query,
-	}
+	return []string{scheme + "://" + normalizedAddr + query}
 }
 
 func normalizeReporterAddress(addr string) (string, string) {

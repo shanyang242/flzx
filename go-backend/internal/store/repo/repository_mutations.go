@@ -496,13 +496,35 @@ func (r *Repository) UpdateForward(id int64, name string, tunnelID int64, remote
 		}).Error
 }
 
-func (r *Repository) UpdateForwardOrder(forwardID int64, inx int, now int64) {
+type ForwardOrderUpdate struct {
+	ID  int64 `json:"id"`
+	Inx int   `json:"inx"`
+}
+
+var ErrForwardOrderForbidden = errors.New("无权修改该转发的排序")
+
+// Check every owner and update the batch in one transaction, so a forbidden
+// item cannot leave earlier items partially reordered.
+func (r *Repository) UpdateForwardOrdersForActor(items []ForwardOrderUpdate, userID int64, role int, now int64) error {
 	if r == nil || r.db == nil {
-		return
+		return errors.New("repository not initialized")
 	}
-	_ = r.db.Model(&model.Forward{}).
-		Where("id = ?", forwardID).
-		Updates(map[string]interface{}{"inx": inx, "updated_time": now}).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		for _, item := range items {
+			query := tx.Model(&model.Forward{}).Where("id = ?", item.ID)
+			if role != 0 {
+				query = query.Where("user_id = ?", userID)
+			}
+			result := query.Updates(map[string]interface{}{"inx": item.Inx, "updated_time": now})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrForwardOrderForbidden
+			}
+		}
+		return nil
+	})
 }
 
 func (r *Repository) UpdateForwardTunnel(forwardID, tunnelID int64, now int64) error {

@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"go-backend/internal/store/repo"
 	"log"
-	"net"
-	"strconv"
 	"strings"
 	"time"
 
@@ -62,12 +60,9 @@ func realmIPHash(strategy string) bool { return strings.TrimSpace(strategy) == "
 
 func realmListenAddr(node *nodeRecord, port int, bindIP string) string {
 	if bindIP = strings.TrimSpace(bindIP); bindIP != "" {
-		if _, _, err := net.SplitHostPort(bindIP); err == nil {
-			return processServerAddress(bindIP)
-		}
-		return processServerAddress(net.JoinHostPort(strings.Trim(bindIP, "[]"), strconv.Itoa(port)))
+		return forwardListenAddr(bindIP, port)
 	}
-	return processServerAddress(fmt.Sprintf("%s:%d", node.TCPListenAddr, port))
+	return forwardListenAddr(node.TCPListenAddr, port)
 }
 
 // realmNodeEndpoints lists the realm forwards to run on a node. override
@@ -98,6 +93,10 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, override map[int64]bool) ([]k
 		}
 		if !run {
 			continue
+		}
+		f, err = h.prepareForwardForRuntime(f)
+		if err != nil {
+			return nil, nil, err
 		}
 		fps, err := h.listForwardPorts(f.ID)
 		if err != nil {

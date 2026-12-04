@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go-backend/internal/http/response"
+	"go-backend/internal/store/repo"
 )
 
 func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
@@ -46,12 +47,26 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("转发名称和目标地址不能为空"))
 		return
 	}
+	if _, err := h.prepareForwardForRuntime(&forwardRecord{UserID: userID, RemoteAddr: remoteAddr}); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	entryNodes, err := h.tunnelEntryNodeIDs(tunnelID)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
 	inIp := strings.TrimSpace(asString(req["inIp"]))
+	if err := validateListenIP(inIp); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	if roleID != 0 {
+		if err := h.validateUserListenIP(tunnelID, inIp, nil); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+	}
 	if inIp != "" && len(entryNodes) > 1 {
 		response.WriteJSON(w, response.ErrDefault("多入口隧道的转发不支持自定义监听IP"))
 		return
@@ -192,6 +207,10 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 	if remoteAddr == "" {
 		remoteAddr = forward.RemoteAddr
 	}
+	if _, err := h.prepareForwardForRuntime(&forwardRecord{UserID: forward.UserID, RemoteAddr: remoteAddr}); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	strategy := strings.TrimSpace(asString(req["strategy"]))
 	if strategy == "" {
 		strategy = forward.Strategy
@@ -200,7 +219,21 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 	inIp := ""
 	if rawInIP, ok := req["inIp"]; ok {
 		hasInIP = true
-		inIp = asString(rawInIP)
+		inIp = strings.TrimSpace(asString(rawInIP))
+		if err := validateListenIP(inIp); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+		if actorRole != 0 {
+			var current []forwardPortRecord
+			if tunnelID == forward.TunnelID {
+				current = oldPorts
+			}
+			if err := h.validateUserListenIP(tunnelID, inIp, current); err != nil {
+				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				return
+			}
+		}
 	}
 	fwdEntryNodes, err := h.tunnelEntryNodeIDs(tunnelID)
 	if err != nil {
@@ -520,17 +553,24 @@ func (h *Handler) forwardDiagnose(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) forwardUpdateOrder(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Forwards []struct {
-			ID  int64 `json:"id"`
-			Inx int   `json:"inx"`
-		} `json:"forwards"`
+		Forwards []repo.ForwardOrderUpdate `json:"forwards"`
 	}
 	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
-	for _, f := range req.Forwards {
-		h.repo.UpdateForwardOrder(f.ID, f.Inx, time.Now().UnixMilli())
+	userID, role, err := userRoleFromRequest(r)
+	if err != nil {
+		response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
+		return
+	}
+	if err := h.repo.UpdateForwardOrdersForActor(req.Forwards, userID, role, time.Now().UnixMilli()); err != nil {
+		code := -2
+		if errors.Is(err, repo.ErrForwardOrderForbidden) {
+			code = 403
+		}
+		response.WriteJSON(w, response.Err(code, err.Error()))
+		return
 	}
 	response.WriteJSON(w, response.OKEmpty())
 }
@@ -969,7 +1009,10 @@ func (h *Handler) rollbackForwardMutationWithSlotRelease(oldForward *forwardReco
 }
 
 func validateLocalNodePort(node *nodeRecord, port int) error {
-	if node == nil || port <= 0 {
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("端口必须在 1-65535 范围内")
+	}
+	if node == nil {
 		return nil
 	}
 	portRange := strings.TrimSpace(node.PortRange)
@@ -1006,6 +1049,12 @@ func (h *Handler) validateForwardPortAvailability(node *nodeRecord, port int, cu
 // which an admin may have set, is kept as is.
 func (h *Handler) validateUserListenIP(tunnelID int64, inIp string, current []forwardPortRecord) error {
 	inIp = strings.TrimSpace(inIp)
+	if err := validateListenIP(inIp); err != nil {
+		return err
+	}
+	if inIp == "" {
+		return nil
+	}
 	for _, fp := range current {
 		if strings.TrimSpace(fp.InIP) == inIp {
 			return nil

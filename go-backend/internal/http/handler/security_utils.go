@@ -1,29 +1,23 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/netip"
+	"strconv"
 	"strings"
+	"time"
 )
 
 // DisableSafeRemoteAddrCheckForTesting allows bypassing the safety check during integration tests.
 var DisableSafeRemoteAddrCheckForTesting = false
 
-// IsSafeRemoteAddr checks if a given address is safe to connect to (prevents SSRF/Open Proxy).
-// It resolves domains to IPs to prevent DNS rebinding attacks pointing to internal networks.
-// Supports multiple addresses separated by commas or newlines (one per line).
+// IsSafeRemoteAddr validates public forwarding targets. Runtime configurations
+// must use resolveSafeRemoteAddr's returned IPs, never resolve the names again.
 func IsSafeRemoteAddr(addr string) error {
-	if DisableSafeRemoteAddrCheckForTesting {
-		return nil
-	}
-
-	for _, part := range splitRemoteParts(addr) {
-		if err := checkSingleRemoteAddr(part); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := resolveSafeRemoteAddr(addr, lookupForwardIPs)
+	return err
 }
 
 // splitRemoteParts splits a multi-address string by commas and newlines.
@@ -41,29 +35,104 @@ func splitRemoteParts(addr string) []string {
 	return out
 }
 
-// checkSingleRemoteAddr validates a single address.
-func checkSingleRemoteAddr(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		if strings.Contains(err.Error(), "missing port in address") {
-			host = addr
+func lookupForwardIPs(host string) ([]net.IP, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return net.DefaultResolver.LookupIP(ctx, "ip", host)
+}
+
+func resolveSafeRemoteAddr(addr string, lookup func(string) ([]net.IP, error)) (string, error) {
+	if DisableSafeRemoteAddrCheckForTesting {
+		return addr, nil
+	}
+	parts := splitRemoteParts(addr)
+	if len(parts) == 0 {
+		return "", fmt.Errorf("目标地址不能为空")
+	}
+	var targets []string
+	seen := make(map[string]bool)
+	for _, part := range parts {
+		host, port, err := net.SplitHostPort(part)
+		if err != nil || host == "" {
+			return "", fmt.Errorf("目标地址格式错误，应为主机:端口")
+		}
+		portNumber, err := strconv.Atoi(port)
+		if err != nil || portNumber < 1 || portNumber > 65535 {
+			return "", fmt.Errorf("目标端口必须在 1-65535 范围内")
+		}
+		var ips []net.IP
+		if ip := net.ParseIP(host); ip != nil {
+			ips = []net.IP{ip}
 		} else {
-			return fmt.Errorf("invalid address format: %v", err)
+			ips, err = lookup(host)
+			if err != nil || len(ips) == 0 {
+				return "", fmt.Errorf("无法解析目标地址 %q", host)
+			}
+		}
+		for _, ip := range ips {
+			if !isPublicForwardIP(ip) {
+				return "", fmt.Errorf("普通用户的目标地址 %q 不允许指向本机、内网或特殊用途地址", part)
+			}
+			target := net.JoinHostPort(ip.String(), strconv.Itoa(portNumber))
+			if !seen[target] {
+				targets = append(targets, target)
+				seen[target] = true
+			}
 		}
 	}
+	return strings.Join(targets, ","), nil
+}
 
-	ips, err := net.LookupIP(host)
+func isPublicForwardIP(ip net.IP) bool {
+	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		return v4[0] != 0 && v4[0] < 224 && !(v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127)
+	}
+	return true
+}
+
+// Preserve the user's domain in the database, but send only checked IPs to the
+// forwarding engine. This also checks old rules during redeploy and diagnosis.
+func (h *Handler) prepareForwardForRuntime(forward *forwardRecord) (*forwardRecord, error) {
+	user, err := h.repo.GetUserByID(forward.UserID)
 	if err != nil {
-		return fmt.Errorf("could not resolve address %q: %v", addr, err)
+		return nil, err
 	}
-
-	for _, ip := range ips {
-		if ip.IsLoopback() || ip.IsPrivate() {
-			return fmt.Errorf("address %q resolves to internal IP: %s", addr, ip.String())
-		}
+	if user == nil {
+		return nil, fmt.Errorf("转发所属用户不存在")
 	}
+	if user.RoleID == 0 {
+		return forward, nil
+	}
+	remote, err := resolveSafeRemoteAddr(forward.RemoteAddr, lookupForwardIPs)
+	if err != nil {
+		return nil, err
+	}
+	copy := *forward
+	copy.RemoteAddr = remote
+	return &copy, nil
+}
 
+func validateListenIP(addr string) error {
+	if addr == "" {
+		return nil
+	}
+	if _, err := netip.ParseAddr(strings.Trim(addr, "[]")); err != nil {
+		return fmt.Errorf("监听 IP %q 必须是 IP 地址，不能包含端口", addr)
+	}
 	return nil
+}
+
+// Old database rows may still contain host:port. Never let that embedded port
+// override the allocated, range-checked forward_port.port.
+func forwardListenAddr(addr string, port int) string {
+	addr = strings.TrimSpace(addr)
+	if host, _, err := net.SplitHostPort(addr); err == nil {
+		addr = host
+	}
+	return net.JoinHostPort(strings.Trim(addr, "[]"), strconv.Itoa(port))
 }
 
 // IsValidNodeAddress ensures the address is strictly a host or host:port.
