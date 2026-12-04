@@ -12,7 +12,7 @@ body:
     attributes:
       label: 面板版本
       description: 面板左下角显示的版本号
-      placeholder: 例如 3.3.23
+      placeholder: 例如 0.0.1
     validations:
       required: true
   - type: input
@@ -20,7 +20,7 @@ body:
     attributes:
       label: 节点 agent 版本
       description: 和节点有关的问题请填写（节点页能看到）；无关可留空
-      placeholder: 例如 3.3.23
+      placeholder: 例如 0.0.1
   - type: dropdown
     id: area
     attributes:

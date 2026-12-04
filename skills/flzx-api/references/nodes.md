@@ -1,0 +1,44 @@
+# 服务器
+
+本页接口均为管理员使用的 JSON POST。
+
+| 路径 | 请求体与用途 |
+|------|--------------|
+| `/api/v1/node/list` | `{}`，列出服务器 |
+| `/api/v1/node/create` | 新建，见下面字段 |
+| `/api/v1/node/update` | `id` 加需保留的服务器配置及修改内容 |
+| `/api/v1/node/check-status` | `{}` 查询状态，或 `{"nodeId":1}` 指定服务器 |
+| `/api/v1/node/install` | `{"id":1,"mode":"all"}` 获取安装命令 |
+| `/api/v1/node/delete` | `{"id":1,"uninstall":false}` |
+| `/api/v1/node/batch-delete` | `{"ids":[1,2],"uninstall":false}` |
+| `/api/v1/node/update-order` | `{"nodes":[{"id":1,"inx":0}]}` |
+
+## 创建与更新
+
+最小创建示例，名称、地址和端口范围需替换为实际值：
+
+```json
+{"name":"入口服务器","serverIp":"203.0.113.10","port":"30000-39999"}
+```
+
+`serverIp` 不得包含 `https://`、路径或查询参数。它是服务器地址，不是节点连接面板的地址。节点密钥由后端生成，不自行伪造。
+
+可维护 `serverIpV4`、`serverIpV6`、`extraIPs`、`tcpListenAddr`、`udpListenAddr`、`interfaceName`、`remark`、`expiryTime`、`renewalCycle`。到期时间为毫秒时间戳；续期周期可为 `month`、`quarter`、`year` 或 `<n>m` / `<n>y`。
+
+创建成功不保证返回新 ID；再查列表确认。更新前读取现值，保留名称、地址、端口范围、监听配置和备注等，避免遗漏字段被写成空值或默认值。节点连接状态由 agent 上报，不通过编辑 `status` 假装上线。
+
+## 安装命令
+
+先由管理员通过设置的 `ip` 配置面板可达地址。`mode: "all"` 返回 `script`、`docker`、`dockerPrivileged`、`dockerCompose`、`dockerComposePrivileged`。
+
+单独指定 `mode: "docker"` 或 `"docker-compose"` 时返回命令字符串；`privileged: true` 表示请求特权模式，应符合用户的实际部署要求，不默认开启。
+
+返回的命令含节点密钥，只有用户要求获取或部署时才展示/使用，不写入技能、日志或版本控制。生成命令不等于授权远程执行它。
+
+当前发布支持 Linux AMD64、ARM64。脚本安装使用 systemd 或 OpenRC；Docker 模式不要求宿主机有相同的服务管理器。
+
+## 删除
+
+默认只删除面板记录；`uninstall: true` 还会尝试卸载服务器上的 agent。先确认服务器是否被隧道使用，并使用用户指定的删除方式。
+
+检查卸载结果 `done`、`pending`、`unsupported` 与 `warnings`。节点离线时不能把待处理卸载报告为已经完成。没有节点远程升级、回滚或多内核安装 API。

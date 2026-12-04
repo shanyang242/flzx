@@ -341,7 +341,7 @@ export function installDemo() {
 }
 
 /**
- * The node page and monitoring get live metrics over a WebSocket; the demo
+ * The node page gets live metrics over a WebSocket; the demo
  * plays plausible ones for the demo nodes instead.
  */
 export function startDemoRealtime(

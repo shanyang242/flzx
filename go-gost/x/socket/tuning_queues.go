@@ -42,7 +42,7 @@ func tuneQueueReplay(iface, out string) (string, error) {
 	if root == "" {
 		return "", fmt.Errorf("无法读取网卡原始队列")
 	}
-	script := "#!/bin/sh\nset -eu\n# Original queues, captured before FLYX deep tuning.\ntc qdisc del dev " + tuneShellQuote(iface) + " root 2>/dev/null || true\n"
+	script := "#!/bin/sh\nset -eu\n# Original queues, captured before FLZX deep tuning.\ntc qdisc del dev " + tuneShellQuote(iface) + " root 2>/dev/null || true\n"
 	// Hardware mq roots with handle 0 are recreated by the kernel on delete.
 	// Query the resulting major handle so leaves bind to the actual queues.
 	if root == "mq" {
@@ -264,8 +264,8 @@ func executeDeepTuning(ctx context.Context, d *tuneDetection, maxGB float64) (er
 	}
 	values := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, "FLYX_SWEEP_") {
-			kv := strings.SplitN(strings.TrimPrefix(line, "FLYX_SWEEP_"), "=", 2)
+		if strings.HasPrefix(line, "FLZX_SWEEP_") {
+			kv := strings.SplitN(strings.TrimPrefix(line, "FLZX_SWEEP_"), "=", 2)
 			if len(kv) == 2 {
 				values[kv[0]] = kv[1]
 			}
@@ -405,6 +405,7 @@ func tuneShapeScript(iface string, rate int) string {
 	return fmt.Sprintf("#!/bin/sh\nset -eu\ntc qdisc replace dev %s root handle 1: htb default 10\ntc class replace dev %s parent 1: classid 1:10 htb rate %s ceil %s burst %d cburst %d quantum 1514\ntc qdisc replace dev %s parent 1:10 handle 10: fq limit 40960 flow_limit 8192 maxrate %s\n", q, q, r, r, burst, burst, q, r)
 }
 
+// Keep the installed unit name stable so restore/uninstall can disable it.
 var tuneShapeUnitPath = func() string { return "/etc/systemd/system/flyx-tuning-qdisc.service" }
 
 func persistTuneShape(ctx context.Context, d *tuneDetection, rate int) error {
@@ -426,7 +427,7 @@ func persistTuneShape(ctx context.Context, d *tuneDetection, rate int) error {
 	if !commandExists("systemctl") {
 		return fmt.Errorf("缺少 systemd，无法持久保存整形配置")
 	}
-	unit := "[Unit]\nDescription=FLYX egress tuning\nAfter=network-online.target\nWants=network-online.target\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" + script + "\n[Install]\nWantedBy=multi-user.target\n"
+	unit := "[Unit]\nDescription=FLZX egress tuning\nAfter=network-online.target\nWants=network-online.target\n[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=" + script + "\n[Install]\nWantedBy=multi-user.target\n"
 	if err = writeFileAtomic(tuneShapeUnitPath(), []byte(unit), 0o644); err != nil {
 		return err
 	}

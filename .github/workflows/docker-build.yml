@@ -1,88 +1,51 @@
 name: Build and Push Images
 
 env:
-  VERSION: "2.0.7-beta"  # 分支推送时使用的默认版本
   REGISTRY: ghcr.io
 
 on:
   push:
     tags:
-      - '[0-9]*'  # 匹配 2.0.8, 2.0.8-beta 等格式
+      - '[0-9]*'  # 匹配 0.0.1, 0.0.2-beta 等格式
   # 手动发版：在 Actions 页面填写版本号，release 时会在当前提交上创建同名 tag
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（如 3.0.0，不带 v）'
+        description: '版本号（如 0.0.1，不带 v）'
         required: true
         type: string
 
 jobs:
   check-version:
-    name: Check Version and Decide Build
+    name: Check Release Version
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
-      should_build: ${{ steps.version.outputs.should_build }}
-      should_build_gost: ${{ steps.version.outputs.should_build_gost }}
-      is_tag: ${{ steps.version.outputs.is_tag }}
       image_owner: ${{ steps.version.outputs.image_owner }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
-      - name: Determine version and build strategy
+      - name: Determine release version
         id: version
         run: |
           # 镜像 owner 需要小写
           IMAGE_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           echo "image_owner=$IMAGE_OWNER" >> $GITHUB_OUTPUT
 
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" || "${{ github.ref_type }}" == "tag" ]]; then
-            # Tag 或手动触发：使用 tag 名 / 填写的版本号，全量构建并发版
-            VERSION="${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}"
-            if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.-]*$ ]]; then
-              echo "::error::版本号必须以数字开头，例如 3.0.0"
-              exit 1
-            fi
-            echo "🏷️ Release version: $VERSION"
-            echo "version=$VERSION" >> $GITHUB_OUTPUT
-            echo "is_tag=true" >> $GITHUB_OUTPUT
-            echo "should_build=true" >> $GITHUB_OUTPUT
-            echo "should_build_gost=true" >> $GITHUB_OUTPUT
-          else
-            # 分支触发：使用 env.VERSION，检查是否需要构建
-            VERSION="${{ env.VERSION }}"
-            echo "🌿 Branch trigger detected, using version: $VERSION"
-            echo "version=$VERSION" >> $GITHUB_OUTPUT
-            echo "is_tag=false" >> $GITHUB_OUTPUT
-
-            # 检查 tag 是否已存在
-            if git rev-parse "$VERSION" >/dev/null 2>&1; then
-              echo "Tag $VERSION already exists"
-              echo "should_build=false" >> $GITHUB_OUTPUT
-
-              # 检查 go-gost 目录是否有变化
-              TAG_COMMIT=$(git rev-list -n 1 "$VERSION")
-              if git diff --quiet --ignore-all-space --ignore-blank-lines $TAG_COMMIT HEAD -- go-gost/ 2>/dev/null; then
-                echo "✅ GOST files unchanged since tag"
-                echo "should_build_gost=false" >> $GITHUB_OUTPUT
-              else
-                echo "🔄 Detected changes in go-gost directory"
-                git diff --stat $TAG_COMMIT HEAD -- go-gost/ || true
-                echo "should_build_gost=true" >> $GITHUB_OUTPUT
-              fi
-            else
-              echo "Tag $VERSION does not exist, will build all components"
-              echo "should_build=true" >> $GITHUB_OUTPUT
-              echo "should_build_gost=true" >> $GITHUB_OUTPUT
-            fi
+          # Tag 或手动触发：使用 tag 名 / 填写的版本号，全量构建并发版
+          VERSION="${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}"
+          if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.-]*$ ]]; then
+            echo "::error::版本号必须以数字开头，例如 0.0.1"
+            exit 1
           fi
+          echo "🏷️ Release version: $VERSION"
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
 
   build-gost:
     name: Build & Compress GOST Binary
     needs: check-version
-    if: needs.check-version.outputs.should_build_gost == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -166,7 +129,6 @@ jobs:
     needs: [check-version, build-gost]
     # Only releases: the panel's Docker install command pulls the image
     # tagged with the release version.
-    if: needs.check-version.outputs.is_tag == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -213,7 +175,6 @@ jobs:
   build-vite:
     name: Build & Push Vite Frontend
     needs: check-version
-    if: needs.check-version.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -254,7 +215,6 @@ jobs:
   build-go-backend:
     name: Build & Push Go Backend
     needs: check-version
-    if: needs.check-version.outputs.should_build == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -308,9 +268,8 @@ jobs:
             .
 
   create-release:
-    name: Create Release (Tag Only)
+    name: Create Release
     needs: [check-version, build-gost, build-agent-image, build-vite, build-go-backend]
-    if: needs.check-version.outputs.is_tag == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -367,7 +326,6 @@ jobs:
           cp install.sh ./artifacts/install.sh
           sed -i -E "s|^REPO=\"[^\"]*\"|REPO=\"${REPO}\"|" ./artifacts/install.sh
           grep -q "^REPO=\"${REPO}\"" ./artifacts/install.sh
-          sed -i "s|2.0.7-beta|${VERSION}|g" ./artifacts/install.sh
           sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${VERSION}\"|" ./artifacts/install.sh
           grep -q "^PINNED_VERSION=\"${VERSION}\"" ./artifacts/install.sh
           bash -n ./artifacts/install.sh
@@ -407,59 +365,3 @@ jobs:
           gh release upload "${VERSION}" ./artifacts/docker-compose-v4.yml --clobber
 
           echo "✅ Release ${VERSION} 创建完成"
-
-  update-release-gost:
-    name: Update GOST Binaries in Release
-    needs: [check-version, build-gost]
-    if: needs.check-version.outputs.is_tag == 'false' && needs.check-version.outputs.should_build == 'false' && needs.check-version.outputs.should_build_gost == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Download GOST AMD64 binary
-        uses: actions/download-artifact@v7
-        with:
-          name: gost-binary-amd64
-          path: ./artifacts/amd64
-
-      - name: Download GOST ARM64 binary
-        uses: actions/download-artifact@v7
-        with:
-          name: gost-binary-arm64
-          path: ./artifacts/arm64
-
-      - name: Download GOST AMD64 checksum
-        uses: actions/download-artifact@v7
-        with:
-          name: gost-checksum-amd64
-          path: ./artifacts/
-
-      - name: Download GOST ARM64 checksum
-        uses: actions/download-artifact@v7
-        with:
-          name: gost-checksum-arm64
-          path: ./artifacts/
-
-      - name: Rename binaries
-        run: |
-          mv ./artifacts/amd64/gost-amd64 ./artifacts/gost-amd64
-          mv ./artifacts/arm64/gost-arm64 ./artifacts/gost-arm64
-
-      - name: Update GOST binaries in Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-
-          echo "🔄 更新 Release ${VERSION} 中的 GOST 二进制文件..."
-
-          gh release upload "${VERSION}" ./artifacts/gost-amd64 --clobber
-          gh release upload "${VERSION}" ./artifacts/gost-arm64 --clobber
-
-          echo "📤 上传 GOST 校验文件..."
-          gh release upload "${VERSION}" ./artifacts/gost-amd64.sha256 --clobber
-          gh release upload "${VERSION}" ./artifacts/gost-arm64.sha256 --clobber
-
-          echo "✅ GOST 二进制文件更新完成"

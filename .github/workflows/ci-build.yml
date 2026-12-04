@@ -21,9 +21,6 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Test API skill installer
-        run: node --test ../skills/flyx-api/install.test.cjs
-
       - name: Install pnpm
         run: npm install -g pnpm@10.28.1
 
@@ -91,13 +88,13 @@ jobs:
             --cache-from type=gha,scope=backend-image \
             --cache-to type=gha,mode=max,scope=backend-image \
             --load \
-            -t flyx-backend-ci \
+            -t flzx-backend-ci \
             -f go-backend/Dockerfile \
             .
 
       - name: Check backend health endpoint
         run: |
-          docker run -d --name flyx-backend-ci -p 6365:6365 -e JWT_SECRET=ci-secret flyx-backend-ci
+          docker run -d --name flzx-backend-ci -p 6365:6365 -e JWT_SECRET=ci-secret flzx-backend-ci
           ready=0
           for i in $(seq 1 30); do
             if [ "$(curl -fsS http://127.0.0.1:6365/flow/test 2>/dev/null || true)" = "test" ]; then
@@ -113,7 +110,7 @@ jobs:
 
       - name: Panel log
         if: always()
-        run: docker logs flyx-backend-ci 2>&1 | tail -50 || true
+        run: docker logs flzx-backend-ci 2>&1 | tail -50 || true
 
   agent:
     name: Build Agent

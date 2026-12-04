@@ -3,7 +3,7 @@ import { ChevronDown } from "lucide-react";
 
 import { getStoredValue, setStoredValue } from "@/utils/identity-storage";
 
-const COLLAPSED_KEY = "flyx_list_group_collapsed";
+const COLLAPSED_KEY = "flzx_list_group_collapsed";
 
 function readStorage(key: string): string | null {
   try {

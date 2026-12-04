@@ -19,6 +19,7 @@ import (
 	"time"
 )
 
+// Keep table names stable to retain persisted counters and clean up installed rules.
 const nftTable = "flyx_kernel"
 const legacyNftTable = "flvx_kernel"
 
@@ -355,7 +356,7 @@ type nftState struct {
 	Epoch     string `json:"epoch"`
 }
 
-// nftCounters owns the FLYX kernel table (or an existing legacy table). The epoch changes whenever the
+// nftCounters owns the agent kernel table (or an existing legacy table). The epoch changes whenever the
 // table is rebuilt so the panel knows the counters restarted from zero.
 type nftCounters struct {
 	mu        sync.Mutex

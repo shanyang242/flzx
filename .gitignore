@@ -1,7 +1,6 @@
 # ==========================================
 # 操作系统生成的文件
 # ==========================================
-flutter_app/
 
 # macOS
 .DS_Store
@@ -52,7 +51,6 @@ $RECYCLE.BIN/
 *.iml
 *.ipr
 out/
-go-gost/ss/
 # VS Code
 .vscode/
 *.code-workspace
@@ -179,7 +177,6 @@ build/
 *.dll
 *.so
 *.dylib
-your_app.exe
 go-backend/paneld
 go-gost/gost
 # Release binaries copied in to build the node agent image
@@ -242,7 +239,6 @@ go-gost/gost.json
 .cache/
 
 
-gitee/
 
 
 
@@ -262,18 +258,10 @@ gitee/
 # 证书文件
 *.crt
 *.cert
-doraemon.jks
 device.id
 commit.sh
 .opencode/
 analysis/
-sql/
-!go-backend/internal/store/sqlite/sql/
-!go-backend/internal/store/sqlite/sql/schema.sql
-!go-backend/internal/store/sqlite/sql/data.sql
-!go-backend/internal/store/postgres/sql/
-!go-backend/internal/store/postgres/sql/schema.sql
-!go-backend/internal/store/postgres/sql/data.sql
 go-backend/gost.db-shm
 .gitignore
 go-backend/gost.db-wal
@@ -286,6 +274,10 @@ doc/.vitepress/cache/
 
 # Playwright output
 test-results/
+
+# Python caches
+__pycache__/
+*.py[cod]
 
 # Keep build ignore rules in version control.
 !/.gitignore

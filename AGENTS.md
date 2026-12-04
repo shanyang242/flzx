@@ -1,18 +1,17 @@
 # AGENTS
 
-FLYX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
+FLZX — traffic forwarding panel: Go admin API + SQLite + Vite/React UI + Go agent.
 
 ## Structure
 
 | Dir | Role | Entry |
 |-----|------|-------|
-| `go-backend/` | Admin API (GORM + SQLite/PG, net/http) | `cmd/paneld/main.go` |
+| `go-backend/` | Admin API (GORM + SQLite, net/http) | `cmd/paneld/main.go` |
 | `go-gost/` | Forwarding agent (forked GOST) | `main.go` |
 | `go-gost/x/` | Protocol handlers/dialers/listeners (own module) | — |
 | `vite-frontend/` | React dashboard (shadcn bridge + Tailwind v4) | `src/App.tsx` |
-| `vite-frontend/src/status-theme/` | Built-in status page theme (separate Vite build, served by the backend at `/status/`) | `main.tsx` |
-| `go-backend/internal/statustheme/` | Status page theme host: embedded default theme, install/serve `theme.tar.gz` | `theme.go` |
-| `doc/` | User docs (VitePress, deployed to GitHub Pages) | `.vitepress/config.mts` |
+| `doc/` | Current FLZX guides and release changelog (VitePress) | `.vitepress/config.mts` |
+| `skills/flzx-api/` | FLZX API operations skill and domain references | `SKILL.md` |
 
 `go-gost/go.mod` uses `replace github.com/go-gost/x => ./x`.
 
@@ -29,8 +28,6 @@ FLYX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 (cd vite-frontend && pnpm run dev)             # host 0.0.0.0:3000
 (cd vite-frontend && pnpm run build)           # tsc && vite build
 (cd vite-frontend && pnpm run lint)            # eslint --fix (no typecheck command)
-(cd vite-frontend && pnpm run dev:status-theme) # status theme at :3001/status/, /api -> :6365
-(cd go-backend && make status-theme)            # build the default theme into the embed dir
 
 # Agent
 (cd go-gost && go run .)
@@ -44,6 +41,7 @@ FLYX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 - **Auth**: raw JWT in `Authorization` header — **no `Bearer` prefix** (both frontend and backend).
 - **API envelope**: all responses `{code, msg, data, ts}` (code 0 = success).
 - **Frontend UI**: import from `src/shadcn-bridge/heroui/*`, never `@heroui/*` or `@nextui-org/*`.
+- **Identity**: use FLZX in new UI, logs, fixtures, documentation and configuration. Keep upstream attribution and deliberate legacy compatibility names (environment fallbacks, browser preference migration, installed system service/config names and nftables tables).
 - **Tailwind theme**: `globals.css` must import `tailwind-theme.pcss` or semantic classes break.
 - **Backend DB**: handlers use Repository methods, never `repo.DB()` directly.
 - **GORM models**: always define `TableName()` (GORM pluralizes by default).
@@ -54,29 +52,28 @@ FLYX — traffic forwarding panel: Go admin API + Vite/React UI + Go agent.
 ## Releases
 
 - Before triggering a release (`docker-build.yml`, input `version`), add a `## <version>` section to `doc/changelog.md` (Chinese, user-facing, date line under the heading, a **升级** line when node agents must be upgraded) and merge it: the release notes take that section, falling back to the commit list since the previous tag (`.github/scripts/release-notes.sh`).
-- **Sync docs, README, and online demo on every release**:
-  - **Docs (`doc/`)**: update `doc/changelog.md`, `doc/index.md`, and any affected guide pages in `doc/guide/` so user documentation reflects new or changed features; verify with `(cd doc && npm run build)`.
-  - **README (`README.md` & `README_EN.md`)**: keep both Chinese and English READMEs aligned with current features, screenshots (`doc/public/screenshots/` when major UI changes), and version notes.
-  - **Online Demo (`vite-frontend/src/demo/` & `vite-frontend/scripts/demo/check.mjs`)**: update demo version strings and mock fixtures (`fixtures.json`, `index.ts`) for any new endpoints or UI fields, verify with `VITE_DEMO=true VITE_BASE=/flyx/demo/ VITE_APP_VERSION=<version> pnpm exec vite build --outDir dist-demo --emptyOutDir && node scripts/demo/check.mjs dist-demo`, and make sure `deploy-docs.yml` publishes the updated docs and demo site to GitHub Pages.
+- Keep `doc/changelog.md`, `doc/index.md`, and affected pages in `doc/guide/` aligned with current FLZX features. The docs can be built with `(cd doc && npm run build)`; publishing the docs site is a separate action.
+- When API behavior changes, update the corresponding `skills/flzx-api/references/` files. Preserve the raw-JWT header, multi-user permissions, request field names, and units.
+- Keep demo version strings and fixtures (`vite-frontend/src/demo/`) aligned with changed endpoints or UI fields. CI builds the demo with `VITE_DEMO=true VITE_BASE=/flzx/demo/` and runs `vite-frontend/scripts/demo/check.mjs`.
 
 ## Anti-patterns
 
 - `install.sh`: `REPO` defaults to `shanyang242/flzx`. The release job rewrites `REPO`, the version and `PINNED_VERSION` in the release copy, so don't hand-edit those for a release.
 - Don't edit `go-gost/x/internal/util/grpc/proto/*.pb.go` (generated).
-- Don't add frontend tests (no Vitest/Jest configured).
+- Preserve existing tests. No Vitest/Jest runner is configured; `src/pages/forward/import-format.test.ts` uses Node's built-in test API.
 - Don't reintroduce `@heroui/*` or `@nextui-org/*` packages.
 
 ## Testing
 
 - Backend: `(cd go-backend && go test ./...)` — includes contract tests in `tests/contract/`.
-- Frontend: no test infrastructure.
+- Frontend: CI runs ESLint, the TypeScript/Vite build and the demo browser check; an import-format test is retained in source.
 - CI runs `gofmt -l`, `go vet` and `go test ./...` on `go-backend`, `eslint .` on the frontend, and builds the backend image (amd64, not pushed).
 
 ## Build quirks
 
 - `vite-frontend` uses `rolldown-vite` (Rust bundler), not standard Vite.
-- `vite.config.ts`: PWA via `vite-plugin-pwa`; build uses default minify and treeshake, no sourcemaps.
-- The backend image is built from the repo root (`docker build -f go-backend/Dockerfile .`, ignore file `go-backend/Dockerfile.dockerignore`): a Node stage builds the status theme, which `go:embed` picks up from `internal/statustheme/builtin/dist` (git-ignored; a plain `go build` serves a "not built" notice at `/status/`).
+- `vite.config.ts`: build uses default minify and treeshake, no sourcemaps.
+- The backend image is built from the repo root (`docker build -f go-backend/Dockerfile .`, ignore file `go-backend/Dockerfile.dockerignore`). It builds the Go backend with CGO disabled and persists SQLite under `/app/data`.
 - SQLite: existing `node` / `tunnel` / `forward` tables are not AutoMigrated; `prepareSQLiteLegacyColumns` adds any model field missing from them.
-- CI builds `go-gost` with `CGO_ENABLED=0` then compresses with UPX `--best --lzma`.
+- The release workflow builds `go-gost` with `CGO_ENABLED=0` then compresses with UPX `--best --lzma`.
 - The release also pushes the node agent image `ghcr.io/<owner>/flzx-agent` from `go-gost/docker/` (same UPX binaries). In the container (`FLZX_AGENT_CONTAINER=1`) there is no systemd: upgrade/rollback swap the running agent binary (`/etc/flzx-agent/flzx-agent`) and stop the agent so the restart policy brings it back.

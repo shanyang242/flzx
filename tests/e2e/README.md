@@ -1,6 +1,6 @@
-# FLYX E2E Tests
+# FLZX E2E Tests
 
-End-to-end testing suite for FLYX Panel using Playwright and pytest.
+End-to-end testing suite for FLZX Panel using Playwright and pytest.
 
 ## Structure
 
@@ -18,15 +18,14 @@ tests/e2e/
 │   └── api_client.py    # Backend API client
 ├── test_auth.py         # Authentication tests
 ├── test_api.py          # API endpoint tests
-├── test_dashboard.py    # Dashboard UI tests
-└── test_user_ui.py      # User management UI tests
+└── test_dashboard.py    # Dashboard UI tests
 ```
 
 ## Prerequisites
 
 - Python 3.11+
-- Go 1.24+ (for backend)
-- Node.js 18+ (for frontend)
+- Go 1.25+ (for backend)
+- Node.js 22+ (for frontend)
 
 ## Setup
 

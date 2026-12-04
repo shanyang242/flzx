@@ -1,31 +1,37 @@
-// Keep existing preferences and let a previous frontend build read changes
-// made during the transition. Callers retain their existing storage error handling.
-const legacyKey = (key: string) => key.replace(/^flyx([:_])/, "flvx$1");
+// FLZX writes its own keys; read old preferences once when upgrading in place.
+// Callers retain their existing storage error handling.
+const legacyKeys = (key: string): string[] =>
+  /^flzx[:_]/.test(key)
+    ? [key.replace(/^flzx/, "flyx"), key.replace(/^flzx/, "flvx")]
+    : [];
 
 export function getStoredValue(storage: Storage, key: string): string | null {
   const value = storage.getItem(key);
 
-  if (value !== null || legacyKey(key) === key) return value;
+  if (value !== null) return value;
 
-  const legacy = storage.getItem(legacyKey(key));
+  for (const oldKey of legacyKeys(key)) {
+    const legacy = storage.getItem(oldKey);
 
-  if (legacy !== null) {
-    try {
-      storage.setItem(key, legacy);
-    } catch {
-      // Reading a saved preference must work even when storage is full.
+    if (legacy !== null) {
+      try {
+        storage.setItem(key, legacy);
+      } catch {
+        // Reading a saved preference must work even when storage is full.
+      }
+
+      return legacy;
     }
   }
 
-  return legacy;
+  return null;
 }
 
 export function setStoredValue(storage: Storage, key: string, value: string) {
   storage.setItem(key, value);
-  if (legacyKey(key) !== key) storage.setItem(legacyKey(key), value);
 }
 
 export function removeStoredValue(storage: Storage, key: string) {
   storage.removeItem(key);
-  if (legacyKey(key) !== key) storage.removeItem(legacyKey(key));
+  for (const oldKey of legacyKeys(key)) storage.removeItem(oldKey);
 }

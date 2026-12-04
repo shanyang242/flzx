@@ -1,63 +1,33 @@
-# BACKEND HTTP HANDLER KNOWLEDGE BASE
+# FLZX HTTP handlers
 
-**Generated:** Fri Mar 20 2026
-**Commit:** f45f960
-**Branch:** main
-**Tag:** 2.1.9-beta6
+The admin API uses Go 1.25, net/http and GORM through the Repository layer.
 
-## OVERVIEW
-HTTP request handlers for FLYX Admin API. Core business logic layer.
-**Stack:** Go 1.24, net/http, GORM via Repository pattern.
+## Where to look
 
-## STRUCTURE
-```
-handler/
-├── handler.go        # Main Handler struct, login/captcha, job scheduling
-├── control_plane.go  # Record lookups, access checks, sending commands to nodes
-├── forward_services.go # Building and syncing a forward's services on nodes
-├── forward_limiters.go # Speed/connection limiters on nodes
-├── diagnosis.go      # Forward/tunnel diagnosis (ping via nodes, path checks)
-├── federation.go     # Node import, federated tunnel create, remote status sync
-├── federation_share.go    # Sharing a node with another panel (provider side CRUD)
-├── federation_provider.go # Runtime API a consumer panel calls (reserve port, apply role, command)
-├── federation_auth.go     # Peer auth, client IP and allow-list checks
-├── flow_policy.go    # Traffic policy API
-├── jobs.go           # Background job management (sync, cleanup)
-├── user_mutations.go     # Users and user↔tunnel grants
-├── node_mutations.go     # Node CRUD, install, ordering
-├── tunnel_mutations.go   # Tunnel CRUD, ports, batch ops
-├── tunnel_state.go       # Building/validating tunnel state and chains
-├── tunnel_runtime.go     # Pushing tunnels to nodes (chains, services, dial addresses)
-├── federation_runtime.go # Federation runtime apply/cleanup
-├── forward_mutations.go  # Forward CRUD, pause/resume, batch ops, forward ports
-├── group_mutations.go    # Groups, permissions, speed limits
-├── request_helpers.go    # Request-body parsing helpers, batch results
-└── upgrade.go        # System upgrade API
-```
+| File | Responsibility |
+|------|----------------|
+| `handler.go` | Handler setup, route registration, login/captcha and compatibility traffic endpoint |
+| `users.go`, `user_tunnel.go` | Users, quotas and tunnel grants |
+| `node_mutations.go` | Server CRUD, installation commands and agent uninstall |
+| `tunnel_mutations.go`, `tunnel_delete_resolution.go` | Tunnel CRUD, batch operations and deletion with existing forwards |
+| `tunnel_state.go`, `tunnel_runtime.go` | Tunnel validation and agent runtime reconciliation |
+| `forward_mutations.go`, `forward_services.go` | Forward CRUD, service deployment and limits |
+| `control_plane.go` | Record lookups, access checks and node commands |
+| `diagnosis.go`, `diagnosis_stream.go` | Forward/tunnel diagnosis |
+| `flow_upload_*.go`, `flow_policy.go`, `statistics_flow.go` | Traffic reports, quotas and charts |
+| `speed_limit.go` | Speed limit rules |
+| `config_access.go` | Configuration visibility and updates |
+| `jobs.go`, `upgrade.go` | Scheduled work, node reconnect reconciliation and release download configuration |
+| `realm.go`, `kernel.go`, `nftables_traffic.go` | Agent kernel state and traffic reconciliation |
 
-## WHERE TO LOOK
-| Task | Location | Notes |
-|------|----------|-------|
-| **User/Tunnel/Forward CRUD** | `*_mutations.go` | One file per resource; tunnel runtime in `tunnel_runtime.go` |
-| **Login/Captcha** | `handler.go` | Login flow, captcha verification |
-| **Federation** | `federation*.go` | Shares and provider API in `federation_share.go` / `federation_provider.go`; consumer side in `federation_runtime.go` |
-| **Traffic Policies** | `flow_policy.go` | Flow limiting, quota management |
-| **Background Jobs** | `jobs.go` | Scheduled sync/cleanup tasks |
-| **Node commands** | `control_plane.go` | `sendNodeCommand*`; forward services in `forward_services.go` |
+## Conventions
 
-## CONVENTIONS
-- Inherits from parent: GORM via Repository pattern, JWT in Authorization header.
-- Keep files per domain; split a file when it grows past ~1500 lines instead of adding to a catch-all.
-- Uses `repo.Repository` for DB access via `h.repo.XXX()` methods.
-- Handlers never call `repo.DB()` directly — all queries go through Repository methods.
-- Domain-driven file split: one file per functional area (federation, jobs, etc.).
+- Use raw JWT in Authorization, without a Bearer prefix.
+- Keep handlers scoped to their domain; register API routes in `Handler.Register` in `handler.go`.
+- Use `h.repo` methods for database access; handlers must not call `repo.DB()` directly.
+- Preserve ordinary-user ownership and quota checks on all forward operations.
+- The registered routes are the API contract; agent compatibility code does not imply an exposed panel feature.
 
-## ANTI-PATTERNS
-- Do NOT let handlers call `repo.DB()` directly — add a Repository method instead.
-- Do NOT change handler signatures without updating router.go.
+## Checks
 
-## COMMANDS
-```bash
-cd go-backend
-go test ./internal/http/handler/...
-```
+Run from `go-backend`: `go test ./internal/http/handler/...`.

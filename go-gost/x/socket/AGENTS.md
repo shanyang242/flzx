@@ -1,41 +1,25 @@
-# GOST SOCKET KNOWLEDGE BASE
+# FLZX agent panel integration
 
-**Generated:** Fri Mar 20 2026
-**Commit:** f45f960
-**Branch:** main
-**Tag:** 2.1.9-beta6
+This package connects the GOST agent to the panel over WebSocket and reports traffic over HTTP.
 
-## OVERVIEW
-WebSocket reporter and socket utilities for panel integration.
-**Stack:** Go, GOST core, gorilla/websocket.
+## Where to look
 
-## STRUCTURE
-```
-socket/
-├── websocket_reporter.go  # Agent-to-panel telemetry (1504 LOC)
-├── service.go             # Socket service orchestration (534 LOC)
-├── socket.go              # Core socket interface
-├── udp.go                 # UDP socket handling
-├── packet.go              # Packet framing
-└── packetconn.go          # Packet connection wrapper
-```
+| File | Responsibility |
+|------|----------------|
+| `websocket_reporter.go` | Connection lifecycle, encrypted commands, telemetry, diagnosis and agent update support |
+| `service.go` | GOST service operations |
+| `container.go` | Container detection and lifecycle behavior |
+| `uninstall.go` | Scoped cleanup of the installed agent and its resources |
+| `tuning*.go`, `tcpfit/` | Network tuning, measurement and restoration |
+| `traceroute.go` | Trace probes |
 
-## WHERE TO LOOK
-| Task | Location | Notes |
-|------|----------|-------|
-| **Panel Reporting** | `websocket_reporter.go` | Real-time system info (CPU, mem, uptime) every 2s |
-| **Command Handling** | `websocket_reporter.go` | Processes `AddService`, `UpgradeAgent`, etc. |
+## Conventions
 
-## CONVENTIONS
-- Inherits from parent `go-gost/x/` conventions.
-- Low-level network primitives.
-- All panel communication is AES-encrypted using node `secret`.
+- Inherit `go-gost/x/AGENTS.md`; do not edit generated protobuf files.
+- Keep node-secret encryption and command/result contracts consistent with the backend.
+- Retain installed tuning filenames and service names so rollback and uninstall find existing resources.
+- Agent capabilities are not necessarily exposed by the current FLZX panel routes.
 
-## ANTI-PATTERNS
-- DO NOT EDIT generated protobuf.
+## Checks
 
-## COMMANDS
-```bash
-cd go-gost
-go test ./x/socket/...
-```
+Run from `go-gost/x`: `go test ./socket/...`.

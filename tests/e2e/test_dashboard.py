@@ -1,5 +1,5 @@
 """
-Test dashboard and navigation for FLYX.
+Test dashboard and navigation for FLZX.
 Tests dashboard rendering, sidebar navigation, and user interactions.
 """
 

@@ -205,7 +205,7 @@ func parseSingboxConnID(prefix string) string {
 	return id
 }
 
-// parseUserTag parses FLYX's subscription user tag "u<id>" (id > 0).
+// parseUserTag parses the kernel user tag "u<id>" (id > 0).
 func parseUserTag(tok string) int64 {
 	if len(tok) < 2 || tok[0] != 'u' {
 		return 0

@@ -162,6 +162,7 @@ func tuneGroupsFor(s tuneSizes) []tuneGroup {
 // tcp_notsent_lowat, which throttled low-core machines) are in the backup
 // and get their original value back on the next apply, like any key that
 // is no longer chosen.
+// Retain existing sysctl/module filenames so apply and rollback manage the same files.
 // Paths are variables so tests can use a temporary tree.
 var (
 	tunePageSize   = int64(os.Getpagesize())
@@ -500,7 +501,7 @@ func applyTuning(groupIDs []string, p tuneParams) (tuneStatus, error) {
 		return tuneStatus{}, err
 	}
 	if len(conf) > 0 {
-		body := fmt.Sprintf("# Written by the FLYX panel (节点调优); remove via the panel to restore.\n# 带宽 %d Mbps, 延迟 %d ms\n%s\n",
+		body := fmt.Sprintf("# Written by the FLZX panel (节点调优); remove via the panel to restore.\n# 带宽 %d Mbps, 延迟 %d ms\n%s\n",
 			p.BandwidthMbps, p.RTTMs, strings.Join(conf, "\n"))
 		if err := writeFileAtomic(tuneConfPath, []byte(body), 0o644); err != nil {
 			return tuneStatus{}, fmt.Errorf("写入 %s 失败: %v", tuneConfPath, err)

@@ -1,6 +1,6 @@
 // Checks the built online demo the way a visitor sees it: serves the build
-// under /flyx/demo/, opens every page in headless Chrome (as the admin, the
-// panel's only account) and fails on page errors, pages that bounce to the login
+// under /flzx/demo/, opens every page in headless Chrome as admin and user,
+// and fails on page errors, pages that bounce to the login
 // screen, and API calls the recording doesn't answer ("[demo] not
 // recorded", see README.md). No dependencies: Chrome DevTools Protocol over
 // Node's built-in WebSocket.
@@ -19,7 +19,7 @@ const ADMIN_PAGES = ["dashboard", "node", "forward", "tunnel", "limit", "user", 
 const USER_PAGES = ["dashboard", "forward", "profile"];
 const SETTLE_MS = 2500;
 
-const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".webmanifest": "application/manifest+json", ".woff2": "font/woff2" };
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".woff2": "font/woff2" };
 const server = http.createServer((req, res) => {
   const url = decodeURIComponent(req.url.split("?")[0]);
   if (!url.startsWith(BASE)) return res.writeHead(404).end();

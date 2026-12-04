@@ -1,6 +1,6 @@
 # vite-frontend
 
-React dashboard for FLYX. rolldown-vite + TypeScript + Tailwind v4 + shadcn/radix.
+React dashboard for FLZX. rolldown-vite + TypeScript + Tailwind v4 + shadcn/radix.
 
 ## Structure
 
@@ -14,7 +14,7 @@ React dashboard for FLYX. rolldown-vite + TypeScript + Tailwind v4 + shadcn/radi
 | `src/components/ui/` | shadcn/radix primitives |
 | `src/styles/globals.css` | Base styles — **must import `tailwind-theme.pcss`** |
 | `src/styles/tailwind-theme.pcss` | Tailwind v4 `@theme inline` semantic tokens |
-| `vite.config.ts` | host `0.0.0.0:3000`, PWA plugin, `@` alias to `src/` |
+| `vite.config.ts` | host `0.0.0.0:3000`, `@` alias to `src/` |
 
 ## Conventions
 
@@ -27,7 +27,7 @@ React dashboard for FLYX. rolldown-vite + TypeScript + Tailwind v4 + shadcn/radi
 
 - Don't add `Bearer` prefix to auth header.
 - Don't reintroduce `@heroui/*` or `@nextui-org/*` packages.
-- Don't add frontend tests (no test infrastructure).
+- Preserve existing tests; no Vitest/Jest runner is configured. The import-format test uses Node's built-in test API.
 - Don't remove `tailwind-theme.pcss` import.
 
 ## Commands

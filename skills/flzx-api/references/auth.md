@@ -1,0 +1,85 @@
+# 认证与错误处理
+
+## 登录
+
+连接参数由调用方提供：`FLZX_BASE_URL`、`FLZX_TOKEN`，或 `FLZX_USERNAME` / `FLZX_PASSWORD`。这些是技能的输入约定，不是后端容器要求的环境变量。
+
+先 `POST /api/v1/captcha/check`，请求体 `{}`。`data` 为 `0` 表示未启用验证码，为 `1` 表示已启用。启用时使用用户提供的有效 `captchaId` 或现有会话；不尝试绕过验证。
+
+`POST /api/v1/user/login`：
+
+```json
+{"username":"用户提供的账号","password":"用户提供的密码","captchaId":"仅在需要时填写"}
+```
+
+成功的 `data` 包含 `token`、`name`、`role_id`、`requirePasswordChange`。不要输出 `token`。如果需要变更默认账号密码，说明状态，由用户给出新的账号密码后再修改。
+
+`POST /api/v1/user/updatePassword` 要求全部填写：
+
+```json
+{"newUsername":"新用户名","currentPassword":"当前密码","newPassword":"新密码","confirmPassword":"同一新密码"}
+```
+
+密码变更后重新登录，不继续沿用旧会话。
+
+## 权限
+
+- 管理员：登录返回 `role_id: 0`。
+- 普通用户：可读 `/api/v1/user/package`、`/api/v1/tunnel/user/tunnel`，可管理自己的转发及修改自己的账号密码。
+- 服务器、隧道、用户、限速、全局流量统计和设置管理需要管理员。资源不存在和权限不足不通过猜测其他 ID 反复尝试解决。
+
+## 返回值与重试
+
+响应形如 `{"code":0,"msg":"操作成功","ts":毫秒时间戳,"data":...}`；`data` 可以省略。
+
+| code | 处理 |
+|------|------|
+| `0` | 检查结果、警告和批量失败明细 |
+| `401` | 会话无效、过期、账号停用或密码已变更；有凭据时重新登录一次 |
+| `403` | 权限不足或配置访问被拒绝；停止该操作 |
+| `-1` | 参数或业务校验失败；按 `msg` 修正实际问题 |
+| `-2` | 后端错误；报告信息并核对已提交的写入结果 |
+
+读取通常设置 30 秒超时；下发节点、迁移和诊断可按需要提高至 120–300 秒。遇到网络超时先查询结果，不自动重放写请求。
+
+## Node.js 请求示例
+
+以下示例只查询转发；凭据通过环境提供，JSON 交给序列化器处理，不拼接进 JSON 或打印认证响应。
+
+```javascript
+const base = process.env.FLZX_BASE_URL?.replace(/\/+$/, "");
+if (!base) throw new Error("请提供 FLZX_BASE_URL");
+let token = process.env.FLZX_TOKEN || "";
+
+async function post(path, body, authenticated = true) {
+  const response = await fetch(base + path, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(authenticated ? { Authorization: token } : {}),
+    },
+    body: JSON.stringify(body),
+    redirect: "error",
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const result = await response.json();
+  if (result.code !== 0) throw new Error(result.msg || `code=${result.code}`);
+  return result.data;
+}
+
+if (!token) {
+  if (!process.env.FLZX_USERNAME || !process.env.FLZX_PASSWORD)
+    throw new Error("请提供 FLZX_TOKEN 或账号密码");
+  if ((await post("/api/v1/captcha/check", {}, false)) === 1)
+    throw new Error("已启用验证码，请使用有效会话或先完成验证");
+  const session = await post("/api/v1/user/login", {
+    username: process.env.FLZX_USERNAME,
+    password: process.env.FLZX_PASSWORD,
+  }, false);
+  token = session.token;
+}
+
+const rows = await post("/api/v1/forward/list", {});
+console.log(rows.map(({ id, name, tunnelId, status }) => ({ id, name, tunnelId, status })));
+```

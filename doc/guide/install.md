@@ -1,119 +1,54 @@
 # 安装面板
 
-面板管理所有服务器、入站、隧道和订阅，用 Docker 部署在一台服务器上。服务器端（agent）的安装见 [安装 agent](./agent.md)。
+面板使用 `docker-compose-v4.yml` 部署前后端两个容器，数据库使用 SQLite。仓库中的 `install.sh` 用于安装节点 agent。
 
-## 环境要求
+## 准备
 
-- Linux（推荐 Debian 10+ / Ubuntu 20.04+）
-- 已安装 Docker 和 Docker Compose（没装可以用 `curl -fsSL https://get.docker.com | bash`）
+服务器需要 Docker 与 Docker Compose 插件，架构为 Linux AMD64 或 ARM64。下面以已发布的 `0.0.1` 测试版为例；后续版本使用对应 Release 中的文件和版本号。
 
-## 一键安装
-
-使用以下命令即可快速安装面板：
+## 下载配置
 
 ```bash
-curl -L https://github.com/shanyang242/flzx/releases/latest/download/panel_install.sh -o panel_install.sh && chmod +x panel_install.sh && ./panel_install.sh
+mkdir -p flzx
+cd flzx
+curl -fL https://github.com/shanyang242/flzx/releases/download/0.0.1/docker-compose-v4.yml -o docker-compose-v4.yml
 ```
 
-**安装过程中会提示输入以下信息：**
-- **前端端口**: 默认为 `6366`
-- **后端端口**: 默认为 `6365`
-
-端口已被占用（例如同一台服务器上装了 flux-panel 或 FLVX）时，脚本会建议下一个空闲端口。面板文件默认放在 `/opt/flyx-panel`，可用 `PANEL_DEPLOY_DIR=/path ./panel_install.sh` 指定。和其他面板共存见 [和 flux-panel / FLVX 装在同一台服务器](./upgrade.md#和-flux-panel-flvx-装在同一台服务器)。
-
-脚本会自动检测系统是否支持 IPv6，并自动配置 Docker 的 IPv6 支持。
-
-## 访问面板
-
-安装完成后，访问：
-`http://<服务器IP>:<前端端口>` (默认: `http://<服务器IP>:6366`)
-
-**默认管理员账号：**
-- 用户名: `admin_user`
-- 密码: `admin_user`
-
-::: warning
-首次登录后请立即在“我的 / 个人资料”里修改默认密码。
-:::
-
-## 维护菜单
-
-再次运行 `./panel_install.sh` 脚本可以看到管理菜单：
-1. 安装面板（末尾可选交互式配置域名 HTTPS）
-2. 更新面板
-3. 卸载面板
-4. 配置 / 管理 HTTPS（自动申请 Let's Encrypt 证书、自定义证书、查看状态或关闭回滚）
-5. 退出
-
-::: tip 数据库说明
-面板仅使用内置 SQLite（`/app/data/gost.db`），开箱即用无需额外部署数据库服务。若从旧版 PostgreSQL 部署升级，请先参考 [从 PostgreSQL 迁移到 SQLite](./upgrade.md#从-postgresql-迁移到-sqlite)。
-:::
-
-## 下一步
-
-1. **设置 → 基本** 里填写“面板后端地址”（`ip:port` 或 `域名:port`），服务器用它连接面板，可以套 CDN / HTTPS
-2. [安装 agent](./agent.md)
-
-## 配置 HTTPS（推荐）
-
-### 方式一：通过 `panel_install.sh` 一键配置（推荐）
-
-从 3.11.1 起，安装结束时会询问是否配置域名 HTTPS，默认跳过。已部署的面板可以下载并运行新版 `panel_install.sh`，选择 **`5. 配置 / 管理 HTTPS`**。
-
-- **自动申请证书（Let's Encrypt）**：输入已解析到本机的域名（及可选邮箱），脚本会自动生成 `Caddyfile` 与 `docker-compose.override.yml`，以 Docker 容器方式运行 Caddy 并自动续期，支持 WebSocket 与 SSE 诊断流。
-- **使用自定义证书**：支持填写自有 `.pem`/`.crt` 与 `.key` 路径以及自定义监听端口（例如 `8443` 或 `127.0.0.1:8443`，便于与 443 TCP SNI 复用共存）。
-- **Passkey 联动**：开启 HTTPS 后会自动提示写入 `FLYX_WEBAUTHN_ORIGIN` 并重启后端，使 Passkey 登录开箱即用。
-- **平滑升级与回滚**：配置保存在 `docker-compose.override.yml` 中，面板脚本更新与后台自更新均会自动保留；不需要时可在菜单中选择「关闭并回滚 HTTPS」恢复纯 HTTP 访问。
-
-### 方式二：手动在宿主机安装 Caddy
-
-如果你希望自行管理宿主机上的 Caddy，也可以按以下步骤配置：
-
-#### 安装 Caddy
+创建 `.env`，配置版本、浏览器访问端口、后端端口和随机 JWT 密钥：
 
 ```bash
-# Debian / Ubuntu
-sudo apt install -y debian-keyring debian-archive-keyring apt-transport-https curl
-curl -1sLf 'https://dl.cloudflare.com/content/v1/e2qwFJ2fRP2b2q/stable/gpg.key' | sudo gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
-curl -1sLf 'https://dl.cloudflare.com/content/v1/e2qwFJ2fRP2b2q/stable/debian.deb.txt' | sudo tee /etc/apt/sources.list.d/caddy-stable.list
-sudo apt update
-sudo apt install caddy
+printf 'FLZX_VERSION=0.0.1\nFRONTEND_PORT=8080\nBACKEND_PORT=6365\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" > .env
 ```
 
-其他系统请参考 [Caddy 官方安装文档](https://caddyserver.com/docs/install)。
+可按需要修改 `.env` 中的端口。`JWT_SECRET` 应使用自己的随机值，后续升级保留它。
 
-#### 配置 Caddyfile
-
-编辑 Caddy 配置文件：
+## 启动与登录
 
 ```bash
-sudo nano /etc/caddy/Caddyfile
+docker compose -f docker-compose-v4.yml up -d
+docker compose -f docker-compose-v4.yml ps
 ```
 
-将 `panel.example.com` 替换为你自己的域名：
+通过 `http://服务器地址:8080` 访问前端。首次账号为 `admin_user`，密码为 `admin_user`；登录后按提示更改账号密码。
 
-```txt
-panel.example.com {
-    reverse_proxy localhost:6366
-}
-```
-
-Caddy 会自动为域名申请和续期 HTTPS 证书，无需额外配置。
-
-#### 重启 Caddy
+后端健康检查可使用：
 
 ```bash
-sudo systemctl restart caddy
+curl -fsS http://127.0.0.1:6365/flow/test
 ```
 
-### 注意事项
+正常返回 `test`。查看服务日志：
 
-- 确保域名已正确解析到服务器 IP。
-- 使用自动申请证书时，确保服务器防火墙放行了 **80** 和 **443** 端口。
-- 使用反向代理后，可以在 `.env` 中将前端端口改为仅监听本地，避免直接暴露：
-  ```
-  FRONTEND_PORT=127.0.0.1:6366
-  ```
+```bash
+docker compose -f docker-compose-v4.yml logs --tail=100 backend frontend
+```
 
-升级见 [升级](./upgrade.md)。
+## 节点连接地址与 HTTPS
 
+在 **设置 → 基本** 中填写节点实际可访问的面板后端地址。使用 HTTPS 时在面板入口部署反向代理和有效证书，确保入口能够代理 API、`/system-info` WebSocket 与 `/flow/` 上报请求。
+
+节点地址未写协议时默认按 TLS 连接。明确使用 HTTP 测试环境时填写 `http://IP:端口`，不能只填写不带协议的地址后期待程序自动改用 HTTP。
+
+## 持久化
+
+Compose 默认使用 `flzx_sqlite_data` 数据卷保存 `/app/data`。`FLZX_SQLITE_VOLUME`、`FLZX_NETWORK` 和容器名可通过 `.env` 自定义。已有部署升级时沿用原来的数据卷与配置，操作说明见 [升级与数据备份](./upgrade.md)。

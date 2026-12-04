@@ -33,15 +33,13 @@ var sensitiveConfigKeys = map[string]struct{}{
 	"cloudflare_secret_key": {},
 	"node_sub_token":        {},
 	"github_oauth_secret":   {},
-	// Notification credentials: hidden from non-admins and kept out of
-	// backups, like the other secrets.
+	// Legacy notification credentials remain sensitive if present in an older database.
 	"notify_telegram_bot_token": {},
 	"notify_webhook_url":        {},
-	// The Gist backup's credentials.
+	// Legacy Gist credentials remain protected.
 	"gist_token":    {},
 	"gist_password": {},
-	// Read a private release repository; set in 设置 up to 3.9.2, now only
-	// GITHUB_TOKEN is used (github_token.go). A stored value stays hidden.
+	// A stored upstream release token must stay hidden.
 	"github_token": {},
 }
 
@@ -52,8 +50,7 @@ var systemManagedConfigKeys = map[string]struct{}{
 	"is_commercial":       {},
 	"machine_fingerprint": {},
 	"node_sub_token":      {},
-	// Gist backup settings and state: set through their own endpoints and
-	// left out of backups, so restoring one keeps the current settings.
+	// Block legacy Gist settings from generic config writes.
 	"gist_token":          {},
 	"gist_password":       {},
 	"gist_id":             {},
@@ -62,7 +59,7 @@ var systemManagedConfigKeys = map[string]struct{}{
 	"gist_last_upload":    {},
 	"gist_last_error":     {},
 	"gist_last_hash":      {},
-	// Left from 3.9.2 and earlier: never sent back nor backed up.
+	// Legacy release token: never exposed or writable through generic config.
 	"github_token": {},
 }
 

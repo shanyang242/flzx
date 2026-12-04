@@ -24,13 +24,13 @@ func TestOpenRepositoryRejectsLegacyPostgresConfigWithoutCreatingSQLite(t *testi
 		{
 			name:      "postgresql DB_TYPE with DATABASE_URL",
 			dbType:    "postgresql",
-			dbURL:     "postgresql://flux_panel:secret@postgres:5432/flux_panel?sslmode=disable",
+			dbURL:     "postgresql://flzx:secret@postgres:5432/flzx?sslmode=disable",
 			wantError: "unsupported DB_TYPE",
 		},
 		{
 			name:      "default sqlite DB_TYPE with non-empty DATABASE_URL",
 			dbType:    "sqlite",
-			dbURL:     "postgresql://flux_panel:secret@postgres:5432/flux_panel?sslmode=disable",
+			dbURL:     "postgresql://flzx:secret@postgres:5432/flzx?sslmode=disable",
 			wantError: "DATABASE_URL is configured",
 		},
 		{

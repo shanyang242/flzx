@@ -1,0 +1,4 @@
+interface:
+  display_name: "FLZX API"
+  short_description: "通过 REST API 管理 FLZX 服务器、隧道、转发、用户配额和限速"
+  default_prompt: "使用 $flzx-api 查询我的 FLZX 可用隧道和转发，并汇总异常状态。"

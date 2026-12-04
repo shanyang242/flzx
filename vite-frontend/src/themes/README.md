@@ -1,8 +1,8 @@
-# FLYX 主题开发指南
+# FLZX 主题开发指南
 
 ## 概述
 
-FLYX 主题系统允许你完全自定义前端的外观和行为。一个主题可以覆盖：
+FLZX 主题系统允许你完全自定义前端的外观和行为。一个主题可以覆盖：
 
 | 覆盖层级 | 说明 | 难度 |
 |----------|------|------|
@@ -169,8 +169,6 @@ const theme: ThemePackage = {
 | `Checkbox` | `shadcn-bridge/heroui/checkbox` | 复选框 |
 | `Chip` | `shadcn-bridge/heroui/chip` | 标签/芯片 |
 | `Modal`, `ModalContent`, `ModalHeader`, `ModalBody`, `ModalFooter` | `shadcn-bridge/heroui/modal` | 模态框 |
-| `Table`, `TableHeader`, `TableBody`, `TableRow`, `TableCell`, `TableColumn` | `shadcn-bridge/heroui/table` | 表格 |
-| `Tabs`, `Tab` | `shadcn-bridge/heroui/tabs` | 标签页 |
 | `Progress` | `shadcn-bridge/heroui/progress` | 进度条 |
 | `Spinner` | `shadcn-bridge/heroui/spinner` | 加载指示器 |
 | `Divider` | `shadcn-bridge/heroui/divider` | 分割线 |
@@ -179,9 +177,7 @@ const theme: ThemePackage = {
 | `Navbar`, `NavbarContent`, `NavbarItem` | `shadcn-bridge/heroui/navbar` | 导航栏 |
 | `Radio`, `RadioGroup` | `shadcn-bridge/heroui/radio` | 单选框 |
 | `Accordion`, `AccordionItem` | `shadcn-bridge/heroui/accordion` | 手风琴 |
-| `DatePicker` | `shadcn-bridge/heroui/date-picker` | 日期选择器 |
 | `Alert` | `shadcn-bridge/heroui/alert` | 警告提示 |
-| `SearchBar` | `components/search-bar` | 搜索栏 |
 | `BrandLogo` | `components/brand-logo` | 品牌 Logo |
 | `VersionFooter` | `components/version-footer` | 版本页脚 |
 
@@ -297,17 +293,13 @@ export default MyAdminLayout;
 |----------|------|
 | `LoginPage` | `/` |
 | `DashboardPage` | `/dashboard` |
-| `MonitorPage` | `/monitor` |
 | `ForwardPage` | `/forward` |
 | `TunnelPage` | `/tunnel` |
 | `NodePage` | `/node` |
 | `UserPage` | `/user` |
-| `GroupPage` | `/group` |
 | `ProfilePage` | `/profile` |
 | `LimitPage` | `/limit` |
 | `ConfigPage` | `/config` |
-| `PanelSharingPage` | `/panel-sharing` |
-| `SettingsPage` | `/settings` |
 
 ### 生命周期钩子
 

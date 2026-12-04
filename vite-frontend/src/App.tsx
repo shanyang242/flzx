@@ -43,8 +43,7 @@ let pagesPreloaded = false;
 
 /**
  * Downloads the main pages' code once the browser is idle after login.
- * The service worker caches them too, but only once it is installed and
- * after the first visit. Skipped when the user asked to save data.
+ * Skipped when the user asked to save data.
  */
 function preloadPages() {
   const connection = (navigator as { connection?: { saveData?: boolean } })

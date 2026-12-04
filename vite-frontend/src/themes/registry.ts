@@ -24,8 +24,8 @@ const installed = new Map<string, ThemePackage>();
 let activeId: string | null = null;
 let injectedStyleEl: HTMLStyleElement | null = null;
 
-const STORAGE_KEY = "flyx:active-theme";
-const MODE_KEY = "flyx:theme"; // backwards-compat with old use-theme
+const STORAGE_KEY = "flzx:active-theme";
+const MODE_KEY = "flzx:theme";
 
 type ChangeListener = () => void;
 const changeListeners = new Set<ChangeListener>();
@@ -135,8 +135,7 @@ export function activateTheme(id: string): void {
   // Inject custom CSS
   if (pkg.css) {
     injectedStyleEl = document.createElement("style");
-    injectedStyleEl.setAttribute("data-flyx-theme", id);
-    injectedStyleEl.setAttribute("data-flvx-theme", id); // Existing theme packages.
+    injectedStyleEl.setAttribute("data-flzx-theme", id);
     injectedStyleEl.textContent = pkg.css;
     document.head.appendChild(injectedStyleEl);
   }

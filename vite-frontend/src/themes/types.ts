@@ -1,5 +1,5 @@
 /**
- * FLYX Theme System — Type Definitions
+ * FLZX Theme System — Type Definitions
  * =====================================
  * This file defines the contract that every theme package must implement.
  * Theme authors: read README.md first, then implement ThemePackage.
@@ -145,14 +145,6 @@ export type ComponentKey =
   | "ModalHeader"
   | "ModalBody"
   | "ModalFooter"
-  | "Table"
-  | "TableHeader"
-  | "TableBody"
-  | "TableRow"
-  | "TableCell"
-  | "TableColumn"
-  | "Tabs"
-  | "Tab"
   | "Progress"
   | "Spinner"
   | "Divider"
@@ -168,13 +160,10 @@ export type ComponentKey =
   | "RadioGroup"
   | "Accordion"
   | "AccordionItem"
-  | "DatePicker"
   | "Alert"
   // app-level components
-  | "SearchBar"
   | "BrandLogo"
   | "VersionFooter"
-  | "PageWrapper"
   | "PageState"
   | "BatchActionResultModal";
 
@@ -196,16 +185,13 @@ export type LayoutKey =
 export type PageKey =
   | "LoginPage"
   | "DashboardPage"
-  | "MonitorPage"
   | "ForwardPage"
   | "TunnelPage"
   | "NodePage"
   | "UserPage"
-  | "GroupPage"
   | "ProfilePage"
   | "LimitPage"
   | "ConfigPage"
-  | "SettingsPage"
   | "ChangePasswordPage";
 
 // ─── Theme Package ───────────────────────────────────────────────────────────
