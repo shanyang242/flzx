@@ -166,6 +166,11 @@ func TestManagerLifecycle(t *testing.T) {
 		t.Fatalf("nft script: %v", rec.scripts)
 	}
 
+	ruleEpoch := m.nft.state.RuleEpochs[7]
+	if ruleEpoch == "" {
+		t.Fatal("missing counter epoch for rule 7")
+	}
+
 	// Same hash: no restart, no new nft script, no re-download.
 	pid := st.Pid
 	st, err = m.Apply(applyRequest(srv, `v = 1`, true))
@@ -220,8 +225,10 @@ table inet other {
 	if !status.NftAvailable || len(status.Counters) != 2 || status.Epoch == "" {
 		t.Fatalf("status counters: %+v", status)
 	}
-	if status.Counters[0] != (Counter{InboundID: 7, Proto: "tcp", Dir: "in", Bytes: 1200}) {
-		t.Fatalf("counter parse: %+v", status.Counters[0])
+	// The ports survived every apply, so both directions keep the original rule epoch.
+	if status.Counters[0] != (Counter{InboundID: 7, Proto: "tcp", Dir: "in", Bytes: 1200, Epoch: ruleEpoch}) ||
+		status.Counters[1] != (Counter{InboundID: 7, Proto: "tcp", Dir: "out", Bytes: 99, Epoch: ruleEpoch}) {
+		t.Fatalf("unexpected counters for rule 7: %+v, want epoch %q", status.Counters, ruleEpoch)
 	}
 	if len(status.Kernels) != 1 || len(status.Kernels[0].Logs) == 0 {
 		t.Fatalf("logs missing: %+v", status.Kernels)
