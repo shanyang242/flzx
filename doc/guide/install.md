@@ -4,20 +4,20 @@
 
 ## 准备
 
-服务器需要 Docker 与 Docker Compose 插件，架构为 Linux AMD64 或 ARM64。下面以已发布的 `0.0.1` 测试版为例；后续版本使用对应 Release 中的文件和版本号。
+服务器需要 Docker 与 Docker Compose 插件，架构为 Linux AMD64 或 ARM64。下面以已发布的 `0.0.2` 版本为例；后续版本使用对应 Release 中的文件和版本号。
 
 ## 下载配置
 
 ```bash
 mkdir -p flzx
 cd flzx
-curl -fL https://github.com/shanyang242/flzx/releases/download/0.0.1/docker-compose-v4.yml -o docker-compose-v4.yml
+curl -fL https://github.com/shanyang242/flzx/releases/download/0.0.2/docker-compose-v4.yml -o docker-compose-v4.yml
 ```
 
 创建 `.env`，配置版本、浏览器访问端口、后端端口和随机 JWT 密钥：
 
 ```bash
-printf 'FLZX_VERSION=0.0.1\nFRONTEND_PORT=8080\nBACKEND_PORT=6365\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" > .env
+printf 'FLZX_VERSION=0.0.2\nFRONTEND_PORT=8080\nBACKEND_PORT=6365\nJWT_SECRET=%s\n' "$(openssl rand -hex 32)" > .env
 ```
 
 可按需要修改 `.env` 中的端口。`JWT_SECRET` 应使用自己的随机值，后续升级保留它。

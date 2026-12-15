@@ -4,7 +4,7 @@ layout: home
 hero:
   name: FLZX
   text: 轻量多用户流量转发面板
-  tagline: 0.0.1 test版本。使用 Go、SQLite 和 React 管理服务器、隧道、转发规则、用户配额与限速。
+  tagline: 0.0.2。使用 Go、SQLite 和 React 管理服务器、隧道、转发规则、用户配额与限速。
   actions:
     - theme: brand
       text: 快速上手
