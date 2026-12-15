@@ -130,10 +130,12 @@ func (h *Handler) accountForwardCounterSamplesTx(nodeID int64, samples []forward
 		log.Printf("forward counter accounting skipped state advance op=unaccounted_delta node_id=%d forward_id=%d", nodeID, missingForwardID)
 		return flowUploadBatch{}, fmt.Errorf("unaccounted counter delta for forward %d", missingForwardID)
 	}
-	if err := h.repo.ApplyNftTrafficAccounting(batch.flowDeltas, newStates, now); err != nil {
+	resets, err := h.repo.ApplyTrafficAccounting(batch.flowDeltas, newStates, now)
+	if err != nil {
 		log.Printf("forward counter accounting failed op=accounting node_id=%d err=%v", nodeID, err)
 		return flowUploadBatch{}, err
 	}
+	batch.resets = resets
 	return batch, nil
 }
 

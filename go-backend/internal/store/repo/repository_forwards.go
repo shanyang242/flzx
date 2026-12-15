@@ -12,7 +12,8 @@ import (
 	"go-backend/internal/store/model"
 )
 
-func (r *Repository) ListForwards() ([]map[string]interface{}, error) {
+// ListForwards scopes the query before loading ingress data. Zero selects the admin view.
+func (r *Repository) ListForwards(userID int64) ([]map[string]interface{}, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
@@ -25,6 +26,7 @@ func (r *Repository) ListForwards() ([]map[string]interface{}, error) {
 		TunnelID             int64
 		TunnelName           string
 		TrafficRatio         float64
+		IPPreference         string
 		RemoteAddr           string
 		Strategy             string
 		InFlow               int64
@@ -44,8 +46,12 @@ func (r *Repository) ListForwards() ([]map[string]interface{}, error) {
 	}
 
 	var rows []fwdRow
-	err := r.db.Model(&model.Forward{}).
-		Select("forward.id, forward.user_id, forward.user_name, forward.name, forward.tunnel_id, COALESCE(tunnel.name, '') AS tunnel_name, COALESCE(tunnel.traffic_ratio, 1.0) AS traffic_ratio, forward.remote_addr, COALESCE(forward.strategy, 'fifo') AS strategy, forward.in_flow, forward.out_flow, forward.created_time, forward.updated_time, forward.status, forward.inx, forward.speed_id, forward.max_conn, forward.ip_max_conn, forward.ip_speed_id, COALESCE(ip_speed_limit.name, '') AS ip_speed_limit_name, forward.proxy_protocol, forward.proxy_protocol_receive, forward.proxy_protocol_send").
+	query := r.db.Model(&model.Forward{})
+	if userID != 0 {
+		query = query.Where("forward.user_id = ?", userID)
+	}
+	err := query.
+		Select("forward.id, forward.user_id, forward.user_name, forward.name, forward.tunnel_id, COALESCE(tunnel.name, '') AS tunnel_name, COALESCE(tunnel.ip_preference, '') AS ip_preference, COALESCE(tunnel.traffic_ratio, 1.0) AS traffic_ratio, forward.remote_addr, COALESCE(forward.strategy, 'fifo') AS strategy, forward.in_flow, forward.out_flow, forward.created_time, forward.updated_time, forward.status, forward.inx, forward.speed_id, forward.max_conn, forward.ip_max_conn, forward.ip_speed_id, COALESCE(ip_speed_limit.name, '') AS ip_speed_limit_name, forward.proxy_protocol, forward.proxy_protocol_receive, forward.proxy_protocol_send").
 		Joins("LEFT JOIN tunnel ON tunnel.id = forward.tunnel_id").
 		Joins("LEFT JOIN speed_limit AS ip_speed_limit ON ip_speed_limit.id = forward.ip_speed_id").
 		Order("forward.inx ASC, forward.id ASC").
@@ -54,13 +60,18 @@ func (r *Repository) ListForwards() ([]map[string]interface{}, error) {
 		return nil, err
 	}
 
+	ids := make([]int64, len(rows))
+	for i := range rows {
+		ids[i] = rows[i].ID
+	}
+	ingress, err := loadForwardIngress(r.db, ids)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]map[string]interface{}, 0, len(rows))
 	for _, row := range rows {
 		proxyProtocolReceive, proxyProtocolSend := normalizeForwardProxyProtocol(row.ProxyProtocol, row.ProxyProtocolReceive, row.ProxyProtocolSend)
-		inIP, inPort, err := resolveForwardIngress(r.db, row.ID, row.TunnelID)
-		if err != nil {
-			return nil, err
-		}
+		inIP, inPort := resolveForwardIngress(ingress[row.ID], strings.TrimSpace(row.IPPreference))
 		item := map[string]interface{}{
 			"id": row.ID, "userId": row.UserID, "userName": row.UserName,
 			"name": row.Name, "tunnelId": row.TunnelID, "tunnelName": row.TunnelName,
@@ -74,6 +85,11 @@ func (r *Repository) ListForwards() ([]map[string]interface{}, error) {
 			"proxyProtocol":        row.ProxyProtocol,
 			"proxyProtocolReceive": proxyProtocolReceive,
 			"proxyProtocolSend":    proxyProtocolSend,
+		}
+		// inIp is the advertised address list, not the configured bind address.
+		item["listenIp"] = ""
+		if ports := ingress[row.ID]; len(ports) == 1 {
+			item["listenIp"] = strings.TrimSpace(ports[0].InIP.String)
 		}
 		if row.SpeedID.Valid {
 			item["speedId"] = row.SpeedID.Int64
@@ -91,35 +107,36 @@ func (r *Repository) ListForwards() ([]map[string]interface{}, error) {
 
 // ─── Helper Functions ────────────────────────────────────────────────
 
-func resolveForwardIngress(db *gorm.DB, forwardID int64, tunnelID int64) (string, sql.NullInt64, error) {
-	var tunnelRow struct {
-		InIP         sql.NullString
-		IPPreference sql.NullString
-	}
-	db.Model(&model.Tunnel{}).Select("in_ip, ip_preference").Where("id = ?", tunnelID).Limit(1).Scan(&tunnelRow)
-	ipPref := strings.TrimSpace(tunnelRow.IPPreference.String)
+type forwardIngressRow struct {
+	ForwardID                              int64
+	Port                                   sql.NullInt64
+	ServerIP, ServerIPV4, ServerIPV6, InIP sql.NullString
+}
 
-	type fpRow struct {
-		Port       sql.NullInt64
-		ServerIP   sql.NullString
-		ServerIPV4 sql.NullString
-		ServerIPV6 sql.NullString
-		InIP       sql.NullString
+func loadForwardIngress(db *gorm.DB, ids []int64) (map[int64][]forwardIngressRow, error) {
+	grouped := make(map[int64][]forwardIngressRow, len(ids))
+	for len(ids) > 0 {
+		n := min(len(ids), 500)
+		var rows []forwardIngressRow
+		err := db.Model(&model.ForwardPort{}).
+			Select("forward_port.forward_id, forward_port.port, node.server_ip, node.server_ip_v4, node.server_ip_v6, forward_port.in_ip").
+			Joins("LEFT JOIN node ON node.id = forward_port.node_id").
+			Where("forward_port.forward_id IN ?", ids[:n]).
+			Order("forward_port.id ASC").Find(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, row := range rows {
+			grouped[row.ForwardID] = append(grouped[row.ForwardID], row)
+		}
+		ids = ids[n:]
 	}
-	var fpRows []fpRow
-	err := db.Model(&model.ForwardPort{}).
-		Select("forward_port.port, node.server_ip, node.server_ip_v4, node.server_ip_v6, forward_port.in_ip").
-		Joins("LEFT JOIN node ON node.id = forward_port.node_id").
-		Where("forward_port.forward_id = ?", forwardID).
-		Order("forward_port.id ASC").
-		Find(&fpRows).Error
-	if err != nil {
-		return "", sql.NullInt64{}, err
-	}
+	return grouped, nil
+}
 
-	ports := make([]int64, 0)
-	entries := make([]string, 0)
-	seenPorts := make(map[int64]struct{})
+func resolveForwardIngress(fpRows []forwardIngressRow, ipPref string) (string, sql.NullInt64) {
+	var inPort sql.NullInt64
+	entries := make([]string, 0, len(fpRows))
 	seenPairs := make(map[string]struct{})
 
 	firstNonEmpty := func(vals ...string) string {
@@ -135,11 +152,9 @@ func resolveForwardIngress(db *gorm.DB, forwardID int64, tunnelID int64) (string
 		if !row.Port.Valid {
 			continue
 		}
-		if _, ok := seenPorts[row.Port.Int64]; !ok {
-			seenPorts[row.Port.Int64] = struct{}{}
-			ports = append(ports, row.Port.Int64)
+		if !inPort.Valid {
+			inPort = row.Port
 		}
-
 		var ip string
 		if row.InIP.Valid && strings.TrimSpace(row.InIP.String) != "" {
 			ip = strings.TrimSpace(row.InIP.String)
@@ -163,13 +178,7 @@ func resolveForwardIngress(db *gorm.DB, forwardID int64, tunnelID int64) (string
 		}
 	}
 
-	if len(ports) == 0 {
-		return "", sql.NullInt64{}, nil
-	}
-
-	inPort := sql.NullInt64{Int64: ports[0], Valid: true}
-
-	return strings.Join(entries, ","), inPort, nil
+	return strings.Join(entries, ","), inPort
 }
 
 func formatForwardIngressAddress(host string, port int64) string {

@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"errors"
+	"log"
 	"path/filepath"
 	"testing"
 	"time"
@@ -127,4 +129,36 @@ func TestApplyFlowUploadBatchRollsBackWhenFlowBatchFails(t *testing.T) {
 	if got := mustQueryInt(t, r, `SELECT in_flow FROM user WHERE id = 2`); got != 0 {
 		t.Fatalf("expected user totals to roll back, got %d", got)
 	}
+}
+
+// Drive individual reports and synthetic batches through the same commit and
+// enforcement steps as the HTTP upload handler.
+func (h *Handler) processFlowItem(nodeID int64, item flowItem) {
+	if h == nil || h.repo == nil || nodeID <= 0 {
+		return
+	}
+	metas, err := h.repo.GetFlowUploadForwardMetas(collectFlowUploadForwardIDs([]flowItem{item}))
+	if err != nil {
+		log.Printf("flow metadata read failed node_id=%d err=%v", nodeID, err)
+		return
+	}
+	if err := validateFlowUploadItems([]flowItem{item}); err != nil {
+		log.Printf("flow upload rejected node_id=%d err=%v", nodeID, err)
+		return
+	}
+	h.applyFlowUploadBatch(nodeID, h.buildNodeFlowUploadBatch(nodeID, []flowItem{item}, metas), time.Now())
+}
+
+func (h *Handler) applyFlowUploadBatch(nodeID int64, batch flowUploadBatch, now time.Time) error {
+	if h == nil || h.repo == nil {
+		return errors.New("repository unavailable")
+	}
+	err := h.repo.Transaction(func(tx *repo.Repository) error {
+		return (&Handler{repo: tx}).commitFlowUploadBatch(&batch, now)
+	})
+	if err != nil {
+		return err
+	}
+	h.enforceFlowUploadBatch(nodeID, batch)
+	return nil
 }

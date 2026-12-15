@@ -52,15 +52,15 @@ func TestFlowStatisticsAdminAndUserPackage24hSeries(t *testing.T) {
 
 	// Record traffic for both admin (user 1) and alice across two hours within 24h.
 	twoHoursAgo := now.Add(-2 * time.Hour)
-	if err := r.ApplyFlowUploadDeltasBatchAt([]repo.FlowUploadCounterDelta{
+	if _, err := r.ApplyTrafficAccounting([]repo.FlowUploadCounterDelta{
 		{UserID: 1, InFlow: 1000, OutFlow: 2000},
 		{UserID: alice.ID, InFlow: 500, OutFlow: 500},
-	}, twoHoursAgo); err != nil {
+	}, nil, twoHoursAgo); err != nil {
 		t.Fatalf("apply twoHoursAgo deltas: %v", err)
 	}
-	if err := r.ApplyFlowUploadDeltasBatchAt([]repo.FlowUploadCounterDelta{
+	if _, err := r.ApplyTrafficAccounting([]repo.FlowUploadCounterDelta{
 		{UserID: alice.ID, InFlow: 1200, OutFlow: 800},
-	}, now); err != nil {
+	}, nil, now); err != nil {
 		t.Fatalf("apply current hour deltas: %v", err)
 	}
 

@@ -339,13 +339,6 @@ export const isSameGroupCollapsedMap = (
   return true;
 };
 
-export const normalizeForwardItems = (items: Forward[]): Forward[] => {
-  return items.map((forward) => ({
-    ...forward,
-    serviceRunning: forward.status === 1,
-  }));
-};
-
 export const mapForwardApiItems = (items: ForwardApiItem[]): Forward[] => {
   return (items || []).map((forward) => ({
     id: forward.id,
@@ -354,6 +347,7 @@ export const mapForwardApiItems = (items: ForwardApiItem[]): Forward[] => {
     tunnelName: forward.tunnelName || "",
     tunnelTrafficRatio: normalizeTunnelTrafficRatio(forward.tunnelTrafficRatio),
     inIp: forward.inIp || "",
+    listenIp: forward.listenIp,
     inPort: forward.inPort ?? 0,
     remoteAddr: forward.remoteAddr || "",
     strategy: typeof forward.strategy === "string" ? forward.strategy : "fifo",

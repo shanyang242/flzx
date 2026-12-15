@@ -87,7 +87,7 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, override map[int64]bool) ([]k
 			tunnel, _ = h.repo.GetTunnelRecord(f.TunnelID)
 			tunnels[f.TunnelID] = tunnel
 		}
-		run := f.Status == 1 && tunnel != nil && tunnel.Status == 1
+		run := f.Status == 1 && f.PausePending == 0 && tunnel != nil && tunnel.Status == 1
 		if v, ok := override[f.ID]; ok {
 			run = v
 		}

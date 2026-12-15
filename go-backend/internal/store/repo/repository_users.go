@@ -3,6 +3,7 @@ package repo
 import (
 	"database/sql"
 	"errors"
+	"time"
 
 	"gorm.io/gorm"
 
@@ -156,7 +157,19 @@ func (r *Repository) DeleteUserTunnel(id int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
-	return r.db.Where("id = ?", id).Delete(&model.UserTunnel{}).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		var grant model.UserTunnel
+		if err := tx.First(&grant, id).Error; err != nil {
+			return err
+		}
+		if grant.UserID <= 0 || grant.TunnelID <= 0 {
+			return errors.New("隧道授权无效")
+		}
+		if err := deleteTunnelForwardsTx(tx, grant.TunnelID, grant.UserID); err != nil {
+			return err
+		}
+		return tx.Delete(&grant).Error
+	})
 }
 
 func (r *Repository) ResetUserTunnelFlow(id int64, now int64) error {
@@ -204,21 +217,6 @@ func (r *Repository) CountForwardsByUserTunnelMap(userID int64) (map[int64]int64
 	return out, nil
 }
 
-func (r *Repository) ListPausedForwardsByUserTunnel(userID, tunnelID int64) ([]model.ForwardRecord, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var rows []model.Forward
-	if err := r.db.Where("user_id = ? AND tunnel_id = ? AND status = 0", userID, tunnelID).Order("id ASC").Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	out := make([]model.ForwardRecord, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, mapForwardToRecord(row))
-	}
-	return out, nil
-}
-
 func (r *Repository) ListQuotaPausedForwardsByUser(userID int64) ([]model.ForwardRecord, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
@@ -227,11 +225,7 @@ func (r *Repository) ListQuotaPausedForwardsByUser(userID int64) ([]model.Forwar
 	if err := r.db.Where("user_id = ? AND status = 0 AND pause_reason = ?", userID, model.ForwardPauseReasonQuota).Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := make([]model.ForwardRecord, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, mapForwardToRecord(row))
-	}
-	return out, nil
+	return forwardRecordsFromModels(rows), nil
 }
 
 func (r *Repository) ListQuotaPausedForwardsByUserTunnel(userID, tunnelID int64) ([]model.ForwardRecord, error) {
@@ -242,11 +236,7 @@ func (r *Repository) ListQuotaPausedForwardsByUserTunnel(userID, tunnelID int64)
 	if err := r.db.Where("user_id = ? AND tunnel_id = ? AND status = 0 AND pause_reason = ?", userID, tunnelID, model.ForwardPauseReasonQuota).Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := make([]model.ForwardRecord, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, mapForwardToRecord(row))
-	}
-	return out, nil
+	return forwardRecordsFromModels(rows), nil
 }
 
 func (r *Repository) ListPendingPauseForwards() ([]model.ForwardRecord, error) {
@@ -257,24 +247,7 @@ func (r *Repository) ListPendingPauseForwards() ([]model.ForwardRecord, error) {
 	if err := r.db.Where("pause_pending = 1").Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := make([]model.ForwardRecord, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, mapForwardToRecord(row))
-	}
-	return out, nil
-}
-
-func (r *Repository) ClearQuotaPendingPausesByUser(userID int64, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Model(&model.Forward{}).
-		Where("user_id = ? AND status = 1 AND pause_pending = 1 AND pause_reason = ?", userID, model.ForwardPauseReasonQuota).
-		Updates(map[string]interface{}{
-			"pause_reason":  model.ForwardPauseReasonNone,
-			"pause_pending": 0,
-			"updated_time":  now,
-		}).Error
+	return forwardRecordsFromModels(rows), nil
 }
 
 func (r *Repository) ClearQuotaPendingPausesByUserTunnel(userID, tunnelID int64, now int64) error {
@@ -321,17 +294,6 @@ func (r *Repository) ListUsers() ([]model.User, error) {
 	return users, nil
 }
 
-func (r *Repository) HasActiveNonAdminUsers() (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("repository not initialized")
-	}
-	var count int64
-	if err := r.db.Model(&model.User{}).Where("role_id != 0 AND status = 1").Count(&count).Error; err != nil {
-		return false, err
-	}
-	return count > 0, nil
-}
-
 func (r *Repository) UpdateUser(id int64, username, pwdHash string, expTime, flow, flowMiB, flowResetTime int64, num, status int, now int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
@@ -351,16 +313,6 @@ func (r *Repository) UpdateUser(id int64, username, pwdHash string, expTime, flo
 		updates["password_changed_at"] = now
 	}
 	return r.db.Model(&model.User{}).Where("id = ?", id).Updates(updates).Error
-}
-
-func (r *Repository) UpdateUserStatus(id int64, status int, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Model(&model.User{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"status":       status,
-		"updated_time": now,
-	}).Error
 }
 
 func (r *Repository) ResetUserFlow(id int64, now int64) error {
@@ -459,6 +411,15 @@ func (r *Repository) ReplaceUserTunnels(userID int64, tunnelIDs []int64) error {
 		for _, ut := range existing {
 			have[ut.TunnelID] = ut
 			if !want[ut.TunnelID] {
+				if err := queueForwardCleanupTx(tx, ut.TunnelID, userID); err != nil {
+					return err
+				}
+				if err := tx.Model(&model.Forward{}).
+					Where("tunnel_id = ? AND user_id = ? AND (status = 1 OR pause_pending <> 0)", ut.TunnelID, userID).
+					Updates(map[string]any{"status": 0, "pause_reason": model.ForwardPauseReasonDisabled,
+						"pause_pending": 0, "updated_time": time.Now().UnixMilli()}).Error; err != nil {
+					return err
+				}
 				if err := tx.Where("id = ?", ut.ID).Delete(&model.UserTunnel{}).Error; err != nil {
 					return err
 				}
@@ -488,6 +449,14 @@ func (r *Repository) ReplaceUserTunnels(userID int64, tunnelIDs []int64) error {
 	})
 }
 
+func forwardRecordsFromModels(forwards []model.Forward) []model.ForwardRecord {
+	rows := make([]model.ForwardRecord, len(forwards))
+	for i := range forwards {
+		rows[i] = mapForwardToRecord(forwards[i])
+	}
+	return rows
+}
+
 func mapForwardToRecord(f model.Forward) model.ForwardRecord {
 	proxyProtocolReceive, proxyProtocolSend := normalizeForwardProxyProtocol(f.ProxyProtocol, f.ProxyProtocolReceive, f.ProxyProtocolSend)
 	return model.ForwardRecord{
@@ -497,14 +466,15 @@ func mapForwardToRecord(f model.Forward) model.ForwardRecord {
 		Name:                 f.Name,
 		TunnelID:             f.TunnelID,
 		RemoteAddr:           f.RemoteAddr,
-		Strategy:             f.Strategy,
+		Strategy:             defaultString(f.Strategy, "fifo"),
 		Status:               f.Status,
 		PauseReason:          f.PauseReason,
 		PausePending:         f.PausePending,
 		SpeedID:              f.SpeedID,
 		MaxConn:              f.MaxConn,
 		IPMaxConn:            f.IPMaxConn,
-		ProxyProtocol:        proxyProtocolSend,
+		IPSpeedID:            f.IPSpeedID,
+		ProxyProtocol:        f.ProxyProtocol,
 		ProxyProtocolReceive: proxyProtocolReceive,
 		ProxyProtocolSend:    proxyProtocolSend,
 	}
@@ -518,11 +488,7 @@ func (r *Repository) ListForwardsByUser(userID int64) ([]model.ForwardRecord, er
 	if err := r.db.Where("user_id = ?", userID).Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := make([]model.ForwardRecord, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, mapForwardToRecord(row))
-	}
-	return out, nil
+	return forwardRecordsFromModels(rows), nil
 }
 
 func (r *Repository) ListForwardsByUserAndStatus(userID int64, status int) ([]model.ForwardRecord, error) {
@@ -533,11 +499,7 @@ func (r *Repository) ListForwardsByUserAndStatus(userID int64, status int) ([]mo
 	if err := r.db.Where("user_id = ? AND status = ?", userID, status).Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := make([]model.ForwardRecord, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, mapForwardToRecord(row))
-	}
-	return out, nil
+	return forwardRecordsFromModels(rows), nil
 }
 
 func (r *Repository) ListExpiredUsersWithActiveForwards(nowMs int64) ([]int64, error) {

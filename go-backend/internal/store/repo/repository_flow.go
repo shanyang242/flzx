@@ -4,7 +4,6 @@ import (
 	"errors"
 	"go-backend/internal/store/model"
 	"sort"
-	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -95,18 +94,6 @@ func (r *Repository) GetFlowUploadForwardMetas(forwardIDs []int64) (map[int64]Fl
 	return out, nil
 }
 
-func (r *Repository) UpdateForwardStatus(forwardID int64, status int, now int64) error {
-	if status == 1 {
-		return r.UpdateForwardStatusWithReason(forwardID, 1, model.ForwardPauseReasonNone, now)
-	}
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Model(&model.Forward{}).Where("id = ?", forwardID).Updates(map[string]interface{}{
-		"status": status, "updated_time": now,
-	}).Error
-}
-
 func (r *Repository) UpdateForwardStatusWithReason(forwardID int64, status int, pauseReason string, now int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
@@ -146,35 +133,7 @@ func (r *Repository) ListActiveForwardsByUserTunnel(userID, tunnelID int64) ([]m
 	if err != nil {
 		return nil, err
 	}
-	rows := make([]model.ForwardRecord, 0, len(forwards))
-	for _, f := range forwards {
-		proxyProtocolReceive, proxyProtocolSend := normalizeForwardProxyProtocol(f.ProxyProtocol, f.ProxyProtocolReceive, f.ProxyProtocolSend)
-		rows = append(rows, model.ForwardRecord{
-			ID:                   f.ID,
-			UserID:               f.UserID,
-			UserName:             f.UserName,
-			Name:                 f.Name,
-			TunnelID:             f.TunnelID,
-			RemoteAddr:           f.RemoteAddr,
-			Strategy:             f.Strategy,
-			Status:               f.Status,
-			PauseReason:          f.PauseReason,
-			PausePending:         f.PausePending,
-			SpeedID:              f.SpeedID,
-			MaxConn:              f.MaxConn,
-			IPMaxConn:            f.IPMaxConn,
-			IPSpeedID:            f.IPSpeedID,
-			ProxyProtocol:        f.ProxyProtocol,
-			ProxyProtocolReceive: proxyProtocolReceive,
-			ProxyProtocolSend:    proxyProtocolSend,
-		})
-	}
-	for i := range rows {
-		if strings.TrimSpace(rows[i].Strategy) == "" {
-			rows[i].Strategy = "fifo"
-		}
-	}
-	return rows, nil
+	return forwardRecordsFromModels(forwards), nil
 }
 
 func (r *Repository) GetForwardRecord(forwardID int64) (*model.ForwardRecord, error) {
@@ -189,29 +148,7 @@ func (r *Repository) GetForwardRecord(forwardID int64) (*model.ForwardRecord, er
 		}
 		return nil, err
 	}
-	proxyProtocolReceive, proxyProtocolSend := normalizeForwardProxyProtocol(f.ProxyProtocol, f.ProxyProtocolReceive, f.ProxyProtocolSend)
-	fr := model.ForwardRecord{
-		ID:                   f.ID,
-		UserID:               f.UserID,
-		UserName:             f.UserName,
-		Name:                 f.Name,
-		TunnelID:             f.TunnelID,
-		RemoteAddr:           f.RemoteAddr,
-		Strategy:             f.Strategy,
-		Status:               f.Status,
-		PauseReason:          f.PauseReason,
-		PausePending:         f.PausePending,
-		SpeedID:              f.SpeedID,
-		MaxConn:              f.MaxConn,
-		IPMaxConn:            f.IPMaxConn,
-		IPSpeedID:            f.IPSpeedID,
-		ProxyProtocol:        f.ProxyProtocol,
-		ProxyProtocolReceive: proxyProtocolReceive,
-		ProxyProtocolSend:    proxyProtocolSend,
-	}
-	if strings.TrimSpace(fr.Strategy) == "" {
-		fr.Strategy = "fifo"
-	}
+	fr := mapForwardToRecord(f)
 	return &fr, nil
 }
 
@@ -336,24 +273,29 @@ func sortedFlowUploadTargetIDs(totals map[int64][2]int64) []int64 {
 	return ids
 }
 
-func (r *Repository) ApplyFlowUploadDeltasBatch(deltas []FlowUploadCounterDelta) error {
-	return r.ApplyFlowUploadDeltasBatchAt(deltas, time.Now())
-}
-
-func (r *Repository) ApplyFlowUploadDeltasBatchAt(deltas []FlowUploadCounterDelta, now time.Time) error {
+// ApplyTrafficAccounting commits the counters, their optional nft snapshot and
+// the cycle boundary together. Only a committed reset can trigger a resume.
+func (r *Repository) ApplyTrafficAccounting(deltas []FlowUploadCounterDelta, states []NftCounterStateInput, now time.Time) (FlowResetTargets, error) {
+	var resets FlowResetTargets
 	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+		return resets, errors.New("repository not initialized")
 	}
-	if len(deltas) == 0 {
-		return nil
+	if len(deltas) == 0 && len(states) == 0 {
+		return resets, nil
 	}
-
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		return applyFlowUploadDeltasTx(tx, deltas, now)
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if err := applyFlowUploadDeltasTx(tx, deltas, now, &resets); err != nil {
+			return err
+		}
+		return upsertNftCounterStatesTx(tx, states, now.UnixMilli())
 	})
+	if err != nil {
+		return FlowResetTargets{}, err
+	}
+	return resets, nil
 }
 
-func applyFlowUploadDeltasTx(tx *gorm.DB, deltas []FlowUploadCounterDelta, now time.Time) error {
+func applyFlowUploadDeltasTx(tx *gorm.DB, deltas []FlowUploadCounterDelta, now time.Time, resets *FlowResetTargets) error {
 	if tx == nil {
 		return errors.New("database unavailable")
 	}
@@ -387,10 +329,7 @@ func applyFlowUploadDeltasTx(tx *gorm.DB, deltas []FlowUploadCounterDelta, now t
 
 	// Roll the cycle before adding a new upload, including when the scheduled
 	// job was missed. The row locks and increments share this transaction.
-	if _, err := rollMonthlyFlowTx(tx, "user", sortedFlowUploadTargetIDs(userTotals), now); err != nil {
-		return err
-	}
-	if _, err := rollMonthlyFlowTx(tx, "user_tunnel", sortedFlowUploadTargetIDs(userTunnelTotals), now); err != nil {
+	if err := resets.rollTx(tx, sortedFlowUploadTargetIDs(userTotals), sortedFlowUploadTargetIDs(userTunnelTotals), now); err != nil {
 		return err
 	}
 
@@ -521,60 +460,4 @@ func (r *Repository) DeleteStatisticsFlowsBefore(cutoffMs int64) error {
 		return errors.New("repository not initialized")
 	}
 	return r.db.Where("created_time < ?", cutoffMs).Delete(&model.StatisticsFlow{}).Error
-}
-
-// ─── Flow ────────────────────────────────────────────────────────────
-
-func (r *Repository) AddFlow(forwardID, userID int64, userTunnelID int64, inFlow, outFlow int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	now := time.Now()
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.Forward{}).Where("id = ?", forwardID).
-			UpdateColumns(map[string]interface{}{
-				"in_flow":  gorm.Expr("in_flow + ?", inFlow),
-				"out_flow": gorm.Expr("out_flow + ?", outFlow),
-			}).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&model.User{}).Where("id = ?", userID).
-			UpdateColumns(map[string]interface{}{
-				"in_flow":  gorm.Expr("in_flow + ?", inFlow),
-				"out_flow": gorm.Expr("out_flow + ?", outFlow),
-			}).Error; err != nil {
-			return err
-		}
-		if err := recordStatisticsFlowDeltaTx(tx, userID, inFlow+outFlow, now); err != nil {
-			return err
-		}
-		if userTunnelID > 0 {
-			if err := tx.Model(&model.UserTunnel{}).Where("id = ?", userTunnelID).
-				UpdateColumns(map[string]interface{}{
-					"in_flow":  gorm.Expr("in_flow + ?", inFlow),
-					"out_flow": gorm.Expr("out_flow + ?", outFlow),
-				}).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-// ─── Jobs Queries (background stats / expiry) ───────────────────────
-
-func (r *Repository) ListAllUserFlowSnapshots() ([]model.UserFlowSnapshot, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var users []model.User
-	err := r.db.Order("id ASC").Find(&users).Error
-	if err != nil {
-		return nil, err
-	}
-	out := make([]model.UserFlowSnapshot, len(users))
-	for i, u := range users {
-		out[i] = model.UserFlowSnapshot{UserID: u.ID, InFlow: u.InFlow, OutFlow: u.OutFlow}
-	}
-	return out, nil
 }

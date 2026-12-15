@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go-backend/internal/http/response"
+	"go-backend/internal/portrange"
 	"go-backend/internal/store/repo"
 )
 
@@ -96,12 +97,14 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 			port = h.pickTunnelPort(tunnelID)
 		}
 		if port <= 0 {
-			port = 10000
+			validation = errors.New("入口服务器没有共同的可用端口")
+			return
 		}
 		for _, nodeID := range entryNodes {
 			node, nodeErr := h.getNodeRecord(nodeID)
 			if nodeErr != nil {
-				continue
+				validation = nodeErr
+				return
 			}
 			if err := validateLocalNodePort(node, port); err != nil {
 				validation = err
@@ -128,6 +131,8 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, createErr.Error()))
 		return
 	}
+	h.forwardUpdates.Store(forwardID, struct{}{})
+	defer h.forwardUpdates.Delete(forwardID)
 	createdForward, err := h.getForwardRecord(forwardID)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -169,6 +174,11 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	if _, busy := h.forwardUpdates.LoadOrStore(id, struct{}{}); busy {
+		response.WriteJSON(w, response.ErrDefault("该转发正在保存，请稍后重试"))
+		return
+	}
+	defer h.forwardUpdates.Delete(id)
 	oldPorts, err := h.listForwardPorts(id)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -282,28 +292,35 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		// A tunnel may have a different port on each entry. Only an explicit
+		// port change or a migration requests one common port.
+		preservePorts := !tunnelChanged && requestedPort <= 0 && len(oldPorts) > 0
 		port := requestedPort
-		if port <= 0 {
-			minPort := h.repo.GetMinForwardPort(id)
-			if minPort.Valid {
-				port = int(minPort.Int64)
+		if !preservePorts {
+			if port <= 0 {
+				port = pickForwardPortFromRecords(oldPorts)
+				if port <= 0 {
+					port = h.pickTunnelPort(tunnelID)
+				}
 			}
 			if port <= 0 {
-				port = h.pickTunnelPort(tunnelID)
-			}
-		}
-		for _, nodeID := range fwdEntryNodes {
-			node, nodeErr := h.getNodeRecord(nodeID)
-			if nodeErr != nil {
-				continue
-			}
-			if err := validateLocalNodePort(node, port); err != nil {
-				validation = err
+				validation = errors.New("入口服务器没有共同的可用端口")
 				return
 			}
-			if err := h.validateForwardPortAvailability(node, port, id); err != nil {
-				validation = err
-				return
+			for _, nodeID := range fwdEntryNodes {
+				node, nodeErr := h.getNodeRecord(nodeID)
+				if nodeErr != nil {
+					validation = nodeErr
+					return
+				}
+				if err := validateLocalNodePort(node, port); err != nil {
+					validation = err
+					return
+				}
+				if err := h.validateForwardPortAvailability(node, port, id); err != nil {
+					validation = err
+					return
+				}
 			}
 		}
 		now := time.Now().UnixMilli()
@@ -315,7 +332,15 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 			h.reserveTunnelSlot(forward.UserID, forward.TunnelID)
 			slotReserved = true
 		}
-		if hasInIP {
+		if preservePorts {
+			if hasInIP {
+				entries := make([]forwardPortReplaceEntry, len(oldPorts))
+				for i, fp := range oldPorts {
+					entries[i] = forwardPortReplaceEntry{NodeID: fp.NodeID, Port: fp.Port, InIP: inIp}
+				}
+				updateErr = h.repo.ReplaceForwardPorts(id, entries)
+			}
+		} else if hasInIP {
 			updateErr = h.replaceForwardPorts(id, tunnelID, port, inIp)
 		} else if tunnelID != forward.TunnelID {
 			updateErr = h.replaceForwardPorts(id, tunnelID, port, "")
@@ -357,7 +382,7 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(tunnelServiceBindRetryDelay)
 	}
 
-	syncWarnings, err := h.syncForwardServicesWithWarnings(updatedForward, "UpdateService", true)
+	syncWarnings, err := h.syncForwardServicesWithWarnings(updatedForward, "UpdateService", true, oldPorts...)
 	if err != nil {
 		h.rollbackForwardMutationWithSlotRelease(forward, oldPorts, &slotReserved)
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -820,6 +845,10 @@ func (h *Handler) forwardBatchChangeTunnel(w http.ResponseWriter, r *http.Reques
 				if p <= 0 {
 					p = h.pickTunnelPort(req.TargetTunnelID)
 				}
+				if p <= 0 {
+					mutateErr = errors.New("入口服务器没有共同的可用端口")
+					return
+				}
 				for _, nid := range bctEntryNodes {
 					nd, ndErr := h.getNodeRecord(nid)
 					if ndErr != nil {
@@ -890,23 +919,6 @@ func (h *Handler) forwardBatchChangeTunnel(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) deleteForwardByID(id int64) error {
 	return h.repo.DeleteForwardCascade(id)
-}
-
-func (h *Handler) batchForwardDelete(ids []int64) (int, int) {
-	s := 0
-	f := 0
-	for _, id := range ids {
-		if err := h.deleteForwardByID(id); err != nil {
-			f++
-		} else {
-			s++
-		}
-	}
-	return s, f
-}
-
-func (h *Handler) batchForwardStatus(ids []int64, status int) (int, int) {
-	return h.repo.BatchUpdateForwardStatus(ids, status)
 }
 
 type forwardPortReplaceEntry = struct {
@@ -1019,12 +1031,8 @@ func validateLocalNodePort(node *nodeRecord, port int) error {
 	if portRange == "" {
 		return nil
 	}
-	minPort, maxPort := parsePortRangeMinMax(portRange)
-	if minPort <= 0 || maxPort <= 0 {
-		return nil
-	}
-	if port < minPort || port > maxPort {
-		return fmt.Errorf("端口 %d 超出服务器 %s 允许范围 %d-%d", port, node.Name, minPort, maxPort)
+	if !portrange.Parse(portRange).Contains(port) {
+		return fmt.Errorf("端口 %d 超出服务器 %s 允许范围 %s", port, node.Name, portRange)
 	}
 	return nil
 }

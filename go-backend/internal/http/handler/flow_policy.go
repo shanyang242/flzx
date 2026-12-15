@@ -2,10 +2,10 @@ package handler
 
 import (
 	"encoding/json"
-	"log"
 	"strconv"
 	"strings"
-	"time"
+
+	"go-backend/internal/store/model"
 )
 
 type gostConfigSnapshot struct {
@@ -20,22 +20,6 @@ type namedConfigItem struct {
 	Handler *struct {
 		Chain string `json:"chain"`
 	} `json:"handler,omitempty"`
-}
-
-func (h *Handler) processFlowItem(nodeID int64, item flowItem) {
-	if h == nil || h.repo == nil || nodeID <= 0 {
-		return
-	}
-	metas, err := h.repo.GetFlowUploadForwardMetas(collectFlowUploadForwardIDs([]flowItem{item}))
-	if err != nil {
-		log.Printf("flow metadata read failed node_id=%d err=%v", nodeID, err)
-		return
-	}
-	if err := validateFlowUploadItems([]flowItem{item}); err != nil {
-		log.Printf("flow upload rejected node_id=%d err=%v", nodeID, err)
-		return
-	}
-	h.applyFlowUploadBatch(nodeID, h.buildNodeFlowUploadBatch(nodeID, []flowItem{item}, metas), time.Now())
 }
 
 func parseFlowServiceIDs(serviceName string) (int64, int64, int64, bool) {
@@ -201,10 +185,6 @@ func (h *Handler) tunnelConfirmedMissing(tunnelID int64) bool {
 	return err == nil && !exists
 }
 
-func (h *Handler) sendDeleteOrphanedForwardService(nodeID int64, serviceName string) {
-	h.sendDeleteOrphanedForwardServices(nodeID, []string{serviceName})
-}
-
 func (h *Handler) sendDeleteOrphanedForwardServices(nodeID int64, serviceNames []string) {
 	if h == nil || h.repo == nil || nodeID <= 0 || len(serviceNames) == 0 {
 		return
@@ -221,7 +201,7 @@ func (h *Handler) sendDeleteOrphanedForwardServices(nodeID int64, serviceNames [
 }
 
 func (h *Handler) deleteOrphanedForwardService(nodeID int64, serviceName string) {
-	forwardID, _, _, ok := parseFlowServiceIDs(serviceName)
+	forwardID, userID, grantID, ok := parseFlowServiceIDs(serviceName)
 	if !ok {
 		return
 	}
@@ -229,11 +209,19 @@ func (h *Handler) deleteOrphanedForwardService(nodeID int64, serviceName string)
 	base := parts[0] + "_" + parts[1] + "_" + parts[2]
 	// Batch metadata can be missing after a read failure, or stale by the time
 	// cleanup runs. Confirm absence before issuing a destructive command.
-	exists, err := h.repo.ForwardExists(forwardID)
-	if err != nil || exists {
+	f, err := h.repo.GetForwardRecord(forwardID)
+	if err != nil {
 		return
 	}
-	_, _ = h.sendNodeCommand(nodeID, "DeleteService", map[string]interface{}{
-		"services": buildForwardServiceDeleteNames([]string{base}),
-	}, false, true)
+	if f == nil {
+		_ = h.deleteForwardServiceBasesOnNode(nodeID, []string{base})
+		return
+	}
+	// Older panels could lose the grant ID before pausing a revoked rule.
+	// Recover it from the reported service only for that specific pending state.
+	if f.UserID == userID && grantID > 0 && f.PausePending != 0 && f.PauseReason == model.ForwardPauseReasonDisabled {
+		if queued, err := h.repo.RecoverRevokedForward(nodeID, forwardID, userID, grantID); err == nil && queued {
+			h.retryForwardCleanups()
+		}
+	}
 }

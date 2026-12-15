@@ -496,7 +496,7 @@ func (h *Handler) planSingleTunnelDeleteForwardMigration(forward *forwardRecord,
 		targetPort = h.pickTunnelPort(targetTunnelID)
 	}
 	if targetPort <= 0 {
-		targetPort = 10000
+		return tunnelForwardMigrationPlan{}, errors.New("入口服务器没有共同的可用端口")
 	}
 
 	hasCustomInIP := false
@@ -637,10 +637,7 @@ func (h *Handler) rollbackTunnelForwardMigrationPlans(plans []tunnelForwardMigra
 
 func (h *Handler) deleteTunnelAndCleanup(tunnelID int64) error {
 	h.cleanupTunnelRuntime(tunnelID)
-	if err := h.deleteTunnelByID(tunnelID); err != nil {
-		return err
-	}
-	return nil
+	return h.deleteTunnelByID(tunnelID)
 }
 
 func minInt(a, b int) int {

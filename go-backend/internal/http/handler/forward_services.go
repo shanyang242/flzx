@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +16,7 @@ func (h *Handler) syncForwardServices(forward *forwardRecord, method string, all
 	return err
 }
 
-func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method string, allowFallbackAdd bool) ([]string, error) {
+func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method string, allowFallbackAdd bool, previous ...forwardPortRecord) ([]string, error) {
 	if h == nil || forward == nil {
 		return nil, errors.New("invalid forward sync context")
 	}
@@ -27,10 +28,6 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 	if tunnelIsRealm(tunnel) {
 		return h.syncRealmForward(forward, nil)
 	}
-	forward, err = h.prepareForwardForRuntime(forward)
-	if err != nil {
-		return nil, err
-	}
 	ports, err := h.listForwardPorts(forward.ID)
 	if err != nil {
 		return nil, err
@@ -41,6 +38,20 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 	warnings := make([]string, 0)
 
 	userTunnelID, limiterID, speedMbps, err := h.resolveForwardEffectiveLimiter(forward)
+	if err != nil {
+		return nil, err
+	}
+	// A removed grant has no runtime until the user is authorized again.
+	if userTunnelID == 0 {
+		owner, err := h.repo.GetUserByID(forward.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if owner != nil && owner.RoleID != 0 {
+			return nil, nil
+		}
+	}
+	forward, err = h.prepareForwardForRuntime(forward)
 	if err != nil {
 		return nil, err
 	}
@@ -61,19 +72,25 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 			}
 		}
 		services := buildForwardServiceConfigs(serviceBase, forward, tunnel, node, fp.Port, strings.TrimSpace(fp.InIP), limiterID)
-		_, err = h.sendNodeCommand(node.ID, method, services, true, false)
-		if err != nil && allowFallbackAdd && method == "UpdateService" {
-			if isNotFoundError(err) {
-				if delErr := h.deleteForwardServicesOnNode(forward, node.ID); delErr != nil && !isNotFoundError(delErr) {
-					return warnings, fmt.Errorf("服务器 %s 清理旧服务失败: %w", node.Name, delErr)
-				}
+		result, err := h.sendNodeCommand(node.ID, method, services, false, false)
+		// Older agents need AddService only for a missing service. A rejected
+		// update may already have restored the old listener.
+		if allowFallbackAdd && method == "UpdateService" && missingForwardService(err, serviceBase) {
+			if delErr := h.deleteForwardServicesOnNode(forward, node.ID); delErr != nil {
+				return warnings, fmt.Errorf("服务器 %s 清理旧服务失败: %w", node.Name, delErr)
 			}
-			_, err = h.sendNodeCommand(node.ID, "AddService", services, true, false)
+			result, err = h.sendNodeCommand(node.ID, "AddService", services, false, false)
 		}
-		if err != nil && strings.EqualFold(strings.TrimSpace(method), "UpdateService") && isAddressAlreadyInUseError(err) {
-			err = h.rebindForwardServiceOnSelfOccupiedPort(forward, node, fp.Port, services)
+		if method == "UpdateService" && isAddressAlreadyInUseError(err) {
+			// A different port cannot be occupied by this rule's old listener.
+			// Leave that listener intact when the agent has rolled back.
+			if len(previous) == 0 || slices.ContainsFunc(previous, func(old forwardPortRecord) bool {
+				return old.NodeID == fp.NodeID && old.Port == fp.Port
+			}) {
+				err = h.rebindForwardServiceOnSelfOccupiedPort(forward, node, fp.Port, services)
+			}
 		}
-		if err != nil && strings.EqualFold(strings.TrimSpace(method), "UpdateService") && isCannotAssignRequestedAddressError(err) {
+		if method == "UpdateService" && isCannotAssignRequestedAddressError(err) {
 			var warning string
 			warning, err = h.fallbackForwardPortToDefaultBind(forward, tunnel, node, fp, serviceBase, limiterID)
 			if err == nil && warning != "" {
@@ -82,7 +99,7 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 		}
 		// When a node is offline, skip it with a warning instead of failing.
 		// This lets users modify forward rules even when some entry nodes are down.
-		if err != nil && isNodeOfflineOrTimeoutError(err) {
+		if err != nil && result.Type == "" && isNodeOfflineOrTimeoutError(err) {
 			warnings = append(warnings, fmt.Sprintf("服务器 %s 不在线，已跳过下发", node.Name))
 			continue
 		}
@@ -94,11 +111,27 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 	// Keep paused (or pending-pause) forwards paused after UpdateService/AddService, since agent-side UpdateService
 	// always restarts services.
 	if forward.Status != 1 || forward.PausePending != 0 {
-		if err := h.controlForwardServices(forward, "PauseService", false); err != nil {
+		if err := h.controlForwardServicesWithRepair(forward, "PauseService", false, false); err != nil {
 			return warnings, err
 		}
 	}
 	return warnings, nil
+}
+
+func missingForwardService(err error, base string) bool {
+	if !isNotFoundError(err) {
+		return false
+	}
+	msg := strings.ToLower(strings.TrimSpace(err.Error()))
+	if msg == "not found" || msg == "service not found" || msg == "服务不存在" {
+		return true
+	}
+	for _, name := range []string{base, base + "_tcp", base + "_udp"} {
+		if strings.HasSuffix(msg, "service "+name+" not found") || strings.HasSuffix(msg, "服务 "+name+" 不存在") {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) fallbackForwardPortToDefaultBind(forward *forwardRecord, tunnel *tunnelRecord, node *nodeRecord, fp forwardPortRecord, serviceBase string, limiterID ...*int64) (string, error) {
@@ -119,7 +152,7 @@ func (h *Handler) fallbackForwardPortToDefaultBind(forward *forwardRecord, tunne
 
 	time.Sleep(150 * time.Millisecond)
 	defaultServices := buildForwardServiceConfigs(serviceBase, forward, tunnel, node, fp.Port, "", limiterID...)
-	if _, err := h.sendNodeCommand(node.ID, "AddService", defaultServices, true, false); err != nil {
+	if _, err := h.sendNodeCommand(node.ID, "AddService", defaultServices, false, false); err != nil {
 		return "", err
 	}
 	if err := h.repo.UpdateForwardPortBindIP(forward.ID, node.ID, fp.Port, ""); err != nil {
@@ -157,12 +190,13 @@ func (h *Handler) rebindForwardServiceOnSelfOccupiedPort(forward *forwardRecord,
 
 	time.Sleep(150 * time.Millisecond)
 
-	_, err = h.sendNodeCommand(node.ID, "AddService", services, true, false)
-	if err != nil {
+	add := func() error {
+		_, err := h.sendNodeCommand(node.ID, "AddService", services, false, false)
 		return err
 	}
-
-	return nil
+	return retryTunnelServiceAddWithCleanup(add, func() error {
+		return h.deleteForwardServiceBasesOnNode(node.ID, bases)
+	}, tunnelServiceBindRetryDelay)
 }
 
 func (h *Handler) deleteForwardServicesOnNode(forward *forwardRecord, nodeID int64) error {
@@ -237,6 +271,10 @@ func buildForwardServiceDeleteNames(bases []string) []string {
 }
 
 func (h *Handler) controlForwardServices(forward *forwardRecord, commandType string, tolerateNotFound bool) error {
+	return h.controlForwardServicesWithRepair(forward, commandType, tolerateNotFound, true)
+}
+
+func (h *Handler) controlForwardServicesWithRepair(forward *forwardRecord, commandType string, tolerateNotFound, allowRepair bool) error {
 	if h == nil || forward == nil {
 		return errors.New("invalid forward control context")
 	}
@@ -271,22 +309,10 @@ func (h *Handler) controlForwardServices(forward *forwardRecord, commandType str
 			return h.syncForwardServices(prepared, "UpdateService", true)
 		}
 	}
-	userTunnelID, _, _, err := h.resolveUserTunnelAndLimiter(forward.UserID, forward.TunnelID)
+	bases, err := h.forwardServiceBaseCandidates(forward)
 	if err != nil {
 		return err
 	}
-	userTunnelIDs, err := h.listUserTunnelIDs(forward.UserID, forward.TunnelID)
-	if err != nil {
-		return err
-	}
-	allUserTunnelIDs, err := h.listUserTunnelIDsByUser(forward.UserID)
-	if err != nil {
-		return err
-	}
-	candidateTunnelIDs := make([]int64, 0, len(userTunnelIDs)+len(allUserTunnelIDs))
-	candidateTunnelIDs = append(candidateTunnelIDs, userTunnelIDs...)
-	candidateTunnelIDs = append(candidateTunnelIDs, allUserTunnelIDs...)
-	bases := buildForwardServiceBaseCandidates(forward.ID, forward.UserID, userTunnelID, candidateTunnelIDs)
 	if strings.EqualFold(strings.TrimSpace(commandType), "DeleteService") {
 		seen := map[int64]struct{}{}
 		for _, fp := range ports {
@@ -319,7 +345,7 @@ func (h *Handler) controlForwardServices(forward *forwardRecord, commandType str
 			return err
 		}
 
-		if !nodeHandled && lastNotFoundErr != nil && !healed && shouldSelfHealForwardServiceControl(commandType) {
+		if !nodeHandled && lastNotFoundErr != nil && allowRepair && !healed && shouldSelfHealForwardServiceControl(commandType) {
 			if healErr := h.syncForwardServices(forward, "UpdateService", true); healErr != nil {
 				return healErr
 			}
@@ -357,8 +383,8 @@ func (h *Handler) controlForwardServicesOnNode(nodeID int64, bases []string, com
 func controlForwardServiceCommand(bases []string, commandType string, send func(name string) error) (bool, error, error) {
 	var lastNotFoundErr error
 	for _, base := range bases {
-		variants := []string{base + "_tcp", base + "_udp"}
-		if shouldTryLegacySingleService(commandType) || strings.EqualFold(strings.TrimSpace(commandType), "DeleteService") {
+		variants := buildForwardControlServiceNames(base, commandType)
+		if shouldTryLegacySingleService(commandType) {
 			variants = append(variants, base)
 		}
 
@@ -382,25 +408,8 @@ func controlForwardServiceCommand(bases []string, commandType string, send func(
 	return false, lastNotFoundErr, nil
 }
 
-func deleteForwardServiceCandidates(bases []string, send func(name string) error) error {
-	for _, base := range bases {
-		for _, name := range append([]string{base + "_tcp", base + "_udp", base}, []string{}...) {
-			err := send(name)
-			if err == nil {
-				continue
-			}
-			if isNotFoundError(err) {
-				continue
-			}
-			return err
-		}
-	}
-	return nil
-}
-
 func shouldSelfHealForwardServiceControl(commandType string) bool {
-	cmd := strings.ToLower(strings.TrimSpace(commandType))
-	return cmd == "pauseservice" || cmd == "resumeservice"
+	return shouldTryLegacySingleService(commandType)
 }
 
 func buildForwardServiceBase(forwardID, userID, userTunnelID int64) string {
@@ -470,17 +479,6 @@ func isAlreadyExistsMessage(message string) bool {
 	}
 	compact := compactErrorMessage(msg)
 	return strings.Contains(msg, "already exists") || strings.Contains(msg, "已存在") || strings.Contains(compact, "alreadyexists")
-}
-
-func isBindAddressInUseError(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(strings.TrimSpace(err.Error()))
-	if msg == "" {
-		return false
-	}
-	return isAddressAlreadyInUseMessage(msg) || strings.Contains(msg, "cannot assign requested address")
 }
 
 func isAddressAlreadyInUseError(err error) bool {

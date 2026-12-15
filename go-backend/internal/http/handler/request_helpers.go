@@ -92,13 +92,6 @@ func asMapSlice(v interface{}) []map[string]interface{} {
 	return out
 }
 
-func asMap(v interface{}) map[string]interface{} {
-	if m, ok := v.(map[string]interface{}); ok && m != nil {
-		return m
-	}
-	return map[string]interface{}{}
-}
-
 func asString(v interface{}) string {
 	switch t := v.(type) {
 	case nil:
@@ -229,67 +222,6 @@ func randomToken(n int) string {
 		return strconv.FormatInt(time.Now().UnixNano(), 16)
 	}
 	return hex.EncodeToString(buf)
-}
-
-func asInt64Slice(v interface{}) []int64 {
-	arr := asAnySlice(v)
-	if len(arr) == 0 {
-		return nil
-	}
-	ids := make([]int64, 0, len(arr))
-	for _, x := range arr {
-		if id := asInt64(x, 0); id > 0 {
-			ids = append(ids, id)
-		}
-	}
-	return ids
-}
-
-func parsePortRangeMinMax(input string) (int, int) {
-	input = strings.TrimSpace(input)
-	if input == "" {
-		return 0, 0
-	}
-	minPort, maxPort := 0, 0
-	parts := strings.Split(input, ",")
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if strings.Contains(part, "-") {
-			r := strings.SplitN(part, "-", 2)
-			if len(r) != 2 {
-				continue
-			}
-			start, err1 := strconv.Atoi(strings.TrimSpace(r[0]))
-			end, err2 := strconv.Atoi(strings.TrimSpace(r[1]))
-			if err1 != nil || err2 != nil || start <= 0 || end <= 0 {
-				continue
-			}
-			if end < start {
-				start, end = end, start
-			}
-			if minPort == 0 || start < minPort {
-				minPort = start
-			}
-			if maxPort == 0 || end > maxPort {
-				maxPort = end
-			}
-			continue
-		}
-		p, err := strconv.Atoi(part)
-		if err != nil || p <= 0 {
-			continue
-		}
-		if minPort == 0 || p < minPort {
-			minPort = p
-		}
-		if maxPort == 0 || p > maxPort {
-			maxPort = p
-		}
-	}
-	return minPort, maxPort
 }
 
 func asBool(v interface{}, def bool) bool {

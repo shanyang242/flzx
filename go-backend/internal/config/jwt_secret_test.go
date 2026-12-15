@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -37,7 +38,8 @@ func TestEnsureJWTSecretGeneratesAndReuses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("stat secret file: %v", err)
 	}
-	if perm := info.Mode().Perm(); perm != 0o600 {
+	// Windows file modes expose the read-only flag, not Unix owner/group permissions.
+	if perm := info.Mode().Perm(); runtime.GOOS != "windows" && perm != 0o600 {
 		t.Fatalf("secret file perm = %o, want 600", perm)
 	}
 

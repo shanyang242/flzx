@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"go-backend/internal/portrange"
 	"go-backend/internal/store/model"
 )
 
@@ -101,195 +102,59 @@ func (r *Repository) TunnelListenOptions(tunnelIDs []int64) (map[int64]TunnelLis
 }
 
 func (r *Repository) ListEnabledTunnelSummaries() ([]map[string]interface{}, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-
-	type row struct {
-		ID   int64
-		Name string
-	}
-	var rows []row
-	err := r.db.Model(&model.Tunnel{}).Select("id, name").Where("status = 1").Order("inx ASC, id ASC").Find(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-
-	tunnelIDs := make([]int64, 0, len(rows))
-	for _, rw := range rows {
-		tunnelIDs = append(tunnelIDs, rw.ID)
-	}
-	portRangeMap := r.getTunnelEntryPortRanges(tunnelIDs)
-
-	items := make([]map[string]interface{}, 0, len(rows))
-	for _, rw := range rows {
-		item := map[string]interface{}{"id": rw.ID, "name": rw.Name}
-		if pr, ok := portRangeMap[rw.ID]; ok {
-			item["portRangeMin"] = pr.min
-			item["portRangeMax"] = pr.max
-		}
-		items = append(items, item)
-	}
-	return items, nil
+	return r.ListEnabledTunnelSummariesForUser(0)
 }
 
 func (r *Repository) ListEnabledTunnelSummariesForUser(userID int64) ([]map[string]interface{}, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
-
-	type row struct {
-		ID   int64
-		Name string
+	query := r.db.Model(&model.Tunnel{}).Where("tunnel.status = 1")
+	if userID != 0 {
+		query = query.Joins("INNER JOIN user_tunnel ut ON ut.tunnel_id = tunnel.id").
+			Where("ut.user_id = ? AND ut.status = 1", userID)
 	}
-	var rows []row
-	err := r.db.Model(&model.Tunnel{}).
-		Select("tunnel.id, tunnel.name").
-		Joins("INNER JOIN user_tunnel ON user_tunnel.tunnel_id = tunnel.id").
-		Where("tunnel.status = 1 AND user_tunnel.user_id = ? AND user_tunnel.status = 1", userID).
-		Order("tunnel.inx ASC, tunnel.id ASC").
-		Find(&rows).Error
+	var rows []struct {
+		ID     int64
+		Name   string
+		NodeID int64
+		Port   string
+	}
+	err := query.Select("tunnel.id, tunnel.name, COALESCE(c.node_id, 0) AS node_id, COALESCE(n.port, '') AS port").
+		Joins("LEFT JOIN chain_tunnel c ON c.tunnel_id = tunnel.id AND c.chain_type = ?", "1").
+		Joins("LEFT JOIN node n ON n.id = c.node_id").
+		Order("tunnel.inx ASC, tunnel.id ASC, c.inx ASC").Find(&rows).Error
 	if err != nil {
 		return nil, err
 	}
 
-	tunnelIDs := make([]int64, 0, len(rows))
-	for _, rw := range rows {
-		tunnelIDs = append(tunnelIDs, rw.ID)
-	}
-	portRangeMap := r.getTunnelEntryPortRanges(tunnelIDs)
-
 	items := make([]map[string]interface{}, 0, len(rows))
-	for _, rw := range rows {
-		item := map[string]interface{}{"id": rw.ID, "name": rw.Name}
-		if pr, ok := portRangeMap[rw.ID]; ok {
-			item["portRangeMin"] = pr.min
-			item["portRangeMax"] = pr.max
+	for i := 0; i < len(rows); {
+		row := rows[i]
+		var common portrange.Ranges
+		for i < len(rows) && rows[i].ID == row.ID {
+			if rows[i].NodeID > 0 {
+				ranges := portrange.Parse(rows[i].Port)
+				if common == nil {
+					common = ranges
+				} else {
+					common = common.Intersect(ranges)
+				}
+			}
+			i++
+		}
+		item := map[string]interface{}{"id": row.ID, "name": row.Name, "portRanges": common}
+		if common == nil {
+			item["portRanges"] = portrange.Ranges{}
+		}
+		if len(common) > 0 {
+			// Old clients know only the outer bounds.
+			item["portRangeMin"] = common[0].Min
+			item["portRangeMax"] = common[len(common)-1].Max
 		}
 		items = append(items, item)
 	}
 	return items, nil
-}
-
-type tunnelPortRange struct {
-	min int
-	max int
-}
-
-func (r *Repository) getTunnelEntryPortRanges(tunnelIDs []int64) map[int64]tunnelPortRange {
-	result := make(map[int64]tunnelPortRange)
-	if len(tunnelIDs) == 0 {
-		return result
-	}
-
-	type entryNode struct {
-		TunnelID int64
-		NodeID   int64
-	}
-	var entries []entryNode
-	r.db.Model(&model.ChainTunnel{}).
-		Select("tunnel_id, node_id").
-		Where("tunnel_id IN (?) AND chain_type = ?", tunnelIDs, "1").
-		Find(&entries)
-
-	nodeIDs := make([]int64, 0, len(entries))
-	nodeSet := make(map[int64]struct{})
-	for _, e := range entries {
-		if _, exists := nodeSet[e.NodeID]; !exists {
-			nodeSet[e.NodeID] = struct{}{}
-			nodeIDs = append(nodeIDs, e.NodeID)
-		}
-	}
-
-	type nodePort struct {
-		ID   int64
-		Port string
-	}
-	var nodePorts []nodePort
-	if len(nodeIDs) > 0 {
-		r.db.Model(&model.Node{}).Select("id, port").Where("id IN (?)", nodeIDs).Find(&nodePorts)
-	}
-
-	nodePortMap := make(map[int64]string)
-	for _, np := range nodePorts {
-		nodePortMap[np.ID] = np.Port
-	}
-
-	for _, e := range entries {
-		portSpec := nodePortMap[e.NodeID]
-		if portSpec == "" {
-			continue
-		}
-		minP, maxP := parsePortRangeMinMax(portSpec)
-		if minP <= 0 || maxP <= 0 {
-			continue
-		}
-		pr, exists := result[e.TunnelID]
-		if !exists {
-			result[e.TunnelID] = tunnelPortRange{min: minP, max: maxP}
-		} else {
-			if minP < pr.min {
-				pr.min = minP
-			}
-			if maxP > pr.max {
-				pr.max = maxP
-			}
-			result[e.TunnelID] = pr
-		}
-	}
-	return result
-}
-
-func parsePortRangeMinMax(input string) (int, int) {
-	input = strings.TrimSpace(input)
-	if input == "" {
-		return 0, 0
-	}
-	minPort, maxPort := 0, 0
-	parts := strings.Split(input, ",")
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if strings.Contains(part, "-") {
-			r := strings.SplitN(part, "-", 2)
-			if len(r) != 2 {
-				continue
-			}
-			start, end := parseIntPort(r[0]), parseIntPort(r[1])
-			if start <= 0 || end <= 0 {
-				continue
-			}
-			if end < start {
-				start, end = end, start
-			}
-			if minPort == 0 || start < minPort {
-				minPort = start
-			}
-			if maxPort == 0 || end > maxPort {
-				maxPort = end
-			}
-			continue
-		}
-		p := parseIntPort(part)
-		if p <= 0 {
-			continue
-		}
-		if minPort == 0 || p < minPort {
-			minPort = p
-		}
-		if maxPort == 0 || p > maxPort {
-			maxPort = p
-		}
-	}
-	return minPort, maxPort
-}
-
-func parseIntPort(s string) int {
-	var p int
-	fmt.Sscanf(strings.TrimSpace(s), "%d", &p)
-	return p
 }
 
 func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {

@@ -16,7 +16,7 @@ import { Tunnel, ForwardForm } from "@/pages/forward/types";
 
 export interface ForwardFormModalProps {
   currentTunnelIpOptions: string[];
-  currentTunnelPortRange: { min: number; max: number } | null;
+  portRangeText: string;
   errors: { [key: string]: string };
   form: ForwardForm;
   getAddressCount: (addressString: string) => number;
@@ -35,7 +35,7 @@ export interface ForwardFormModalProps {
 /** Create or edit a forward. */
 export function ForwardFormModal({
   currentTunnelIpOptions,
-  currentTunnelPortRange,
+  portRangeText,
   errors,
   form,
   getAddressCount,
@@ -112,15 +112,18 @@ export function ForwardFormModal({
                 </Select>
 
                 <Input
-                  description={
-                    currentTunnelPortRange
-                      ? `指定入口端口，留空自动分配 (允许范围: ${currentTunnelPortRange.min}-${currentTunnelPortRange.max})`
-                      : "指定入口端口，留空则从服务器可用端口中自动分配"
-                  }
+                  description={[
+                    isEdit
+                      ? "保持原值或留空可保留各入口端口"
+                      : "留空自动分配入口端口",
+                    portRangeText,
+                  ]
+                    .filter(Boolean)
+                    .join("，")}
                   errorMessage={errors.inPort}
                   isInvalid={!!errors.inPort}
                   label="入口端口"
-                  placeholder="留空则自动分配可用端口"
+                  placeholder={isEdit ? "留空保留原端口" : "留空自动分配"}
                   type="number"
                   value={form.inPort !== null ? form.inPort.toString() : ""}
                   variant="bordered"
@@ -129,7 +132,7 @@ export function ForwardFormModal({
 
                     setForm((prev) => ({
                       ...prev,
-                      inPort: value ? parseInt(value) : null,
+                      inPort: value ? Number(value) : null,
                     }));
                   }}
                 />

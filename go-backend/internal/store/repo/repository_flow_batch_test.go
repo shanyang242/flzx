@@ -71,7 +71,7 @@ func TestGetFlowUploadForwardMetasAndApplyFlowUploadDeltasBatch(t *testing.T) {
 		t.Fatalf("did not expect meta for missing forward 99")
 	}
 
-	err = r.ApplyFlowUploadDeltasBatch([]FlowUploadCounterDelta{{ForwardID: 20, UserID: 2, UserTunnelID: 10, InFlow: 480, OutFlow: 660}})
+	_, err = r.ApplyTrafficAccounting([]FlowUploadCounterDelta{{ForwardID: 20, UserID: 2, UserTunnelID: 10, InFlow: 480, OutFlow: 660}}, nil, time.UnixMilli(now))
 	if err != nil {
 		t.Fatalf("apply flow batch: %v", err)
 	}
@@ -97,7 +97,7 @@ func TestApplyNftTrafficAccountingAppliesFlowAndStates(t *testing.T) {
 	nowMs := now.UnixMilli()
 	seedFlowBatchRows(t, r, nowMs)
 
-	err = r.ApplyNftTrafficAccounting(
+	_, err = r.ApplyTrafficAccounting(
 		[]FlowUploadCounterDelta{{ForwardID: 20, UserID: 2, InFlow: 480, OutFlow: 660}},
 		[]NftCounterStateInput{{
 			NodeID:        11,
@@ -143,7 +143,7 @@ func TestApplyNftTrafficAccountingRollsBackFlowWhenStateWriteFails(t *testing.T)
 		t.Fatalf("drop nft_counter_state: %v", err)
 	}
 
-	err = r.ApplyNftTrafficAccounting(
+	_, err = r.ApplyTrafficAccounting(
 		[]FlowUploadCounterDelta{{ForwardID: 20, UserID: 2, InFlow: 480, OutFlow: 660}},
 		[]NftCounterStateInput{{
 			NodeID:        11,

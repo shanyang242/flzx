@@ -1,3 +1,6 @@
+import type { ForwardMutationPayload } from "@/api/types";
+
+import { matchesForwardSave } from "@/pages/forward/save-match";
 import { getForwardList } from "@/api";
 import { NETWORK_LOST } from "@/api/error-message";
 
@@ -19,84 +22,35 @@ export function isLostOrTimedOut(res: { code: number; msg: string }): boolean {
   );
 }
 
-/**
- * Creating a forward on a realm tunnel restarts realm on the entry node.
- * When the browser reaches the panel through that same node (or the first
- * realm install outlives an intermediate proxy timeout), the HTTP request
- * can fail even though the forward was committed. Poll once the connection
- * returns so we do not leave the modal open and trigger a duplicate-port
- * error on retry.
- */
-export async function forwardCreatedDespiteDrop(
+// A timestamp also changes on rollback, sorting and pause. Confirm the actual
+// submitted values after node synchronization has finished.
+export async function forwardSavedDespiteDrop(
   res: { code: number; msg: string },
+  expected: ForwardMutationPayload,
   prevMaxId: number,
-  expected: {
-    tunnelId: number;
-    name: string;
-    remoteAddr: string;
-    inPort?: number | null;
-  },
+  prevUpdated?: number,
 ): Promise<boolean> {
-  if (!isLostOrTimedOut(res)) {
-    return false;
-  }
-  const wantName = expected.name.trim();
-  const wantRemote = expected.remoteAddr.trim();
-  const wantPort =
-    typeof expected.inPort === "number" && expected.inPort > 0
-      ? expected.inPort
-      : 0;
+  if (!isLostOrTimedOut(res)) return false;
 
   for (const wait of RETRY_DELAYS_MS) {
     await sleep(wait);
     const list = await getForwardList();
 
-    if (list.code === 0) {
-      const found = (list.data ?? []).some(
-        (item) =>
-          item.id > prevMaxId &&
-          item.tunnelId === expected.tunnelId &&
-          item.name === wantName &&
-          item.remoteAddr === wantRemote &&
-          (wantPort === 0 || item.inPort === wantPort),
-      );
-
-      if (found) {
-        return true;
-      }
-    }
-  }
-
-  return false;
-}
-
-/**
- * Same check for editing a forward whose realm restart dropped the reply.
- */
-export async function forwardUpdatedDespiteDrop(
-  res: { code: number; msg: string },
-  id: number | undefined,
-  prevUpdated: number | undefined,
-): Promise<boolean> {
-  if (!isLostOrTimedOut(res) || !id) {
-    return false;
-  }
-
-  for (const wait of RETRY_DELAYS_MS) {
-    await sleep(wait);
-    const list = await getForwardList();
-
-    if (list.code === 0) {
-      const item = (list.data ?? []).find((f) => f.id === id);
-
-      if (
-        item &&
-        typeof item.updatedTime === "number" &&
-        item.updatedTime !== prevUpdated
+    if (list.code !== 0) continue;
+    const found = (list.data ?? []).some((item) => {
+      if (expected.id === undefined) {
+        if (item.id <= prevMaxId) return false;
+      } else if (
+        typeof item.updatedTime !== "number" ||
+        item.updatedTime === prevUpdated
       ) {
-        return true;
+        return false;
       }
-    }
+
+      return matchesForwardSave(item, expected);
+    });
+
+    if (found) return true;
   }
 
   return false;

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   convertNyItemToForwardInput,
+  isForwardTarget,
   parseNyFormatData,
 } from "./import-format.ts";
 
@@ -101,4 +102,37 @@ test("convertNyItemToForwardInput keeps null inPort for auto assignment", () => 
     remoteAddr: "1.1.1.1:1111",
     strategy: "fifo",
   });
+});
+
+test("text and NY imports accept the same IPv6 and mixed targets", () => {
+  const dest = [
+    "[2001:db8::1]:443",
+    "[::ffff:192.0.2.1]:80",
+    "[::1]:1",
+    "example.org:65535",
+    "192.0.2.1:443",
+  ];
+
+  assert.ok(dest.every(isForwardTarget));
+  const [result] = parseNyFormatData(
+    JSON.stringify({ dest, name: "IPv6", listen_port: 32100 }),
+  );
+
+  assert.deepEqual(result.parsed?.dest, dest);
+  for (const target of [
+    "::1:443",
+    "[::1]:0",
+    "[:::]:443",
+    "[::1]:65536",
+    "999.0.0.1:80",
+    "bad host:1",
+    "[192.0.2.1]:80",
+    "a:12x",
+  ]) {
+    assert.equal(isForwardTarget(target), false, target);
+    assert.ok(
+      parseNyFormatData(JSON.stringify({ dest: [target], name: "bad" }))[0]
+        .error,
+    );
+  }
 });

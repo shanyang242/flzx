@@ -81,23 +81,14 @@ export const updateNodeOrder = (data: {
 }) => Network.post("/node/update-order", data);
 export const dismissNodeExpiryReminder = (id: number) =>
   Network.post("/node/dismiss-expiry-reminder", { id });
-export const checkNodeStatus = (nodeId?: number) => {
-  const params = nodeId ? { nodeId } : {};
-
-  return Network.post("/node/check-status", params);
-};
 
 // 隧道CRUD操作 - 全部使用POST请求
 export const createTunnel = (data: TunnelMutationPayload) =>
   Network.post("/tunnel/create", data);
 export const getTunnelList = () =>
   Network.post<TunnelApiItem[]>("/tunnel/list");
-export const getTunnelById = (id: number) =>
-  Network.post<TunnelApiItem>("/tunnel/get", { id });
 export const updateTunnel = (data: TunnelMutationPayload) =>
   Network.post("/tunnel/update", data, { timeout: 120_000 });
-export const deleteTunnel = (id: number) =>
-  Network.post("/tunnel/delete", { id });
 export const previewTunnelDelete = (id: number) =>
   Network.post<TunnelDeletePreviewApiData>("/tunnel/delete-preview", { id });
 export const deleteTunnelWithForwards = (data: {
@@ -284,8 +275,6 @@ export const batchPauseForwards = (ids: number[]) =>
   Network.post<BatchOperationResult>("/forward/batch-pause", { ids });
 export const batchResumeForwards = (ids: number[]) =>
   Network.post<BatchOperationResult>("/forward/batch-resume", { ids });
-export const batchDeleteTunnels = (ids: number[]) =>
-  Network.post<BatchOperationResult>("/tunnel/batch-delete", { ids });
 export const batchDeleteNodes = (ids: number[], uninstall = false) =>
   Network.post<NodeBatchDeleteResult>("/node/batch-delete", { ids, uninstall });
 export const batchRedeployForwards = (ids: number[]) =>

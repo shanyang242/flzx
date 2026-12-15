@@ -112,6 +112,7 @@ func autoMigrateModels(db *gorm.DB) error {
 		&model.User{},
 		&model.Forward{},
 		&model.ForwardPort{},
+		&model.PendingForwardCleanup{},
 		&model.Node{},
 		&model.NodeUninstall{},
 		&model.NftCounterState{},

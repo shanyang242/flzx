@@ -208,22 +208,6 @@ func (h *Handler) resumeUserPausedForwardsOnTunnel(userID, tunnelID int64) {
 	}
 }
 
-func (h *Handler) deleteUserForwardsOnTunnel(userID, tunnelID int64) {
-	if h == nil || h.repo == nil || userID <= 0 || tunnelID <= 0 {
-		return
-	}
-	forwards, err := h.repo.ListForwardsByUserTunnel(userID, tunnelID)
-	if err != nil {
-		log.Printf("list user tunnel forwards for delete failed user_id=%d tunnel_id=%d err=%v", userID, tunnelID, err)
-		return
-	}
-	for i := range forwards {
-		f := &forwards[i]
-		_ = h.controlForwardServices(f, "DeleteService", true)
-		_ = h.deleteForwardByID(f.ID)
-	}
-}
-
 type userTunnelPermissionView struct {
 	ID             int64   `json:"id"`
 	UserID         int64   `json:"userId"`
@@ -572,11 +556,12 @@ func (h *Handler) userTunnelRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.quotaControlMu.Lock()
-	h.deleteUserForwardsOnTunnel(existing.UserID, existing.TunnelID)
+	err = h.repo.DeleteUserTunnel(existing.ID)
 	h.quotaControlMu.Unlock()
-	if err := h.repo.DeleteUserTunnel(existing.ID); err != nil {
+	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	h.retryForwardCleanups()
 	response.WriteJSON(w, response.OKEmpty())
 }

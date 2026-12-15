@@ -4,6 +4,8 @@ import (
 	"context"
 	"log"
 	"time"
+
+	"go-backend/internal/store/repo"
 )
 
 func (h *Handler) StartBackgroundJobs() {
@@ -70,14 +72,6 @@ func (h *Handler) runDailyMaintenanceLoop(ctx context.Context) {
 	}
 }
 
-func durationUntilNextDailyMaintenance(now time.Time) time.Duration {
-	next := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 5, 0, now.Location())
-	if !next.After(now) {
-		next = next.Add(24 * time.Hour)
-	}
-	return next.Sub(now)
-}
-
 func (h *Handler) runResetAndExpiryJob(now time.Time) {
 	if h == nil || h.repo == nil {
 		return
@@ -86,20 +80,25 @@ func (h *Handler) runResetAndExpiryJob(now time.Time) {
 	h.resetMonthlyFlow(now)
 	h.pauseExpiredUsersForwards(now.UnixMilli())
 	h.retryPendingPauseForwards()
+	h.retryForwardCleanups()
 }
 
 func (h *Handler) resetMonthlyFlow(now time.Time) {
-	resetUsers, resetUserTunnels, err := h.repo.RollMonthlyFlowsWithResetTargets(now)
+	resets, err := h.repo.RollMonthlyFlows(now)
 	if err != nil {
 		log.Printf("monthly flow reset failed: %v", err)
 		return
 	}
-	for _, uid := range resetUsers {
+	h.resumeMonthlyFlows(resets)
+}
+
+func (h *Handler) resumeMonthlyFlows(resets repo.FlowResetTargets) {
+	for _, uid := range resets.Users {
 		h.quotaControlMu.Lock()
 		h.resumeUserPausedForwards(uid)
 		h.quotaControlMu.Unlock()
 	}
-	for _, ut := range resetUserTunnels {
+	for _, ut := range resets.UserTunnels {
 		h.quotaControlMu.Lock()
 		h.resumeUserPausedForwardsOnTunnel(ut.UserID, ut.TunnelID)
 		h.quotaControlMu.Unlock()

@@ -27,6 +27,10 @@ import {
 } from "@/hooks/use-cached-state";
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
 import { t as translateStatic, useI18n } from "@/i18n";
+import {
+  formatPortRanges,
+  tunnelPortRanges,
+} from "@/pages/forward/port-ranges";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { formatTraffic, formatTrafficCompact } from "@/utils/traffic";
 
@@ -537,12 +541,7 @@ export function UserOverview() {
               <div className="space-y-2.5">
                 {tunnelPermissions.map((perm) => {
                   const summary = tunnelSummaryById.get(perm.tunnelId);
-                  const portMin = Number(
-                    summary?.portRangeMin ?? summary?.inNodePortSta ?? 0,
-                  );
-                  const portMax = Number(
-                    summary?.portRangeMax ?? summary?.inNodePortEnd ?? 0,
-                  );
+                  const ports = formatPortRanges(tunnelPortRanges(summary));
                   const permUsed = (perm.inFlow ?? 0) + (perm.outFlow ?? 0);
                   const permLimitBytes =
                     typeof perm.flowLimitBytes === "number"
@@ -636,8 +635,8 @@ export function UserOverview() {
 
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-default-400">
                         <span>
-                          {portMin > 0 && portMax > 0
-                            ? `${t("端口")} ${portMin}-${portMax}`
+                          {ports
+                            ? `${t("端口")} ${ports}`
                             : formatResetDay(perm.flowResetTime)}
                         </span>
                         <span className="tabular-nums">{permExpiry.value}</span>
@@ -655,12 +654,7 @@ export function UserOverview() {
                 {tunnels.map((tun) => {
                   const tunnelId = tun.tunnelId ?? tun.id;
                   const label = tun.tunnelName || tun.name;
-                  const portMin = Number(
-                    tun.portRangeMin ?? tun.inNodePortSta ?? 0,
-                  );
-                  const portMax = Number(
-                    tun.portRangeMax ?? tun.inNodePortEnd ?? 0,
-                  );
+                  const ports = formatPortRanges(tunnelPortRanges(tun));
                   const usedCount = forwardCountByTunnel.get(tunnelId) ?? 0;
 
                   return (
@@ -675,9 +669,9 @@ export function UserOverview() {
                           <GitBranch className="h-3.5 w-3.5 shrink-0 text-default-400" />
                           <span className="truncate">{label}</span>
                         </div>
-                        {portMin > 0 && portMax > 0 && (
+                        {ports && (
                           <div className="mt-0.5 font-mono text-[11px] tabular-nums text-default-400">
-                            {t("端口")} {portMin}-{portMax}
+                            {t("端口")} {ports}
                           </div>
                         )}
                       </div>

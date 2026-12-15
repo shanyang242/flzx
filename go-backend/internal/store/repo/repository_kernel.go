@@ -88,13 +88,6 @@ func (r *Repository) UpdateNodeKernelFields(id int64, fields map[string]interfac
 	return r.db.Model(&model.NodeKernel{}).Where("id = ?", id).Updates(fields).Error
 }
 
-func (r *Repository) DeleteNodeKernel(id int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Where("id = ?", id).Delete(&model.NodeKernel{}).Error
-}
-
 func deleteNodeKernelsTx(tx *gorm.DB, nodeID int64) error {
 	return tx.Where("node_id = ?", nodeID).Delete(&model.NodeKernel{}).Error
 }
@@ -132,36 +125,6 @@ func (r *Repository) ListRealmForwardPortsByUser(userID int64) ([]model.ForwardP
 		Where("forward.user_id = ? AND tunnel.engine = ?", userID, "realm").
 		Order("forward_port.id ASC").Find(&ports).Error
 	return ports, err
-}
-
-func forwardRecordsFromModels(forwards []model.Forward) []model.ForwardRecord {
-	rows := make([]model.ForwardRecord, 0, len(forwards))
-	for _, f := range forwards {
-		proxyProtocolReceive, proxyProtocolSend := normalizeForwardProxyProtocol(f.ProxyProtocol, f.ProxyProtocolReceive, f.ProxyProtocolSend)
-		rows = append(rows, model.ForwardRecord{
-			ID:                   f.ID,
-			UserID:               f.UserID,
-			UserName:             f.UserName,
-			Name:                 f.Name,
-			TunnelID:             f.TunnelID,
-			RemoteAddr:           f.RemoteAddr,
-			Strategy:             f.Strategy,
-			Status:               f.Status,
-			SpeedID:              f.SpeedID,
-			MaxConn:              f.MaxConn,
-			IPMaxConn:            f.IPMaxConn,
-			IPSpeedID:            f.IPSpeedID,
-			ProxyProtocol:        f.ProxyProtocol,
-			ProxyProtocolReceive: proxyProtocolReceive,
-			ProxyProtocolSend:    proxyProtocolSend,
-		})
-	}
-	for i := range rows {
-		if strings.TrimSpace(rows[i].Strategy) == "" {
-			rows[i].Strategy = "fifo"
-		}
-	}
-	return rows
 }
 
 func defaultString(value, fallback string) string {

@@ -39,6 +39,9 @@ export interface ForwardApiItem {
   tunnelName?: string;
   tunnelTrafficRatio?: number;
   inIp?: string;
+  listenIp?: string;
+  savePending?: boolean;
+  strategy?: string;
   inPort?: number;
   remoteAddr?: string;
   inFlow?: number;
@@ -58,7 +61,15 @@ export interface ForwardApiItem {
   [key: string]: unknown;
 }
 
+export interface PortRange {
+  min: number;
+  max: number;
+}
+
 export interface UserTunnelApiItem {
+  portRanges?: PortRange[];
+  portRangeMin?: number;
+  portRangeMax?: number;
   id: number;
   name: string;
   tunnelId?: number;

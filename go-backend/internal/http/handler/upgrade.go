@@ -53,28 +53,6 @@ func (h *Handler) getGithubProxyConfig() (enabled bool, proxyURL string) {
 	return
 }
 
-func (h *Handler) markNodePendingUpgradeRedeploy(nodeID int64) {
-	if h == nil || nodeID <= 0 {
-		return
-	}
-	h.upgradeMu.Lock()
-	h.pendingUpgradeRedeploy[nodeID] = struct{}{}
-	h.upgradeMu.Unlock()
-}
-
-func (h *Handler) consumeNodePendingUpgradeRedeploy(nodeID int64) bool {
-	if h == nil || nodeID <= 0 {
-		return false
-	}
-	h.upgradeMu.Lock()
-	_, ok := h.pendingUpgradeRedeploy[nodeID]
-	if ok {
-		delete(h.pendingUpgradeRedeploy, nodeID)
-	}
-	h.upgradeMu.Unlock()
-	return ok
-}
-
 func (h *Handler) onNodeOnline(nodeID int64) {
 	if h == nil || h.repo == nil || h.wsServer == nil {
 		return
@@ -82,6 +60,7 @@ func (h *Handler) onNodeOnline(nodeID int64) {
 	if node, err := h.getNodeRecord(nodeID); err == nil && (node == nil || node.Status != 1) {
 		return // The next connection will resume any pending reconciliation.
 	}
+	h.cleanupNodeForwards(nodeID)
 	go h.reconcileNodeKernels(nodeID)
 	if !h.startNodeOnlineRedeploy(nodeID, time.Now()) {
 		return
@@ -163,9 +142,6 @@ func (h *Handler) startNodeOnlineRedeploy(nodeID int64, now time.Time) bool {
 
 	h.upgradeMu.Lock()
 	defer h.upgradeMu.Unlock()
-	if h.pendingUpgradeRedeploy == nil {
-		h.pendingUpgradeRedeploy = make(map[int64]struct{})
-	}
 	if h.nodeOnlineRedeployAt == nil {
 		h.nodeOnlineRedeployAt = make(map[int64]time.Time)
 	}
@@ -176,21 +152,19 @@ func (h *Handler) startNodeOnlineRedeploy(nodeID int64, now time.Time) bool {
 		h.nodeOnlineRedeploying = make(map[int64]struct{})
 	}
 
-	_, pendingUpgrade := h.pendingUpgradeRedeploy[nodeID]
 	lastRedeployAt := h.nodeOnlineRedeployAt[nodeID]
 	_, inFlight := h.nodeOnlineRedeploying[nodeID]
-	if fireAt, start := nextNodeOnlineRedeployFireAt(lastRedeployAt, now, pendingUpgrade, inFlight); !start {
+	if fireAt, start := nextNodeOnlineRedeployFireAt(lastRedeployAt, now, inFlight); !start {
 		h.queueNodeOnlineRedeployLocked(nodeID, fireAt)
 		return false
 	}
 
-	delete(h.pendingUpgradeRedeploy, nodeID)
 	h.nodeOnlineRedeployAt[nodeID] = now
 	h.nodeOnlineRedeploying[nodeID] = struct{}{}
 	return true
 }
 
-func nextNodeOnlineRedeployFireAt(lastRedeployAt, now time.Time, pendingUpgrade bool, inFlight bool) (time.Time, bool) {
+func nextNodeOnlineRedeployFireAt(lastRedeployAt, now time.Time, inFlight bool) (time.Time, bool) {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -204,7 +178,7 @@ func nextNodeOnlineRedeployFireAt(lastRedeployAt, now time.Time, pendingUpgrade 
 		}
 		return fireAt, false
 	}
-	if !pendingUpgrade && !lastRedeployAt.IsZero() && now.Sub(lastRedeployAt) < nodeOnlineRedeployCooldown {
+	if !lastRedeployAt.IsZero() && now.Sub(lastRedeployAt) < nodeOnlineRedeployCooldown {
 		return lastRedeployAt.Add(nodeOnlineRedeployCooldown), false
 	}
 	return time.Time{}, true
@@ -245,10 +219,6 @@ func (h *Handler) finishNodeOnlineRedeploy(nodeID int64) {
 	h.upgradeMu.Unlock()
 }
 
-func (h *Handler) redeployNodeRuntimeAfterUpgrade(nodeID int64) bool {
-	return h.redeployLocalNodeRuntime(nodeID)
-}
-
 func (h *Handler) redeployLocalNodeRuntime(nodeID int64) bool {
 	tunnelIDs, err := h.repo.ListActiveTunnelIDsByNode(nodeID)
 	if err != nil {
@@ -261,9 +231,18 @@ func (h *Handler) redeployLocalNodeRuntime(nodeID int64) bool {
 		return false
 	}
 
-	// First pass: deploy everything
+	// Load membership in batches so covered forwards need no second lookup.
+	membership, err := h.repo.MapForwardIDsToTunnelIDs(forwardIDs)
+	if err != nil {
+		fmt.Printf("post-upgrade redeploy: map forwards for node %d failed: %v\n", nodeID, err)
+		return false
+	}
+
+	// Redeploying a tunnel includes all of its forwards, even on retry.
+	covered := make(map[int64]bool, len(tunnelIDs))
 	tunnelFailed := make(map[int64]struct{})
 	for _, tunnelID := range tunnelIDs {
+		covered[tunnelID] = true
 		if err := h.redeployTunnelAndForwards(tunnelID); err != nil {
 			tunnelFailed[tunnelID] = struct{}{}
 			fmt.Printf("post-upgrade redeploy: tunnel %d failed on node %d: %v\n", tunnelID, nodeID, err)
@@ -274,11 +253,11 @@ func (h *Handler) redeployLocalNodeRuntime(nodeID int64) bool {
 	var failedForwards []failedForward
 
 	for _, forwardID := range forwardIDs {
-		forward, getErr := h.getForwardRecord(forwardID)
-		if getErr != nil || forward == nil {
+		if covered[membership[forwardID]] {
 			continue
 		}
-		if _, skipped := tunnelFailed[forward.TunnelID]; skipped {
+		forward, getErr := h.getForwardRecord(forwardID)
+		if getErr != nil || forward == nil || covered[forward.TunnelID] {
 			continue
 		}
 		if err := h.syncForwardServices(forward, "UpdateService", true); err != nil {

@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"errors"
 	"math"
 	"math/big"
 	"strconv"
@@ -80,6 +79,7 @@ func collectFlowUploadForwardIDs(items []flowItem) []int64 {
 }
 
 type flowUploadBatch struct {
+	resets         repo.FlowResetTargets
 	err            error
 	flowDeltas     []repo.FlowUploadCounterDelta
 	forwardTraffic map[int64]tunnelTrafficDelta
@@ -138,23 +138,11 @@ func (h *Handler) buildFlowUploadBatch(items []flowItem, metas map[int64]repo.Fl
 }
 
 // commitFlowUploadBatch must run inside the caller's accounting transaction.
-func (h *Handler) commitFlowUploadBatch(nodeID int64, batch *flowUploadBatch, now time.Time) error {
+func (h *Handler) commitFlowUploadBatch(batch *flowUploadBatch, now time.Time) error {
 	if batch.err != nil {
 		return batch.err
 	}
-	return h.repo.ApplyFlowUploadDeltasBatchAt(batch.flowDeltas, now)
-}
-
-func (h *Handler) applyFlowUploadBatch(nodeID int64, batch flowUploadBatch, now time.Time) error {
-	if h == nil || h.repo == nil {
-		return errors.New("repository unavailable")
-	}
-	err := h.repo.Transaction(func(tx *repo.Repository) error {
-		return (&Handler{repo: tx}).commitFlowUploadBatch(nodeID, &batch, now)
-	})
-	if err != nil {
-		return err
-	}
-	h.enforceFlowUploadBatch(nodeID, batch)
-	return nil
+	var err error
+	batch.resets, err = h.repo.ApplyTrafficAccounting(batch.flowDeltas, nil, now)
+	return err
 }

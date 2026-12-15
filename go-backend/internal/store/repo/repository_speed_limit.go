@@ -167,11 +167,7 @@ func (r *Repository) ListForwardsUsingSpeedLimit(speedID int64) ([]model.Forward
 	if err != nil {
 		return nil, err
 	}
-	out := make([]model.ForwardRecord, 0, len(forwards))
-	for _, f := range forwards {
-		out = append(out, mapForwardToRecord(f))
-	}
-	return out, nil
+	return forwardRecordsFromModels(forwards), nil
 }
 
 // ListEntryNodeIDsUsingSpeedLimit returns distinct entry node IDs running
@@ -203,11 +199,7 @@ func (r *Repository) ListForwardsByUserTunnel(userID, tunnelID int64) ([]model.F
 	if err := r.db.Where("user_id = ? AND tunnel_id = ?", userID, tunnelID).Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	out := make([]model.ForwardRecord, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, mapForwardToRecord(row))
-	}
-	return out, nil
+	return forwardRecordsFromModels(rows), nil
 }
 
 func (r *Repository) ListOnlineNodeIDs() ([]int64, error) {

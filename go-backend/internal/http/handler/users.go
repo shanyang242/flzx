@@ -88,12 +88,14 @@ func (h *Handler) checkUserForwardQuotaForCreate(userID int64, roleID int, tunne
 }
 
 func (h *Handler) checkUserForwardQuotaForResume(userID int64, roleID int, tunnelID int64) error {
-	if roleID == 0 {
-		return nil
-	}
 	u, err := h.repo.GetUserByID(userID)
 	if err != nil {
 		return err
+	}
+	if roleID == 0 && u != nil {
+		// An admin may manage another user's forward, but a removed grant
+		// must be restored before that user's service can run again.
+		return h.ensureTunnelPermission(userID, u.RoleID, tunnelID)
 	}
 	if u == nil || u.Status != 1 {
 		return errors.New("账号已停用，无法恢复转发")
@@ -136,11 +138,6 @@ func (h *Handler) pauseUserActiveForwardsWithReason(userID int64, reason string)
 			log.Printf("pause user forward db update failed user_id=%d forward_id=%d err=%v", userID, f.ID, err)
 		}
 	}
-}
-
-// pauseUserForwardsOnTunnel pauses active forwards of userID on a specific tunnel (e.g. when tunnel access is revoked).
-func (h *Handler) pauseUserForwardsOnTunnel(userID, tunnelID int64) {
-	h.pauseUserForwardsOnTunnelWithReason(userID, tunnelID, model.ForwardPauseReasonDisabled)
 }
 
 func (h *Handler) pauseUserForwardsOnTunnelWithReason(userID, tunnelID int64, reason string) {
@@ -614,33 +611,19 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 	flow, flowMiB := normalizeUserFlowQuota(req.Flow, req.FlowMiB)
 	now := time.Now().UnixMilli()
 
-	// Track old tunnels before replacement so revoked tunnels get their active forwards paused.
-	var oldTunnelIDs []int64
-	if req.TunnelIDs != nil {
-		tMap, _ := h.repo.ListUserTunnelIDsMap()
-		oldTunnelIDs = tMap[existing.ID]
-	}
-
 	if err := h.repo.UpdateUser(existing.ID, username, pwdHash, req.ExpTime, flow, flowMiB, req.FlowResetTime, req.Num, status, now); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
 	if req.TunnelIDs != nil {
-		if err := h.repo.ReplaceUserTunnels(existing.ID, *req.TunnelIDs); err != nil {
+		h.quotaControlMu.Lock()
+		err := h.repo.ReplaceUserTunnels(existing.ID, *req.TunnelIDs)
+		h.quotaControlMu.Unlock()
+		if err != nil {
 			response.WriteJSON(w, response.Err(-2, err.Error()))
 			return
 		}
-		keep := make(map[int64]bool, len(*req.TunnelIDs))
-		for _, tid := range *req.TunnelIDs {
-			keep[tid] = true
-		}
-		for _, oldTID := range oldTunnelIDs {
-			if !keep[oldTID] {
-				h.quotaControlMu.Lock()
-				h.pauseUserForwardsOnTunnel(existing.ID, oldTID)
-				h.quotaControlMu.Unlock()
-			}
-		}
+		h.retryForwardCleanups()
 	}
 
 	updated, err := h.repo.GetUserByID(existing.ID)

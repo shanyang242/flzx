@@ -1,9 +1,10 @@
 package repo
 
 import (
+	"time"
+
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"time"
 )
 
 func monthlyFlowBoundary(now time.Time, day int) time.Time {
@@ -84,39 +85,40 @@ type UserTunnelRef struct {
 	TunnelID int64
 }
 
-func (r *Repository) RollMonthlyFlows(now time.Time) error {
-	_, _, err := r.RollMonthlyFlowsWithResetTargets(now)
-	return err
+type FlowResetTargets struct {
+	Users       []int64
+	UserTunnels []UserTunnelRef
 }
 
-func (r *Repository) RollMonthlyFlowsWithResetUsers(now time.Time) ([]int64, error) {
-	resetUsers, _, err := r.RollMonthlyFlowsWithResetTargets(now)
-	return resetUsers, err
-}
-
-func (r *Repository) RollMonthlyFlowsWithResetTargets(now time.Time) ([]int64, []UserTunnelRef, error) {
-	var resetUsers []int64
-	var resetUserTunnels []UserTunnelRef
+func (r *Repository) RollMonthlyFlows(now time.Time) (FlowResetTargets, error) {
+	var targets FlowResetTargets
 	err := r.db.Transaction(func(tx *gorm.DB) error {
-		var err error
-		resetUsers, err = rollMonthlyFlowTx(tx, "user", nil, now)
-		if err != nil {
-			return err
-		}
-		resetUTIDs, err := rollMonthlyFlowTx(tx, "user_tunnel", nil, now)
-		if err != nil {
-			return err
-		}
-		if len(resetUTIDs) > 0 {
-			if err := tx.Table("user_tunnel").
-				Select("id, user_id, tunnel_id").
-				Where("id IN ?", resetUTIDs).
-				Order("id ASC").
-				Find(&resetUserTunnels).Error; err != nil {
-				return err
-			}
-		}
-		return nil
+		return targets.rollTx(tx, nil, nil, now)
 	})
-	return resetUsers, resetUserTunnels, err
+	if err != nil {
+		return FlowResetTargets{}, err
+	}
+	return targets, nil
+}
+
+func (targets *FlowResetTargets) rollTx(tx *gorm.DB, users, grants []int64, now time.Time) error {
+	var err error
+	targets.Users, err = rollMonthlyFlowTx(tx, "user", users, now)
+	if err != nil {
+		return err
+	}
+	ids, err := rollMonthlyFlowTx(tx, "user_tunnel", grants, now)
+	if err != nil {
+		return err
+	}
+	for start := 0; start < len(ids); start += 500 {
+		var refs []UserTunnelRef
+		if err := tx.Table("user_tunnel").Select("id, user_id, tunnel_id").
+			Where("id IN ?", ids[start:min(start+500, len(ids))]).
+			Order("id ASC").Find(&refs).Error; err != nil {
+			return err
+		}
+		targets.UserTunnels = append(targets.UserTunnels, refs...)
+	}
+	return nil
 }

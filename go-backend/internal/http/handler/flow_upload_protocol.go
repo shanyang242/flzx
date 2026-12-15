@@ -96,10 +96,7 @@ func (h *Handler) serveFlowUpload(w http.ResponseWriter, r *http.Request, reliab
 			return err
 		}
 		batch = local.buildNodeFlowUploadBatch(node.ID, envelope.Items, metas)
-		if err := local.commitFlowUploadBatch(node.ID, &batch, now); err != nil {
-			return err
-		}
-		return nil
+		return local.commitFlowUploadBatch(&batch, now)
 	}
 	applied := true
 	if reliable {

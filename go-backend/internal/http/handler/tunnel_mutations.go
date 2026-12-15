@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"go-backend/internal/http/response"
+	"go-backend/internal/portrange"
 	"go-backend/internal/store/model"
 
 	"gorm.io/gorm"
@@ -483,16 +484,18 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newEntryNodeIDs := make([]int64, 0, len(runtimeState.InNodes))
-	for _, in := range runtimeState.InNodes {
-		if in.NodeID > 0 {
-			newEntryNodeIDs = append(newEntryNodeIDs, in.NodeID)
+	newEntryNodeIDs := uniqueInt64s(entryNodeIDs)
+	if !sameInt64Set(oldEntryNodeIDs, newEntryNodeIDs) {
+		if err := h.validateTunnelEntryPortConflictsForNewEntriesTx(tx, id, oldEntryNodeIDs, newEntryNodeIDs); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
 		}
-	}
-	if err := h.validateTunnelEntryPortConflictsForNewEntriesTx(tx, id, oldEntryNodeIDs, newEntryNodeIDs); err != nil {
-		tx.Rollback()
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
+		// Keep the new entry list and every per-node port change atomic.
+		local := &Handler{repo: h.repo.WithTx(tx)}
+		if err := local.syncTunnelForwardsEntryPorts(id, newEntryNodeIDs); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
 	}
 
 	if err := tx.Commit().Error; err != nil {
@@ -501,10 +504,8 @@ func (h *Handler) tunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	newEntryNodeIDs, _ = h.tunnelEntryNodeIDs(id)
 	if !sameInt64Set(oldEntryNodeIDs, newEntryNodeIDs) {
 		h.cleanupTunnelForwardRuntimesOnRemovedEntryNodes(id, oldEntryNodeIDs, newEntryNodeIDs)
-		h.syncTunnelForwardsEntryPorts(id, newEntryNodeIDs)
 	}
 
 	if typeVal == 2 {
@@ -631,38 +632,7 @@ func (h *Handler) deleteForwardServicesOnNodeBatch(forward *forwardRecord, nodeI
 		_, err := h.syncRealmNodes([]int64{nodeID}, nil)
 		return err
 	}
-	bases, err := h.forwardServiceBaseCandidates(forward)
-	if err != nil {
-		return err
-	}
-	if len(bases) == 0 {
-		return nil
-	}
-
-	names := make([]string, 0, len(bases)*3)
-	seen := make(map[string]struct{}, len(bases)*3)
-	appendName := func(name string) {
-		if strings.TrimSpace(name) == "" {
-			return
-		}
-		if _, ok := seen[name]; ok {
-			return
-		}
-		seen[name] = struct{}{}
-		names = append(names, name)
-	}
-	for _, base := range bases {
-		appendName(base + "_tcp")
-		appendName(base + "_udp")
-		appendName(base)
-	}
-	if len(names) == 0 {
-		return nil
-	}
-
-	payload := map[string]interface{}{"services": names}
-	_, err = h.sendNodeCommand(nodeID, "DeleteService", payload, false, true)
-	return err
+	return h.deleteForwardServicesOnNode(forward, nodeID)
 }
 
 func uniqueInt64s(input []int64) []int64 {
@@ -777,6 +747,9 @@ func (h *Handler) validateTunnelEntryPortConflictsForNewEntriesTx(tx *gorm.DB, t
 				return nodeErr
 			}
 
+			if validateLocalNodePort(node, port) != nil {
+				continue
+			}
 			if err := h.validateForwardPortAvailabilityTx(tx, node, port, f.ID); err != nil {
 				return fmt.Errorf("转发 %s 入口端口冲突: %w", f.Name, err)
 			}
@@ -786,20 +759,15 @@ func (h *Handler) validateTunnelEntryPortConflictsForNewEntriesTx(tx *gorm.DB, t
 	return nil
 }
 
-func (h *Handler) syncTunnelForwardsEntryPorts(tunnelID int64, entryNodeIDs []int64) {
-	if h == nil || h.repo == nil || tunnelID <= 0 {
-		return
-	}
+func (h *Handler) syncTunnelForwardsEntryPorts(tunnelID int64, entryNodeIDs []int64) error {
 	entryNodeIDs = uniqueInt64s(entryNodeIDs)
 	if len(entryNodeIDs) == 0 {
-		return
+		return errors.New("隧道缺少入口服务器")
 	}
-
 	forwards, err := h.listForwardsByTunnel(tunnelID)
-	if err != nil || len(forwards) == 0 {
-		return
+	if err != nil {
+		return err
 	}
-
 	allowInIP := len(entryNodeIDs) == 1
 	for i := range forwards {
 		f := &forwards[i]
@@ -808,7 +776,7 @@ func (h *Handler) syncTunnelForwardsEntryPorts(tunnelID int64, entryNodeIDs []in
 		}
 		oldPorts, err := h.listForwardPorts(f.ID)
 		if err != nil {
-			continue
+			return err
 		}
 		referencePort := pickForwardPortFromRecords(oldPorts)
 		if referencePort <= 0 {
@@ -837,6 +805,9 @@ func (h *Handler) syncTunnelForwardsEntryPorts(tunnelID int64, entryNodeIDs []in
 
 			// New entry node: try to follow the reference port.
 			port := h.resolvePortForNewEntryNode(nid, referencePort, f.ID)
+			if port == 0 {
+				return fmt.Errorf("转发 %s 在入口服务器 %d 上没有可用端口", f.Name, nid)
+			}
 			inIP := ""
 			if allowInIP {
 				// For single-entry tunnels, try to preserve inIP from old records.
@@ -849,8 +820,11 @@ func (h *Handler) syncTunnelForwardsEntryPorts(tunnelID int64, entryNodeIDs []in
 			}
 			entries = append(entries, forwardPortReplaceEntry{NodeID: nid, Port: port, InIP: inIP})
 		}
-		_ = h.repo.ReplaceForwardPorts(f.ID, entries)
+		if err := h.repo.ReplaceForwardPorts(f.ID, entries); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // resolvePortForNewEntryNode determines the port for a forward on a newly added
@@ -860,7 +834,7 @@ func (h *Handler) syncTunnelForwardsEntryPorts(tunnelID int64, entryNodeIDs []in
 func (h *Handler) resolvePortForNewEntryNode(nodeID int64, referencePort int, forwardID int64) int {
 	node, err := h.getNodeRecord(nodeID)
 	if err != nil {
-		return referencePort
+		return 0
 	}
 
 	// Check if referencePort is within the node's allowed range.
@@ -872,48 +846,7 @@ func (h *Handler) resolvePortForNewEntryNode(nodeID int64, referencePort int, fo
 		}
 	}
 
-	// referencePort doesn't work for this node; pick a random one.
-	newPort := h.pickRandomPortForNode(nodeID)
-	if newPort > 0 {
-		return newPort
-	}
-	return referencePort // last resort fallback
-}
-
-// pickRandomPortForNode picks a random available port from a single node's
-// port range, excluding ports already occupied by other forwards or chains.
-func (h *Handler) pickRandomPortForNode(nodeID int64) int {
-	portRange, err := h.repo.GetNodePortRange(nodeID)
-	if err != nil {
-		return 0
-	}
-	if portRange == "" {
-		portRange = "1000-65535"
-	}
-
-	nodePorts, err := parsePorts(portRange)
-	if err != nil || len(nodePorts) == 0 {
-		return 0
-	}
-
-	used, err := h.getUsedPorts(nodeID)
-	if err != nil {
-		return 0
-	}
-
-	var available []int
-	for _, p := range nodePorts {
-		if !used[p] {
-			available = append(available, p)
-		}
-	}
-
-	if len(available) == 0 {
-		return 0
-	}
-
-	idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(available))))
-	return available[idx.Int64()]
+	return h.pickCommonPort([]int64{nodeID})
 }
 
 func (h *Handler) tunnelDelete(w http.ResponseWriter, r *http.Request) {
@@ -925,8 +858,7 @@ func (h *Handler) tunnelDelete(w http.ResponseWriter, r *http.Request) {
 	if id <= 0 {
 		return
 	}
-	h.cleanupTunnelRuntime(id)
-	if err := h.deleteTunnelByID(id); err != nil {
+	if err := h.deleteTunnelAndCleanup(id); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
@@ -992,8 +924,7 @@ func (h *Handler) tunnelBatchDelete(w http.ResponseWriter, r *http.Request) {
 			failures = appendBatchFailure(failures, id, tunnelName, err)
 			continue
 		}
-		h.cleanupTunnelRuntime(id)
-		if err := h.deleteTunnelByID(id); err != nil {
+		if err := h.deleteTunnelAndCleanup(id); err != nil {
 			fail++
 			failures = appendBatchFailure(failures, id, tunnelName, err)
 		} else {
@@ -1071,14 +1002,10 @@ func (h *Handler) deleteTunnelByID(id int64) error {
 		return errors.New("repository not initialized")
 	}
 
-	tunnel, _ := h.repo.GetTunnelRecord(id)
-	entryNodeIDs, _ := h.tunnelEntryNodeIDs(id)
 	if err := h.repo.DeleteTunnelCascade(id); err != nil {
 		return err
 	}
-	if tunnelIsRealm(tunnel) {
-		_, _ = h.syncRealmNodes(entryNodeIDs, nil)
-	}
+	h.retryForwardCleanups()
 	return nil
 }
 
@@ -1087,102 +1014,52 @@ func (h *Handler) tunnelEntryNodeIDs(tunnelID int64) ([]int64, error) {
 }
 
 func (h *Handler) pickTunnelPort(tunnelID int64) int {
-	entryNodes, err := h.tunnelEntryNodeIDs(tunnelID)
-	if err != nil || len(entryNodes) == 0 {
-		return 10000
+	entries, err := h.tunnelEntryNodeIDs(tunnelID)
+	if err != nil {
+		return 0
 	}
-
-	var commonAvailable []int
-	firstNode := true
-
-	for _, nodeID := range entryNodes {
-		portRange, err := h.repo.GetNodePortRange(nodeID)
-		if err != nil {
-			continue
-		}
-		if portRange == "" {
-			portRange = "1000-65535"
-		}
-
-		nodePorts, err := parsePorts(portRange)
-		if err != nil {
-			continue
-		}
-
-		used, err := h.getUsedPorts(nodeID)
-		if err != nil {
-			continue
-		}
-
-		var available []int
-		for _, p := range nodePorts {
-			if !used[p] {
-				available = append(available, p)
-			}
-		}
-
-		if firstNode {
-			commonAvailable = available
-			firstNode = false
-		} else {
-			set := make(map[int]bool)
-			for _, p := range available {
-				set[p] = true
-			}
-			var newCommon []int
-			for _, p := range commonAvailable {
-				if set[p] {
-					newCommon = append(newCommon, p)
-				}
-			}
-			commonAvailable = newCommon
-		}
-
-		if len(commonAvailable) == 0 {
-			break
-		}
-	}
-
-	if len(commonAvailable) > 0 {
-		idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(commonAvailable))))
-		return commonAvailable[idx.Int64()]
-	}
-
-	return 10000
+	return h.pickCommonPort(entries)
 }
 
-func (h *Handler) getUsedPorts(nodeID int64) (map[int]bool, error) {
-	return h.repo.GetUsedPortsOnNodeAsMap(nodeID)
-}
-
-func parsePorts(portRange string) ([]int, error) {
-	var ports []int
-	parts := strings.Split(portRange, ",")
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
+func (h *Handler) pickCommonPort(entries []int64) int {
+	if len(entries) == 0 {
+		return 0
+	}
+	common := portrange.Parse("")
+	used := make(map[int]bool)
+	for _, id := range entries {
+		spec, err := h.repo.GetNodePortRange(id)
+		if err != nil {
+			return 0
 		}
-		if strings.Contains(part, "-") {
-			rangeParts := strings.Split(part, "-")
-			if len(rangeParts) != 2 {
-				return nil, errors.New("invalid port range format")
-			}
-			start, err1 := strconv.Atoi(strings.TrimSpace(rangeParts[0]))
-			end, err2 := strconv.Atoi(strings.TrimSpace(rangeParts[1]))
-			if err1 != nil || err2 != nil || start > end {
-				return nil, errors.New("invalid port range values")
-			}
-			for i := start; i <= end; i++ {
-				ports = append(ports, i)
-			}
-		} else {
-			p, err := strconv.Atoi(part)
-			if err != nil {
-				return nil, errors.New("invalid port value")
-			}
-			ports = append(ports, p)
+		if strings.TrimSpace(spec) == "" {
+			spec = "1000-65535"
+		}
+		common = common.Intersect(portrange.Parse(spec))
+		if len(common) == 0 {
+			return 0
+		}
+		nodeUsed, err := h.repo.GetUsedPortsOnNodeAsMap(id)
+		if err != nil {
+			return 0
+		}
+		for port := range nodeUsed {
+			used[port] = true
 		}
 	}
-	return ports, nil
+	ports := common.Ports()
+	available := ports[:0]
+	for _, port := range ports {
+		if !used[port] {
+			available = append(available, port)
+		}
+	}
+	if len(available) == 0 {
+		return 0
+	}
+	idx, err := rand.Int(rand.Reader, big.NewInt(int64(len(available))))
+	if err != nil {
+		return 0
+	}
+	return available[idx.Int64()]
 }

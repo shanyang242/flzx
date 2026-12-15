@@ -4,7 +4,6 @@ import (
 	"errors"
 	"math"
 	"strings"
-	"time"
 
 	"go-backend/internal/store/model"
 
@@ -52,18 +51,6 @@ func (r *Repository) UpsertNftCounterStates(inputs []NftCounterStateInput, now i
 
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		return upsertNftCounterStatesTx(tx, inputs, now)
-	})
-}
-
-func (r *Repository) ApplyNftTrafficAccounting(deltas []FlowUploadCounterDelta, states []NftCounterStateInput, now time.Time) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := applyFlowUploadDeltasTx(tx, deltas, now); err != nil {
-			return err
-		}
-		return upsertNftCounterStatesTx(tx, states, now.UnixMilli())
 	})
 }
 

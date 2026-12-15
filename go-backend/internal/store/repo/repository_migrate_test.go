@@ -208,6 +208,7 @@ func TestOpenCreatesOnlyCoreSQLiteTables(t *testing.T) {
 		"node",
 		"node_kernel",
 		"node_uninstall",
+		"pending_forward_cleanup",
 		"schema_version",
 		"speed_limit",
 		"statistics_flow",

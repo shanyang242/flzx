@@ -41,24 +41,6 @@ func (r *Repository) ListConfigs() (map[string]string, error) {
 	return result, nil
 }
 
-func (r *Repository) GetConfigsByNames(names []string) (map[string]string, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	if len(names) == 0 {
-		return map[string]string{}, nil
-	}
-	var configs []model.ViteConfig
-	if err := r.db.Select("name", "value").Where("name IN ?", names).Find(&configs).Error; err != nil {
-		return nil, err
-	}
-	result := make(map[string]string, len(configs))
-	for _, c := range configs {
-		result[c.Name] = c.Value
-	}
-	return result, nil
-}
-
 func (r *Repository) UpsertConfig(name, value string, now int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")

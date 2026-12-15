@@ -10,7 +10,35 @@ export interface ParsedNyImportLine {
   error?: string;
 }
 
-const ADDRESS_PATTERN = /^[^:]+:\d+$/;
+export function isForwardTarget(address: string): boolean {
+  const match = /^(\[[\da-f:.]+\]|[^:\s]+):(\d+)$/i.exec(address);
+
+  if (!match || !isValidListenPort(Number(match[2]))) return false;
+  const host = match[1];
+
+  if (host.startsWith("[")) {
+    try {
+      return new URL(`http://${host}`).hostname.startsWith("[");
+    } catch {
+      return false;
+    }
+  }
+  if (/^[\d.]+$/.test(host)) {
+    const octets = host.split(".");
+
+    return (
+      octets.length === 4 &&
+      octets.every((n) => /^\d{1,3}$/.test(n) && Number(n) <= 255)
+    );
+  }
+
+  return (
+    host.length <= 253 &&
+    host
+      .split(".")
+      .every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))
+  );
+}
 
 const getAliasField = (
   item: Record<string, unknown>,
@@ -123,7 +151,7 @@ const validateNyItem = (line: string, value: unknown): ParsedNyImportLine => {
   }
 
   const invalid = normalizedDest.find(
-    (itemValue) => !ADDRESS_PATTERN.test(itemValue),
+    (itemValue) => !isForwardTarget(itemValue),
   );
 
   if (invalid) {

@@ -10,18 +10,6 @@ import (
 
 // ─── Node Queries ────────────────────────────────────────────────────
 
-func (r *Repository) NodeExistsBySecret(secret string) (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("repository not initialized")
-	}
-	var count int64
-	err := r.db.Model(&model.Node{}).Where("secret = ?", secret).Count(&count).Error
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
-}
-
 func (r *Repository) GetNodeBySecret(secret string) (*model.Node, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")

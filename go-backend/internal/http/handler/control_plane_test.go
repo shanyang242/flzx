@@ -2,11 +2,13 @@ package handler
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
 
 	"go-backend/internal/store/repo"
+	"go-backend/internal/ws"
 )
 
 func TestBuildForwardControlServiceNamesPauseResume(t *testing.T) {
@@ -125,32 +127,42 @@ func TestControlForwardServiceCommandReturnsLastNotFoundWhenAllMissing(t *testin
 	}
 }
 
-func TestDeleteForwardServiceCandidatesSkipsNotFoundUntilLegacyMatch(t *testing.T) {
-	bases := []string{"12_34_56", "12_34_0"}
-	called := make([]string, 0)
-	err := deleteForwardServiceCandidates(bases, func(name string) error {
-		called = append(called, name)
-		if name == "12_34_0" {
-			return nil
-		}
-		return errors.New("service " + name + " not found")
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	wantCalls := []string{"12_34_56_tcp", "12_34_56_udp", "12_34_56", "12_34_0_tcp", "12_34_0_udp", "12_34_0"}
-	if !reflect.DeepEqual(called, wantCalls) {
-		t.Fatalf("expected calls %v, got %v", wantCalls, called)
-	}
-}
-
-func TestDeleteForwardServiceCandidatesTreatsAllMissingAsSuccess(t *testing.T) {
-	bases := []string{"12_34_56", "12_34_0"}
-	err := deleteForwardServiceCandidates(bases, func(name string) error {
-		return errors.New("service " + name + " not found")
-	})
-	if err != nil {
-		t.Fatalf("all-missing delete should be tolerated, got %v", err)
+func TestDeleteForwardServiceBasesOnNode(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		reply   ws.CommandResult
+		wantErr bool
+	}{
+		{"current and legacy services", ws.CommandResult{Success: true}, false},
+		{"already gone", ws.CommandResult{Message: "service not found"}, false},
+		{"rejected", ws.CommandResult{Message: "delete failed"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newCleanupAgentWithReply(t, func(cmd cleanupAgentCommand) ws.CommandResult {
+				if cmd.Type == "DeleteService" {
+					return tc.reply
+				}
+				return ws.CommandResult{Success: true}
+			})
+			err := a.h.deleteForwardServiceBasesOnNode(1, []string{"46_9_123", "46_9_0", "46_9_123"})
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("unexpected result: %v", err)
+			}
+			cmds := a.commandsOfType("DeleteService")
+			if len(cmds) != 1 {
+				t.Fatalf("expected a single batch, got %d", len(cmds))
+			}
+			var payload struct {
+				Services []string `json:"services"`
+			}
+			if err := json.Unmarshal(cmds[0].Data, &payload); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"46_9_123_tcp", "46_9_123_udp", "46_9_123", "46_9_0_tcp", "46_9_0_udp", "46_9_0"}
+			if !reflect.DeepEqual(payload.Services, want) {
+				t.Fatalf("wrong service names: %v", payload.Services)
+			}
+		})
 	}
 }
 
@@ -159,46 +171,6 @@ func TestForwardServiceBaseCandidatesIncludesResolvedAndLegacyZero(t *testing.T)
 	want := []string{"46_9_123", "46_9_77", "46_9_0"}
 	if !reflect.DeepEqual(bases, want) {
 		t.Fatalf("expected %v, got %v", want, bases)
-	}
-}
-
-func TestDeleteForwardServiceBasesOnNodeRetriesLegacyZeroResidue(t *testing.T) {
-	bases := []string{"46_9_123", "46_9_0"}
-	called := make([]string, 0)
-	err := deleteForwardServiceCandidates(bases, func(name string) error {
-		called = append(called, name)
-		if name == "46_9_0_tcp" || name == "46_9_0_udp" {
-			return nil
-		}
-		return errors.New("service " + name + " not found")
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	want := []string{"46_9_123_tcp", "46_9_123_udp", "46_9_123", "46_9_0_tcp", "46_9_0_udp", "46_9_0"}
-	if !reflect.DeepEqual(called, want) {
-		t.Fatalf("expected calls %v, got %v", want, called)
-	}
-}
-
-func TestDeleteForwardServiceCandidatesDeletesAllMatchingVariants(t *testing.T) {
-	bases := []string{"57_7_7", "57_7_0"}
-	called := make([]string, 0)
-	err := deleteForwardServiceCandidates(bases, func(name string) error {
-		called = append(called, name)
-		switch name {
-		case "57_7_7_tcp", "57_7_7_udp", "57_7_0_tcp", "57_7_0_udp":
-			return nil
-		default:
-			return errors.New("service " + name + " not found")
-		}
-	})
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	want := []string{"57_7_7_tcp", "57_7_7_udp", "57_7_7", "57_7_0_tcp", "57_7_0_udp", "57_7_0"}
-	if !reflect.DeepEqual(called, want) {
-		t.Fatalf("expected calls %v, got %v", want, called)
 	}
 }
 
@@ -314,18 +286,11 @@ func TestIsAlreadyExistsMessage(t *testing.T) {
 	}
 }
 
-func TestIsBindAddressInUseError(t *testing.T) {
-	if !isBindAddressInUseError(errors.New("listen tcp [::]:10001: bind: address already in use")) {
-		t.Fatalf("address already in use should be detected")
-	}
-	if !isBindAddressInUseError(errors.New("listen tcp4 13.228.170.187:16765: bind: cannot assign requested address")) {
-		t.Fatalf("cannot assign requested address should be detected")
-	}
-	if isBindAddressInUseError(errors.New("service demo already exists")) {
-		t.Fatalf("already exists should not be treated as bind conflict")
-	}
-	if isBindAddressInUseError(nil) {
-		t.Fatalf("nil error should not be treated as bind conflict")
+func TestNonBindErrorsDoNotTriggerServiceReplacement(t *testing.T) {
+	for _, err := range []error{nil, errors.New("service demo already exists")} {
+		if isAddressAlreadyInUseError(err) || isCannotAssignRequestedAddressError(err) {
+			t.Fatalf("unexpected bind conflict: %v", err)
+		}
 	}
 }
 

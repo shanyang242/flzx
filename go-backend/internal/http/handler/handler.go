@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -34,8 +33,9 @@ type Handler struct {
 	wsServer  *ws.Server
 
 	quotaControlMu        sync.Mutex
-	quotaPauseAcks        map[int64]time.Time
+	forwardUpdates        sync.Map // forward ID -> struct{} while runtime changes can still roll back
 	forwardPortMu         sync.Mutex
+	forwardCleanupMu      sync.Mutex
 	reservedTunnelSlotsMu sync.Mutex
 	reservedTunnelSlots   map[userTunnelSlotKey]int64
 	captchaMu             sync.Mutex
@@ -48,7 +48,6 @@ type Handler struct {
 	jobsWG      sync.WaitGroup
 
 	upgradeMu                   sync.Mutex
-	pendingUpgradeRedeploy      map[int64]struct{}
 	nodeOnlineRedeployAt        map[int64]time.Time
 	nodeOnlineRedeployQueued    map[int64]struct{}
 	nodeOnlineRedeploying       map[int64]struct{}
@@ -99,7 +98,6 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 		jwtSecret:                jwtSecret,
 		wsServer:                 ws.NewServer(repo, jwtSecret),
 		captchaTokens:            make(map[string]int64),
-		pendingUpgradeRedeploy:   make(map[int64]struct{}),
 		nodeOnlineRedeployAt:     make(map[int64]time.Time),
 		nodeOnlineRedeployQueued: make(map[int64]struct{}),
 		nodeOnlineRedeploying:    make(map[int64]struct{}),
@@ -412,19 +410,18 @@ func (h *Handler) forwardList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := h.repo.ListForwards()
+	if roleID == 0 {
+		userID = 0
+	}
+	items, err := h.repo.ListForwards(userID)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if roleID != 0 {
-		filtered := make([]map[string]interface{}, 0, len(items))
-		for _, item := range items {
-			if asInt64(item["userId"], 0) == userID {
-				filtered = append(filtered, item)
-			}
+	for _, item := range items {
+		if _, pending := h.forwardUpdates.Load(item["id"]); pending {
+			item["savePending"] = true
 		}
-		items = filtered
 	}
 	response.WriteJSON(w, response.OK(items))
 }
@@ -956,14 +953,6 @@ func parseUserID(sub string) (int64, error) {
 	return id, nil
 }
 
-func userIDFromRequest(r *http.Request) (int64, error) {
-	claims, ok := r.Context().Value(middleware.ClaimsContextKey).(auth.Claims)
-	if !ok {
-		return 0, strconv.ErrSyntax
-	}
-	return parseUserID(claims.Sub)
-}
-
 func userRoleFromRequest(r *http.Request) (int64, int, error) {
 	claims, ok := r.Context().Value(middleware.ClaimsContextKey).(auth.Claims)
 	if !ok {
@@ -974,13 +963,6 @@ func userRoleFromRequest(r *http.Request) (int64, int, error) {
 		return 0, 0, err
 	}
 	return userID, claims.RoleID, nil
-}
-
-func nullableNullInt64(v sql.NullInt64) interface{} {
-	if v.Valid {
-		return v.Int64
-	}
-	return nil
 }
 
 // flowCryptoCache caches AES crypto instances by secret to avoid per-request SHA256+GCM init.

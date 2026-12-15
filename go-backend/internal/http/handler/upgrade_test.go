@@ -7,7 +7,6 @@ import (
 
 func TestStartNodeOnlineRedeploySkipsRecentReconnects(t *testing.T) {
 	h := &Handler{
-		pendingUpgradeRedeploy:   map[int64]struct{}{},
 		nodeOnlineRedeployAt:     map[int64]time.Time{},
 		nodeOnlineRedeployQueued: map[int64]struct{}{},
 		nodeOnlineRedeploying:    map[int64]struct{}{},
@@ -22,37 +21,23 @@ func TestStartNodeOnlineRedeploySkipsRecentReconnects(t *testing.T) {
 	if h.startNodeOnlineRedeploy(54, now.Add(5*time.Second)) {
 		t.Fatalf("expected recent reconnect to skip redeploy")
 	}
-	if h.consumeNodePendingUpgradeRedeploy(54) {
-		t.Fatalf("did not expect pending upgrade marker to be consumed")
-	}
 }
 
-func TestStartNodeOnlineRedeployAllowsPendingUpgradeDuringCooldown(t *testing.T) {
-	h := &Handler{
-		pendingUpgradeRedeploy:   map[int64]struct{}{},
-		nodeOnlineRedeployAt:     map[int64]time.Time{},
-		nodeOnlineRedeployQueued: map[int64]struct{}{},
-		nodeOnlineRedeploying:    map[int64]struct{}{},
-	}
+func TestStartNodeOnlineRedeployAfterCooldown(t *testing.T) {
+	h := &Handler{}
 	now := time.Now()
-
 	if !h.startNodeOnlineRedeploy(54, now) {
-		t.Fatalf("expected first reconnect to redeploy")
+		t.Fatal("expected first reconnect to redeploy")
 	}
 	h.finishNodeOnlineRedeploy(54)
-	h.markNodePendingUpgradeRedeploy(54)
-
-	if !h.startNodeOnlineRedeploy(54, now.Add(5*time.Second)) {
-		t.Fatalf("expected pending upgrade reconnect to bypass cooldown")
+	if !h.startNodeOnlineRedeploy(54, now.Add(nodeOnlineRedeployCooldown)) {
+		t.Fatal("expected reconnect at cooldown boundary to redeploy")
 	}
-	if h.consumeNodePendingUpgradeRedeploy(54) {
-		t.Fatalf("expected pending upgrade marker to be consumed during redeploy")
-	}
+	h.finishNodeOnlineRedeploy(54)
 }
 
 func TestStartNodeOnlineRedeployQueuesCooldownReconnect(t *testing.T) {
 	h := &Handler{
-		pendingUpgradeRedeploy:   map[int64]struct{}{},
 		nodeOnlineRedeployAt:     map[int64]time.Time{},
 		nodeOnlineRedeployQueued: map[int64]struct{}{},
 		nodeOnlineRedeploying:    map[int64]struct{}{},
@@ -75,34 +60,30 @@ func TestStartNodeOnlineRedeployQueuesCooldownReconnect(t *testing.T) {
 	}
 }
 
-func TestStartNodeOnlineRedeployKeepsPendingUpgradeWhileInFlight(t *testing.T) {
-	h := &Handler{
-		pendingUpgradeRedeploy:   map[int64]struct{}{},
-		nodeOnlineRedeployAt:     map[int64]time.Time{},
-		nodeOnlineRedeployQueued: map[int64]struct{}{},
-		nodeOnlineRedeploying:    map[int64]struct{}{},
-	}
+func TestStartNodeOnlineRedeployQueuesOneRetryWhileInFlight(t *testing.T) {
+	h := &Handler{}
 	now := time.Now()
-
 	if !h.startNodeOnlineRedeploy(54, now) {
-		t.Fatalf("expected first reconnect to redeploy")
+		t.Fatal("expected first reconnect to redeploy")
 	}
-	h.markNodePendingUpgradeRedeploy(54)
-
-	if h.startNodeOnlineRedeploy(54, now.Add(time.Second)) {
-		t.Fatalf("expected in-flight redeploy to suppress parallel restart")
+	defer h.finishNodeOnlineRedeploy(54)
+	for i := 1; i <= 2; i++ {
+		if h.startNodeOnlineRedeploy(54, now.Add(time.Duration(i)*time.Second)) {
+			t.Fatal("concurrent reconnect started a parallel deployment")
+		}
 	}
-	if !h.consumeNodePendingUpgradeRedeploy(54) {
-		t.Fatalf("expected pending upgrade marker to remain for the next retry")
+	h.upgradeMu.Lock()
+	defer h.upgradeMu.Unlock()
+	if len(h.nodeOnlineRedeployQueued) != 1 {
+		t.Fatalf("queued retries: %v", h.nodeOnlineRedeployQueued)
 	}
-	h.finishNodeOnlineRedeploy(54)
 }
 
 func TestNextNodeOnlineRedeployFireAtDefersExpiredInFlightReconnect(t *testing.T) {
 	now := time.Now()
 	last := now.Add(-nodeOnlineRedeployCooldown - 5*time.Second)
 
-	fireAt, start := nextNodeOnlineRedeployFireAt(last, now, false, true)
+	fireAt, start := nextNodeOnlineRedeployFireAt(last, now, true)
 	if start {
 		t.Fatalf("expected in-flight reconnect to queue instead of starting immediately")
 	}

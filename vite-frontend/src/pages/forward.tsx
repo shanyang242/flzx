@@ -82,6 +82,7 @@ import {
 } from "@/pages/forward/batch-actions";
 import {
   convertNyItemToForwardInput,
+  isForwardTarget,
   parseNyFormatData,
 } from "@/pages/forward/import-format";
 import { buildForwardOrder, FORWARD_ORDER_KEY } from "@/pages/forward/order";
@@ -95,10 +96,13 @@ import {
 import {
   FORWARD_CREATE_DROP_NOTICE,
   FORWARD_UPDATE_DROP_NOTICE,
-  forwardCreatedDespiteDrop,
-  forwardUpdatedDespiteDrop,
+  forwardSavedDespiteDrop,
 } from "@/pages/forward/save-recovery";
-// import { useMobileBreakpoint } from "@/hooks/useMobileBreakpoint";
+import {
+  formatPortRanges,
+  portForSave,
+  tunnelPortRanges,
+} from "@/pages/forward/port-ranges";
 import { saveOrder } from "@/utils/order-storage";
 import { JwtUtil } from "@/utils/jwt";
 import { ForwardFormModal } from "@/pages/forward/forward-form-modal";
@@ -152,7 +156,6 @@ import {
   buildAvailableGroupData,
   isSameGroupOrderMap,
   isSameGroupCollapsedMap,
-  normalizeForwardItems,
   mapForwardApiItems,
 } from "@/pages/forward/grouping";
 import {
@@ -488,27 +491,11 @@ export default function ForwardPage({
     return entries > 1;
   }, [findFormTunnel, form.tunnelId]);
 
-  const currentTunnelPortRange = useMemo(() => {
-    if (!form.tunnelId) {
-      return null;
-    }
-
-    const currentTunnel = findFormTunnel(form.tunnelId);
-
-    if (
-      currentTunnel?.portRangeMin &&
-      currentTunnel?.portRangeMax &&
-      currentTunnel.portRangeMin > 0 &&
-      currentTunnel.portRangeMax > 0
-    ) {
-      return {
-        min: currentTunnel.portRangeMin,
-        max: currentTunnel.portRangeMax,
-      };
-    }
-
-    return null;
-  }, [findFormTunnel, form.tunnelId]);
+  const currentTunnelPortRanges = useMemo(
+    () => tunnelPortRanges(tunnels.find((item) => item.id === form.tunnelId)),
+    [tunnels, form.tunnelId],
+  );
+  const portRangeText = formatPortRanges(currentTunnelPortRanges);
 
   useEffect(() => {
     return () => {
@@ -746,15 +733,10 @@ export default function ForwardPage({
   }, []);
 
   const applyForwardList = useCallback((items: Forward[]) => {
-    const normalizedForwards = normalizeForwardItems(items);
-
-    setForwards(normalizedForwards);
+    setForwards(items);
 
     const currentUserId = JwtUtil.getUserIdFromToken();
-    const { order, fromDatabase } = buildForwardOrder(
-      normalizedForwards,
-      currentUserId,
-    );
+    const { order, fromDatabase } = buildForwardOrder(items, currentUserId);
 
     setForwardOrder(order);
 
@@ -773,7 +755,7 @@ export default function ForwardPage({
         const forwardsRes = await getForwardList();
 
         if (forwardsRes.code === 0) {
-          await applyForwardList(mapForwardApiItems(forwardsRes.data || []));
+          applyForwardList(mapForwardApiItems(forwardsRes.data || []));
         } else {
           toast.error(forwardsRes.msg || "获取规则列表失败");
         }
@@ -802,7 +784,6 @@ export default function ForwardPage({
 
         if (tunnelsRes.code === 0) {
           setTunnels(tunnelsRes.data || []);
-        } else {
         }
 
         if (
@@ -831,7 +812,7 @@ export default function ForwardPage({
   }, [loadData]);
 
   // 表单验证
-  const validateForm = (): boolean => {
+  const validateForm = (port: number | null | undefined): boolean => {
     const newErrors: { [key: string]: string } = {};
 
     const trimmedName = form.name.trim();
@@ -846,17 +827,18 @@ export default function ForwardPage({
       newErrors.tunnelId = "请选择关联隧道";
     }
 
-    if (
-      form.inPort !== null &&
-      form.inPort !== undefined &&
-      form.inPort > 0 &&
-      currentTunnelPortRange
-    ) {
-      if (
-        form.inPort < currentTunnelPortRange.min ||
-        form.inPort > currentTunnelPortRange.max
+    if (port !== undefined && currentTunnelPortRanges?.length === 0) {
+      newErrors.inPort = portRangeText;
+    } else if (port != null) {
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        newErrors.inPort = "请输入 1 到 65535 之间的整数";
+      } else if (
+        currentTunnelPortRanges &&
+        !currentTunnelPortRanges.some(
+          ({ min, max }) => port >= min && port <= max,
+        )
       ) {
-        newErrors.inPort = `端口 ${currentTunnelPortRange.min}-${currentTunnelPortRange.max} 超出允许范围`;
+        newErrors.inPort = `端口 ${port} 超出允许范围 ${portRangeText}`;
       }
     }
 
@@ -868,21 +850,9 @@ export default function ForwardPage({
         .split("\n")
         .map((addr) => addr.trim())
         .filter((addr) => addr);
-      const ipv4Pattern =
-        /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?):\d+$/;
-      const ipv6FullPattern =
-        /^\[((([0-9a-fA-F]{1,4}:){7}([0-9a-fA-F]{1,4}|:))|(([0-9a-fA-F]{1,4}:){6}(:[0-9a-fA-F]{1,4}|((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9a-fA-F]{1,4}:){5}(((:[0-9a-fA-F]{1,4}){1,2})|:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})|:))|(([0-9a-fA-F]{1,4}:){4}(((:[0-9a-fA-F]{1,4}){1,3})|((:[0-9a-fA-F]{1,4})?:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-fA-F]{1,4}:){3}(((:[0-9a-fA-F]{1,4}){1,4})|((:[0-9a-fA-F]{1,4}){0,2}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-fA-F]{1,4}:){2}(((:[0-9a-fA-F]{1,4}){1,5})|((:[0-9a-fA-F]{1,4}){0,3}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(([0-9a-fA-F]{1,4}:){1}(((:[0-9a-fA-F]{1,4}){1,6})|((:[0-9a-fA-F]{1,4}){0,4}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:))|(:(((:[0-9a-fA-F]{1,4}){1,7})|((:[0-9a-fA-F]{1,4}){0,5}:((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}))|:)))\]:\d+$/;
-      const domainPattern =
-        /^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*:\d+$/;
 
       for (let i = 0; i < addresses.length; i++) {
-        const addr = addresses[i];
-
-        if (
-          !ipv4Pattern.test(addr) &&
-          !ipv6FullPattern.test(addr) &&
-          !domainPattern.test(addr)
-        ) {
+        if (!isForwardTarget(addresses[i])) {
           newErrors.remoteAddr = `第${i + 1}行地址格式错误`;
           break;
         }
@@ -924,7 +894,7 @@ export default function ForwardPage({
       name: forward.name,
       tunnelId: forward.tunnelId,
       inPort: forward.inPort,
-      inIp: forward.inIp || "",
+      inIp: forward.listenIp ?? "",
       remoteAddr: forward.remoteAddr.split(",").join("\n"),
       interfaceName: forward.interfaceName || "",
       strategy: forward.strategy || "fifo",
@@ -1077,7 +1047,12 @@ export default function ForwardPage({
   // 提交表单
   const handleSubmit = async () => {
     if (submittingRef.current) return;
-    if (!validateForm()) return;
+    const original = isEdit
+      ? forwards.find((f) => f.id === form.id)
+      : undefined;
+    const inPort = portForSave(original, form);
+
+    if (!validateForm(inPort)) return;
 
     submittingRef.current = true;
     setSubmitLoading(true);
@@ -1091,42 +1066,27 @@ export default function ForwardPage({
 
       const addressCount = processedRemoteAddr.split(",").length;
       const prevMaxId = forwards.reduce((max, f) => Math.max(max, f.id), 0);
-      const prevUpdated = isEdit
-        ? forwards.find((f) => f.id === form.id)?.updatedTime
-        : undefined;
+      const payload = {
+        ...(isEdit ? { id: form.id } : {}),
+        name: trimmedName,
+        tunnelId: form.tunnelId,
+        ...(inPort !== undefined ? { inPort } : {}),
+        ...(isEdit
+          ? inIpTouched
+            ? { inIp: form.inIp }
+            : {}
+          : { inIp: form.inIp || undefined }),
+        remoteAddr: processedRemoteAddr,
+        strategy: addressCount > 1 ? form.strategy : "fifo",
+        proxyProtocol: form.proxyProtocolSend,
+        proxyProtocolReceive: form.proxyProtocolReceive,
+        proxyProtocolSend: form.proxyProtocolSend,
+      };
 
-      let res: { code: number; msg: string };
+      const res = isEdit
+        ? await updateForward(payload)
+        : await createForward(payload);
 
-      if (isEdit) {
-        const updateData = {
-          id: form.id,
-          name: trimmedName,
-          tunnelId: form.tunnelId,
-          inPort: form.inPort,
-          ...(inIpTouched ? { inIp: form.inIp || "" } : {}),
-          remoteAddr: processedRemoteAddr,
-          strategy: addressCount > 1 ? form.strategy : "fifo",
-          proxyProtocol: form.proxyProtocolSend,
-          proxyProtocolReceive: form.proxyProtocolReceive,
-          proxyProtocolSend: form.proxyProtocolSend,
-        };
-
-        res = await updateForward(updateData);
-      } else {
-        const createData = {
-          name: trimmedName,
-          tunnelId: form.tunnelId,
-          inPort: form.inPort,
-          inIp: form.inIp || undefined,
-          remoteAddr: processedRemoteAddr,
-          strategy: addressCount > 1 ? form.strategy : "fifo",
-          proxyProtocol: form.proxyProtocolSend,
-          proxyProtocolReceive: form.proxyProtocolReceive,
-          proxyProtocolSend: form.proxyProtocolSend,
-        };
-
-        res = await createForward(createData);
-      }
       if (res.code === 0) {
         const warningItems = Array.isArray((res as any).data?.warnings)
           ? (res as any).data.warnings
@@ -1147,15 +1107,12 @@ export default function ForwardPage({
         setModalOpen(false);
         await refreshForwardList(false);
       } else {
-        const recovered = isEdit
-          ? await forwardUpdatedDespiteDrop(res, form.id, prevUpdated)
-          : form.tunnelId !== null &&
-            (await forwardCreatedDespiteDrop(res, prevMaxId, {
-              tunnelId: form.tunnelId,
-              name: trimmedName,
-              remoteAddr: processedRemoteAddr,
-              inPort: form.inPort,
-            }));
+        const recovered = await forwardSavedDespiteDrop(
+          res,
+          payload,
+          prevMaxId,
+          original?.updatedTime,
+        );
 
         if (recovered) {
           invalidatePageCache("admin-overview");
@@ -1669,11 +1626,8 @@ export default function ForwardPage({
             continue;
           }
 
-          const addresses = remoteAddr.trim().split(",");
-          const addressPattern = /^[^:]+:\d+$/;
-          const isValidFormat = addresses.every((addr) =>
-            addressPattern.test(addr.trim()),
-          );
+          const addresses = remoteAddr.split(",").map((addr) => addr.trim());
+          const isValidFormat = addresses.every(isForwardTarget);
 
           if (!isValidFormat) {
             setImportResults((prev) => [
@@ -1692,7 +1646,7 @@ export default function ForwardPage({
             let portNumber: number | null = null;
 
             if (inPort && inPort.trim()) {
-              const port = parseInt(inPort.trim());
+              const port = /^\d+$/.test(inPort.trim()) ? Number(inPort) : NaN;
 
               if (isNaN(port) || port < 1 || port > 65535) {
                 setImportResults((prev) => [
@@ -1712,7 +1666,7 @@ export default function ForwardPage({
               name: name.trim(),
               tunnelId: selectedTunnelForImport,
               inPort: portNumber,
-              remoteAddr: remoteAddr.trim(),
+              remoteAddr: addresses.join(","),
               strategy: "fifo",
             });
 
@@ -3058,7 +3012,6 @@ export default function ForwardPage({
       {/* 新增/编辑模态框 */}
       <ForwardFormModal
         currentTunnelIpOptions={currentTunnelIpOptions}
-        currentTunnelPortRange={currentTunnelPortRange}
         errors={errors}
         form={form}
         getAddressCount={getAddressCount}
@@ -3067,6 +3020,7 @@ export default function ForwardPage({
         isCurrentTunnelMultiEntrance={isCurrentTunnelMultiEntrance}
         isEdit={isEdit}
         modalOpen={modalOpen}
+        portRangeText={portRangeText}
         setForm={setForm}
         setInIpTouched={setInIpTouched}
         setModalOpen={setModalOpen}

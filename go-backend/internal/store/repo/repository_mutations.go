@@ -6,11 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
+	"go-backend/internal/portrange"
 	"go-backend/internal/store/model"
 
 	"gorm.io/gorm"
@@ -220,6 +219,9 @@ func (r *Repository) DeleteNodeCascade(nodeID int64) error {
 		return errors.New("repository not initialized")
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("node_id = ?", nodeID).Delete(&model.PendingForwardCleanup{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("node_id = ?", nodeID).Delete(&model.ForwardPort{}).Error; err != nil {
 			return err
 		}
@@ -349,7 +351,7 @@ func (r *Repository) pickNodePortTx(tx *gorm.DB, nodeID int64, allocated map[int
 		return 0, err
 	}
 
-	candidates := parsePortRangeSpec(node.Port)
+	candidates := portrange.Parse(node.Port).Ports()
 	if len(candidates) == 0 {
 		return 0, errors.New("服务器端口已满，无可用端口")
 	}
@@ -427,11 +429,7 @@ func (r *Repository) DeleteTunnelCascade(tunnelID int64) error {
 		return errors.New("repository not initialized")
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		forwardIDs := tx.Model(&model.Forward{}).Select("id").Where("tunnel_id = ?", tunnelID)
-		if err := tx.Where("forward_id IN (?)", forwardIDs).Delete(&model.ForwardPort{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("tunnel_id = ?", tunnelID).Delete(&model.Forward{}).Error; err != nil {
+		if err := deleteTunnelForwardsTx(tx, tunnelID, 0); err != nil {
 			return err
 		}
 		if err := tx.Where("tunnel_id = ?", tunnelID).Delete(&model.UserTunnel{}).Error; err != nil {
@@ -639,13 +637,6 @@ func (r *Repository) GetUsedPortsOnNodeAsMap(nodeID int64) (map[int]bool, error)
 	return used, nil
 }
 
-// RevokedUserTunnelPair holds the (userID, tunnelID) of a deleted user_tunnel row,
-// so the handler layer can clean up associated forwarding rules.
-type RevokedUserTunnelPair struct {
-	UserID   int64
-	TunnelID int64
-}
-
 func (r *Repository) EnsureUserTunnelGrant(userID, tunnelID int64) (int64, bool, error) {
 	if r == nil || r.db == nil {
 		return 0, false, errors.New("repository not initialized")
@@ -727,23 +718,6 @@ func (r *Repository) CreateForwardTx(userID int64, userName, name string, tunnel
 		return nil
 	})
 	return forwardID, err
-}
-
-func (r *Repository) BatchUpdateForwardStatus(ids []int64, status int) (int, int) {
-	if r == nil || r.db == nil {
-		return 0, len(ids)
-	}
-	s := 0
-	f := 0
-	now := time.Now().UnixMilli()
-	for _, id := range ids {
-		if err := r.db.Model(&model.Forward{}).Where("id = ?", id).Updates(map[string]interface{}{"status": status, "updated_time": now}).Error; err != nil {
-			f++
-		} else {
-			s++
-		}
-	}
-	return s, f
 }
 
 func (r *Repository) CreateTunnelTx(tx *gorm.DB, name string, trafficRatio float64, typeVal int, flow int64, now int64, status int, inIP interface{}, inx int, ipPreference string) (int64, error) {
@@ -871,50 +845,6 @@ func stringFromInterface(v interface{}) string {
 	}
 }
 
-func parsePortRangeSpec(input string) []int {
-	input = strings.TrimSpace(input)
-	if input == "" {
-		return nil
-	}
-	set := make(map[int]struct{})
-	parts := strings.Split(input, ",")
-	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		if strings.Contains(part, "-") {
-			r := strings.SplitN(part, "-", 2)
-			if len(r) != 2 {
-				continue
-			}
-			start, err1 := strconv.Atoi(strings.TrimSpace(r[0]))
-			end, err2 := strconv.Atoi(strings.TrimSpace(r[1]))
-			if err1 != nil || err2 != nil || start <= 0 || end <= 0 {
-				continue
-			}
-			if end < start {
-				start, end = end, start
-			}
-			for p := start; p <= end; p++ {
-				set[p] = struct{}{}
-			}
-			continue
-		}
-		p, err := strconv.Atoi(part)
-		if err != nil || p <= 0 {
-			continue
-		}
-		set[p] = struct{}{}
-	}
-	out := make([]int, 0, len(set))
-	for p := range set {
-		out = append(out, p)
-	}
-	sort.Ints(out)
-	return out
-}
-
 func (r *Repository) AdvanceNodeRenewalCycles(now int64) (int, error) {
 	if r == nil || r.db == nil {
 		return 0, nil
@@ -1002,45 +932,6 @@ func (r *Repository) ListTunnelChainNodeIDsTx(tx *gorm.DB, tunnelID int64) ([]in
 	var ids []int64
 	err := tx.Model(&model.ChainTunnel{}).Where("tunnel_id = ?", tunnelID).Pluck("node_id", &ids).Error
 	return ids, err
-}
-
-func (r *Repository) ListUsedPortsOnNode(nodeID int64) ([]int, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	used := make(map[int]struct{})
-
-	var chainPorts []int
-	err := r.db.Model(&model.ChainTunnel{}).
-		Where("node_id = ? AND port > 0", nodeID).
-		Pluck("port", &chainPorts).Error
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range chainPorts {
-		if p > 0 {
-			used[p] = struct{}{}
-		}
-	}
-
-	var forwardPorts []int
-	err = r.db.Model(&model.ForwardPort{}).
-		Where("node_id = ? AND port > 0", nodeID).
-		Pluck("port", &forwardPorts).Error
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range forwardPorts {
-		if p > 0 {
-			used[p] = struct{}{}
-		}
-	}
-
-	result := make([]int, 0, len(used))
-	for p := range used {
-		result = append(result, p)
-	}
-	return result, nil
 }
 
 // SetManualForwardStatus pauses or resumes a forward by hand.

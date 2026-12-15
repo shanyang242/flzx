@@ -22,7 +22,7 @@ func TestMonthlyFlowCatchUpIsIdempotentAndPreservesLegacyUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
-	if err := r.RollMonthlyFlows(now); err != nil {
+	if _, err := r.RollMonthlyFlows(now); err != nil {
 		t.Fatal(err)
 	}
 	var user model.User
@@ -36,7 +36,7 @@ func TestMonthlyFlowCatchUpIsIdempotentAndPreservesLegacyUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := r.RollMonthlyFlows(now); err != nil {
+		if _, err := r.RollMonthlyFlows(now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -49,7 +49,7 @@ func TestMonthlyFlowCatchUpIsIdempotentAndPreservesLegacyUsage(t *testing.T) {
 	if err := r.DB().Model(&model.User{}).Where("id = ?", id).Update("flow_reset_at", 0).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := r.RollMonthlyFlows(now); err != nil {
+	if _, err := r.RollMonthlyFlows(now); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.DB().First(&user, id).Error; err != nil {
@@ -75,7 +75,7 @@ func TestMonthlyFlowRollsBeforeNewUsage(t *testing.T) {
 	if err := r.DB().Model(&model.User{}).Where("id = ?", id).Update("in_flow", 1000).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := r.ApplyFlowUploadDeltasBatch([]FlowUploadCounterDelta{{UserID: id, InFlow: 100}}); err != nil {
+	if _, err := r.ApplyTrafficAccounting([]FlowUploadCounterDelta{{UserID: id, InFlow: 100}}, nil, now); err != nil {
 		t.Fatal(err)
 	}
 	var user model.User
@@ -85,7 +85,7 @@ func TestMonthlyFlowRollsBeforeNewUsage(t *testing.T) {
 	if user.InFlow != 100 {
 		t.Fatalf("old cycle survived first upload: %d", user.InFlow)
 	}
-	if err := r.RollMonthlyFlows(now); err != nil {
+	if _, err := r.RollMonthlyFlows(now); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.DB().First(&user, id).Error; err != nil {

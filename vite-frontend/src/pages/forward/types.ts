@@ -1,4 +1,4 @@
-import type { BatchOperationFailure } from "@/api/types";
+import type { BatchOperationFailure, PortRange } from "@/api/types";
 
 /** Shapes used by the forward page. */
 export interface Forward {
@@ -8,6 +8,7 @@ export interface Forward {
   tunnelName: string;
   tunnelTrafficRatio?: number;
   inIp: string;
+  listenIp?: string;
   inPort: number;
   remoteAddr: string;
   interfaceName?: string;
@@ -34,6 +35,7 @@ export interface Tunnel {
   inNodeId?: Array<{ nodeId: number }>;
   inNodePortSta?: number;
   inNodePortEnd?: number;
+  portRanges?: PortRange[];
   portRangeMin?: number;
   portRangeMax?: number;
   /** Listen IP choices, from the user tunnel list (normal users). */

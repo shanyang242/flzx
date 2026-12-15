@@ -70,6 +70,18 @@ type Forward struct {
 
 func (Forward) TableName() string { return "forward" }
 
+// PendingForwardCleanup preserves the service identity across grant and tunnel deletion.
+type PendingForwardCleanup struct {
+	ID           int64 `gorm:"primaryKey;autoIncrement"`
+	NodeID       int64 `gorm:"index;not null"`
+	ForwardID    int64
+	UserID       int64
+	UserTunnelID int64
+	Realm        bool
+}
+
+func (PendingForwardCleanup) TableName() string { return "pending_forward_cleanup" }
+
 type ForwardPort struct {
 	ID        int64          `gorm:"primaryKey;autoIncrement"`
 	ForwardID int64          `gorm:"column:forward_id;not null;index"`
@@ -361,13 +373,6 @@ type UserTunnelLimiterInfo struct {
 	UserTunnelID int64
 	LimiterID    *int64
 	Speed        *int
-}
-
-// UserFlowSnapshot holds a user's current flow counters (used by stats job).
-type UserFlowSnapshot struct {
-	UserID  int64
-	InFlow  int64
-	OutFlow int64
 }
 
 // ExpiredUserTunnel holds minimal info for an expired or disabled user_tunnel row.
