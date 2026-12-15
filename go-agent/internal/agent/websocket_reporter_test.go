@@ -41,22 +41,34 @@ func captureStdout(t *testing.T, fn func()) string {
 	return buf.String()
 }
 
-func TestBuildWebSocketCandidatesNeverDowngrades(t *testing.T) {
-	for _, tc := range []struct{ addr, scheme string }{
-		{"panel.example.com:443", "wss"},
-		{"https://panel.example.com:443/path?q=1", "wss"},
-		{"wss://panel.example.com:443", "wss"},
-		{"http://panel.example.com:6365", "ws"},
-		{"ws://panel.example.com:6365", "ws"},
+func TestBuildWebSocketURLRequiresTLS(t *testing.T) {
+	for _, addr := range []string{
+		"panel.example.com:443",
+		"https://panel.example.com:443/path?q=1",
+		"wss://panel.example.com:443",
 	} {
-		candidates := buildWebSocketCandidates(tc.addr, "test")
-		if len(candidates) != 1 || !strings.HasPrefix(candidates[0], tc.scheme+"://panel.example.com:") || strings.Contains(candidates[0], "secret=") {
-			t.Fatalf("%s: unexpected candidates %v", tc.addr, candidates)
+		got, err := buildWebSocketURL(addr, "test")
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", addr, err)
+		}
+		if !strings.HasPrefix(got, "wss://panel.example.com:") || strings.Contains(got, "secret=") {
+			t.Fatalf("%s: unexpected url %q", addr, got)
+		}
+	}
+
+	for _, bad := range []string{
+		"",
+		"http://panel.example.com:6365",
+		"ws://panel.example.com:6365",
+		"ftp://panel.example.com:6365",
+	} {
+		if got, err := buildWebSocketURL(bad, "test"); err == nil {
+			t.Fatalf("%q: expected cleartext/invalid scheme to be rejected, got %q", bad, got)
 		}
 	}
 }
 
-func TestDialWebSocketDoesNotDowngradeAfterTLSFailure(t *testing.T) {
+func TestConnectDoesNotDowngradeAfterTLSFailure(t *testing.T) {
 	orig := wsDial
 	defer func() { wsDial = orig }()
 	for _, addr := range []string{"https://panel.example.com:443", "panel.example.com:443"} {
@@ -67,26 +79,24 @@ func TestDialWebSocketDoesNotDowngradeAfterTLSFailure(t *testing.T) {
 			gotHeaders = append(gotHeaders, header.Clone())
 			return nil, nil, errors.New("tls certificate rejected")
 		}
-		candidates := buildWebSocketCandidates(addr, "test")
-		conn, _, err := dialWebSocketWithFallback(&websocket.Dialer{}, candidates, http.Header{"Authorization": {"test-secret"}})
-		if err == nil || conn != nil || len(attempts) != 1 || !strings.HasPrefix(attempts[0], "wss://") {
+		reporter := NewWebSocketReporter(addr, "test-secret")
+		err := reporter.connect()
+		if err == nil || len(attempts) != 1 || !strings.HasPrefix(attempts[0], "wss://") {
 			t.Fatalf("unexpected TLS failure handling: %v %v", attempts, err)
 		}
 		if len(gotHeaders) != 1 || gotHeaders[0].Get("Authorization") != "test-secret" {
 			t.Fatalf("expected secret in Authorization header, got %v", gotHeaders)
 		}
 	}
-}
 
-func TestDetectWebSocketScheme(t *testing.T) {
-	if detectWebSocketScheme("wss://panel.example.com/system-info") != "wss" {
-		t.Fatalf("expected wss detection")
+	// Cleartext addresses fail before dialing anything.
+	var dialed int
+	wsDial = func(_ *websocket.Dialer, _ string, _ http.Header) (*websocket.Conn, *http.Response, error) {
+		dialed++
+		return nil, nil, nil
 	}
-	if detectWebSocketScheme("ws://panel.example.com/system-info") != "ws" {
-		t.Fatalf("expected ws detection")
-	}
-	if detectWebSocketScheme("http://panel.example.com/system-info") != "" {
-		t.Fatalf("expected empty detection for non-websocket scheme")
+	if err := NewWebSocketReporter("http://panel.example.com:6365", "test-secret").connect(); err == nil || dialed != 0 {
+		t.Fatalf("expected cleartext http:// to be rejected before dial, err=%v dialed=%d", err, dialed)
 	}
 }
 

@@ -53,13 +53,13 @@ func (r *Repository) UsernameExistsExceptID(username string, exceptID int64) (bo
 	return count > 0, nil
 }
 
-func (r *Repository) UpdateUserNameAndPassword(userID int64, username, passwordMD5 string, now int64) error {
+func (r *Repository) UpdateUserNameAndPassword(userID int64, username, passwordHash string, now int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
 	if err := r.db.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
 		"user":                 username,
-		"pwd":                  passwordMD5,
+		"pwd":                  passwordHash,
 		"password_changed_at":  now,
 		"must_change_password": 0,
 		"updated_time":         now,
@@ -479,7 +479,7 @@ func forwardRecordsFromModels(forwards []model.Forward) []model.ForwardRecord {
 }
 
 func mapForwardToRecord(f model.Forward) model.ForwardRecord {
-	proxyProtocolReceive, proxyProtocolSend := normalizeForwardProxyProtocol(f.ProxyProtocol, f.ProxyProtocolReceive, f.ProxyProtocolSend)
+	proxyProtocolReceive, proxyProtocolSend := NormalizeForwardProxyProtocol(f.ProxyProtocol, f.ProxyProtocolReceive, f.ProxyProtocolSend)
 	return model.ForwardRecord{
 		ID:                   f.ID,
 		UserID:               f.UserID,

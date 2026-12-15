@@ -236,35 +236,28 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	address, addressErr := panelAgentAddress(panelAddr)
-	if addressErr != nil || address == "" {
-		response.WriteJSON(w, response.ErrDefault("请先在设置 → 基本中填写并保存面板后端地址（IP:端口或域名:端口），再生成安装命令"))
+	if addressErr != nil {
+		response.WriteJSON(w, response.ErrDefault(addressErr.Error()))
+		return
+	}
+	if address == "" {
+		response.WriteJSON(w, response.ErrDefault("请先在设置 → 基本中填写并保存面板后端地址（https://域名 或 域名:端口），再生成安装命令"))
 		return
 	}
 
 	version := installReleaseVersion()
-	enabled, proxyURL := h.getGithubProxyConfig()
-	directScriptURL := fmt.Sprintf("https://github.com/%s/releases/latest/download/install.sh", githubRepo)
+	scriptURL := fmt.Sprintf("https://github.com/%s/releases/latest/download/install.sh", githubRepo)
 	if version != "latest" {
-		directScriptURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/install.sh", githubRepo, version)
-	}
-	scriptURL := directScriptURL
-	proxyArgs := "PROXY_ENABLED=false"
-	if enabled {
-		scriptURL = fmt.Sprintf("%s/%s", proxyURL, directScriptURL)
-		proxyArgs = fmt.Sprintf("PROXY_ENABLED=true PROXY_URL=%s", proxyURL)
+		scriptURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/install.sh", githubRepo, version)
 	}
 
 	var cmd string
 	if expectedSHA := trustedInstallScriptSHA256(); expectedSHA != "" {
-		// Verify against the trusted digest embedded in this panel build (or
-		// explicitly configured by the operator), independent of any download proxy.
-		cmd = fmt.Sprintf("curl -fsSL %s -o ./install.sh && printf '%%s  ./install.sh\\n' '%s' | sha256sum -c - && chmod +x ./install.sh && %s ./install.sh -a %s -s %s",
-			scriptURL, expectedSHA, proxyArgs, address, secret)
+		cmd = fmt.Sprintf("curl -fsSL %s -o ./install.sh && printf '%%s  ./install.sh\\n' '%s' | sha256sum -c - && chmod +x ./install.sh && ./install.sh -a %s -s %s",
+			scriptURL, expectedSHA, address, secret)
 	} else {
-		// Unpinned dev build: always fetch the checksum file directly from GitHub
-		// instead of from the download proxy so script and digest do not share a mirror.
-		cmd = fmt.Sprintf("curl -fsSL %s -o ./install.sh && curl -fsSL %s.sha256 -o ./install.sh.sha256 && sha256sum -c ./install.sh.sha256 && rm -f ./install.sh.sha256 && chmod +x ./install.sh && %s ./install.sh -a %s -s %s",
-			scriptURL, directScriptURL, proxyArgs, address, secret)
+		cmd = fmt.Sprintf("curl -fsSL %s -o ./install.sh && curl -fsSL %s.sha256 -o ./install.sh.sha256 && sha256sum -c ./install.sh.sha256 && rm -f ./install.sh.sha256 && chmod +x ./install.sh && ./install.sh -a %s -s %s",
+			scriptURL, scriptURL, address, secret)
 	}
 	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
 	case "docker":
@@ -314,25 +307,27 @@ func trustedInstallScriptSHA256() string {
 	return ""
 }
 
-// Keep an explicitly selected transport in generated agent configurations.
-// Addresses without a scheme use TLS, matching the agent's secure default.
+// panelAgentAddress enforces TLS-only panel addresses for agent installs.
+// Bare host[:port] values default to https://; cleartext http:// and ws:// are rejected.
 func panelAgentAddress(raw string) (string, error) {
 	raw = strings.TrimSpace(raw)
-	scheme := "https"
+	if raw == "" {
+		return "", nil
+	}
 	if index := strings.Index(raw, "://"); index >= 0 {
-		switch strings.ToLower(raw[:index]) {
+		switch strings.ToLower(strings.TrimSpace(raw[:index])) {
 		case "https", "wss":
 		case "http", "ws":
-			scheme = "http"
+			return "", fmt.Errorf("面板后端地址仅支持 HTTPS/WSS 加密连接，禁止使用明文 HTTP/WS")
 		default:
-			return "", fmt.Errorf("不支持的面板地址协议")
+			return "", fmt.Errorf("不支持的面板地址协议，仅支持 HTTPS/WSS")
 		}
 	}
 	host := processServerAddress(raw)
 	if host == "" {
-		return "", fmt.Errorf("面板地址不能为空")
+		return "", fmt.Errorf("请先在设置 → 基本中填写并保存面板后端地址（https://域名 或 域名:端口），再生成安装命令")
 	}
-	return scheme + "://" + host, nil
+	return "https://" + host, nil
 }
 
 type nodeInstallCommands struct {
@@ -486,19 +481,6 @@ func (h *Handler) nodeBatchDelete(w http.ResponseWriter, r *http.Request) {
 		summary.add(result)
 	}
 	response.WriteJSON(w, response.OK(summary))
-}
-
-func (h *Handler) nodeCheckStatus(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("请求失败"))
-		return
-	}
-	items, err := h.repo.ListNodes()
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	response.WriteJSON(w, response.OK(items))
 }
 
 func (h *Handler) deleteNodeByID(id int64) error {

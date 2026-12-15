@@ -146,24 +146,23 @@ const (
 )
 
 type WebSocketReporter struct {
-	url               string
-	addr              string
-	secret            string
-	version           string
-	preferredWSScheme string
-	conn              *websocket.Conn
-	curBackoff        time.Duration
-	pingInterval      time.Duration
-	ctx               context.Context
-	cancel            context.CancelFunc
-	connected         bool
-	connecting        bool
-	connMutex         sync.Mutex
-	aesCrypto         *crypto.AESCrypto
-	tcpPingQueue      chan queuedTCPPing
-	readCommandSem    chan struct{}
-	workers           sync.WaitGroup
-	hostFacts         *hostFactsTracker
+	url            string
+	addr           string
+	secret         string
+	version        string
+	conn           *websocket.Conn
+	curBackoff     time.Duration
+	pingInterval   time.Duration
+	ctx            context.Context
+	cancel         context.CancelFunc
+	connected      bool
+	connecting     bool
+	connMutex      sync.Mutex
+	aesCrypto      *crypto.AESCrypto
+	tcpPingQueue   chan queuedTCPPing
+	readCommandSem chan struct{}
+	workers        sync.WaitGroup
+	hostFacts      *hostFactsTracker
 }
 
 var wsDial = func(dialer *websocket.Dialer, rawURL string, header http.Header) (*websocket.Conn, *http.Response, error) {
@@ -184,6 +183,8 @@ func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
 
 	return &WebSocketReporter{
 		url:            serverURL,
+		addr:           serverURL,
+		secret:         secret,
 		curBackoff:     initialBackoff,
 		pingInterval:   defaultMetricReportInterval,
 		ctx:            ctx,
@@ -197,10 +198,12 @@ func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
 
 // StartWebSocketReporter 使用配置字段启动WebSocket报告器
 func StartWebSocketReporter(addr string, secret string, version string) *WebSocketReporter {
-	candidates := buildWebSocketCandidates(addr, version)
-	fullURL := candidates[0]
-
-	fmt.Printf("🔗 WebSocket连接URL: %s\n", sanitizeWebSocketURL(fullURL))
+	fullURL, err := buildWebSocketURL(addr, version)
+	if err != nil {
+		fmt.Printf("❌ WebSocket配置无效: %v\n", err)
+	} else {
+		fmt.Printf("🔗 WebSocket连接URL: %s\n", sanitizeWebSocketURL(fullURL))
+	}
 
 	reporter := NewWebSocketReporter(fullURL, secret)
 	reporter.addr = addr
@@ -291,7 +294,10 @@ func (w *WebSocketReporter) connect() error {
 		w.connecting = false
 	}()
 
-	candidates := buildWebSocketCandidates(w.addr, w.version)
+	targetURL, err := buildWebSocketURL(w.addr, w.version)
+	if err != nil {
+		return err
+	}
 
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second
@@ -302,9 +308,9 @@ func (w *WebSocketReporter) connect() error {
 		header.Set("Authorization", w.secret)
 	}
 
-	conn, usedURL, err := dialWebSocketWithFallback(&dialer, candidates, header)
+	conn, resp, err := wsDial(&dialer, targetURL, header)
 	if err != nil {
-		return err
+		return fmt.Errorf("连接WebSocket失败: %s => %s", sanitizeWebSocketURL(targetURL), formatWebSocketDialError(err, resp))
 	}
 
 	if w.conn != nil && w.connected {
@@ -314,9 +320,6 @@ func (w *WebSocketReporter) connect() error {
 
 	w.conn = conn
 	w.connected = true
-	if scheme := detectWebSocketScheme(usedURL); scheme != "" {
-		w.preferredWSScheme = scheme
-	}
 	_ = conn.SetReadDeadline(time.Now().Add(reporterReadWait))
 	conn.SetPingHandler(func(appData string) error {
 		_ = conn.SetReadDeadline(time.Now().Add(reporterReadWait))
@@ -333,24 +336,21 @@ func (w *WebSocketReporter) connect() error {
 		return nil
 	})
 
-	fmt.Printf("✅ WebSocket连接建立成功 (%s)\n", sanitizeWebSocketURL(usedURL))
+	fmt.Printf("✅ WebSocket连接建立成功 (%s)\n", sanitizeWebSocketURL(targetURL))
 	return nil
 }
 
-func buildWebSocketCandidates(addr string, version string) []string {
+func buildWebSocketURL(addr string, version string) (string, error) {
 	normalizedAddr, explicitScheme := normalizeReporterAddress(addr)
 	if normalizedAddr == "" {
-		normalizedAddr = strings.TrimSpace(addr)
+		return "", fmt.Errorf("面板地址不能为空")
+	}
+	if explicitScheme != "" && explicitScheme != "https" && explicitScheme != "wss" {
+		return "", fmt.Errorf("面板地址仅支持 HTTPS/WSS 加密连接，拒绝不安全的协议: %s", explicitScheme)
 	}
 
 	query := "/system-info?type=1&version=" + url.QueryEscape(version)
-
-	// Cleartext requires an explicit http:// or ws:// address. Never downgrade.
-	scheme := "wss"
-	if mapToWebSocketScheme(explicitScheme) == "ws" {
-		scheme = "ws"
-	}
-	return []string{scheme + "://" + normalizedAddr + query}
+	return "wss://" + normalizedAddr + query, nil
 }
 
 func normalizeReporterAddress(addr string) (string, string) {
@@ -374,45 +374,6 @@ func normalizeReporterAddress(addr string) (string, string) {
 		raw = raw[:idx]
 	}
 	return strings.TrimSpace(raw), scheme
-}
-
-func mapToWebSocketScheme(scheme string) string {
-	switch strings.ToLower(strings.TrimSpace(scheme)) {
-	case "wss", "https":
-		return "wss"
-	case "ws", "http":
-		return "ws"
-	default:
-		return ""
-	}
-}
-
-func detectWebSocketScheme(rawURL string) string {
-	if strings.HasPrefix(rawURL, "wss://") {
-		return "wss"
-	}
-	if strings.HasPrefix(rawURL, "ws://") {
-		return "ws"
-	}
-	return ""
-}
-
-func dialWebSocketWithFallback(dialer *websocket.Dialer, candidates []string, header http.Header) (*websocket.Conn, string, error) {
-	if len(candidates) == 0 {
-		return nil, "", fmt.Errorf("WebSocket候选地址为空")
-	}
-
-	var errs []string
-	for _, targetURL := range candidates {
-		conn, resp, err := wsDial(dialer, targetURL, header)
-		if err == nil {
-			return conn, targetURL, nil
-		}
-		errMsg := formatWebSocketDialError(err, resp)
-		errs = append(errs, fmt.Sprintf("%s => %s", sanitizeWebSocketURL(targetURL), errMsg))
-	}
-
-	return nil, "", fmt.Errorf("连接WebSocket失败（已尝试%d种协议）: %s", len(candidates), strings.Join(errs, " | "))
 }
 
 func sanitizeWebSocketURL(rawURL string) string {

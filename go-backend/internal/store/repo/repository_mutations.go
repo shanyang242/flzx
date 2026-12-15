@@ -45,19 +45,6 @@ func (r *Repository) CreateUser(username, pwdHash string, roleID int, expTime, f
 	return user.ID, nil
 }
 
-func (r *Repository) UpdateUserPassword(userID int64, pwdHash string, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Model(&model.User{}).
-		Where("id = ?", userID).
-		Updates(map[string]interface{}{
-			"pwd":                 pwdHash,
-			"password_changed_at": now,
-			"updated_time":        sql.NullInt64{Int64: now, Valid: true},
-		}).Error
-}
-
 func (r *Repository) ResetForwardFlow(forwardID int64, now int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
@@ -416,7 +403,7 @@ func (r *Repository) UpdateForward(id int64, name string, tunnelID int64, remote
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
-	_, proxyProtocolSend = normalizeForwardProxyProtocol(proxyProtocol, proxyProtocolReceive, proxyProtocolSend)
+	_, proxyProtocolSend = NormalizeForwardProxyProtocol(proxyProtocol, proxyProtocolReceive, proxyProtocolSend)
 	return r.db.Model(&model.Forward{}).
 		Where("id = ?", id).
 		Updates(map[string]interface{}{
@@ -518,7 +505,7 @@ func (r *Repository) RollbackForwardFields(id, userID int64, userName, name stri
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
-	_, proxyProtocolSend = normalizeForwardProxyProtocol(proxyProtocol, proxyProtocolReceive, proxyProtocolSend)
+	_, proxyProtocolSend = NormalizeForwardProxyProtocol(proxyProtocol, proxyProtocolReceive, proxyProtocolSend)
 	return r.db.Model(&model.Forward{}).
 		Where("id = ?", id).
 		Updates(map[string]interface{}{
@@ -551,50 +538,11 @@ func (r *Repository) GetUsedPortsOnNodeAsMap(nodeID int64) (map[int]bool, error)
 	return used, nil
 }
 
-func (r *Repository) EnsureUserTunnelGrant(userID, tunnelID int64) (int64, bool, error) {
-	if r == nil || r.db == nil {
-		return 0, false, errors.New("repository not initialized")
-	}
-	var existing model.UserTunnel
-	err := r.db.Select("id").Where("user_id = ? AND tunnel_id = ?", userID, tunnelID).First(&existing).Error
-	if err == nil {
-		return existing.ID, false, nil
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, false, err
-	}
-	var user model.User
-	if err := r.db.Select("flow, flow_mib, num, exp_time, flow_reset_time").Where("id = ?", userID).First(&user).Error; err != nil {
-		return 0, false, err
-	}
-	flow := user.Flow
-	num := user.Num
-	expTime := user.ExpTime
-	flowReset := user.FlowResetTime
-	ut := model.UserTunnel{
-		UserID:        userID,
-		TunnelID:      tunnelID,
-		Num:           num,
-		Flow:          flow,
-		FlowMiB:       user.FlowMiB,
-		InFlow:        0,
-		OutFlow:       0,
-		FlowResetTime: flowReset,
-		FlowResetAt:   time.Now().UnixMilli(),
-		ExpTime:       expTime,
-		Status:        1,
-	}
-	if err := r.db.Create(&ut).Error; err != nil {
-		return 0, false, err
-	}
-	return ut.ID, true, nil
-}
-
 func (r *Repository) CreateForwardTx(userID int64, userName, name string, tunnelID int64, remoteAddr, strategy string, now int64, inx int, entryNodeIDs []int64, port int, inIp string, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int) (int64, error) {
 	if r == nil || r.db == nil {
 		return 0, errors.New("repository not initialized")
 	}
-	_, proxyProtocolSend = normalizeForwardProxyProtocol(proxyProtocol, proxyProtocolReceive, proxyProtocolSend)
+	_, proxyProtocolSend = NormalizeForwardProxyProtocol(proxyProtocol, proxyProtocolReceive, proxyProtocolSend)
 	var forwardID int64
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		fwd := model.Forward{

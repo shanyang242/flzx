@@ -181,13 +181,6 @@ func isNodeOfflineOrTimeoutError(err error) bool {
 	return isNodeOfflineError(err) || isNodeTimeoutError(err)
 }
 
-func normalizeForwardProxyProtocol(legacy, receive, send int) (int, int) {
-	if send == 0 && legacy > 0 {
-		send = legacy
-	}
-	return receive, send
-}
-
 func processServerAddress(serverAddr string) string {
 	serverAddr = normalizeServerAddressInput(serverAddr)
 	if serverAddr == "" {

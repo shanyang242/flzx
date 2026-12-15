@@ -36,12 +36,11 @@ type Rendered struct {
 
 // Download describes where an agent fetches the realm binary.
 type Download struct {
-	URL        string                       `json:"url"`
-	Archive    string                       `json:"archive"`
-	BinName    string                       `json:"binName"`
-	ArchMap    map[string]string            `json:"archMap"`
-	Pinned     map[string]map[string]string `json:"-"`
-	Mirrorable bool                         `json:"-"`
+	URL     string                       `json:"url"`
+	Archive string                       `json:"archive"`
+	BinName string                       `json:"binName"`
+	ArchMap map[string]string            `json:"archMap"`
+	Pinned  map[string]map[string]string `json:"-"`
 }
 
 // Info describes a managed kernel binary (only realm is supported).
@@ -72,7 +71,6 @@ var realmDownload = &Download{
 			"armv7-unknown-linux-musleabihf": "ceedaf367c78f911eac227b2b88b3132f964d05a8b71f7a6a7e429dc78ec1862",
 		},
 	},
-	Mirrorable: true,
 }
 
 var realmInfo = Info{
@@ -113,7 +111,7 @@ func ResolveVersion(info Info, version string) (string, error) {
 }
 
 // ResolveDownload builds the agent download spec for an installable version.
-func ResolveDownload(info Info, version, proxy string) (map[string]interface{}, error) {
+func ResolveDownload(info Info, version string) (map[string]interface{}, error) {
 	if info.Download == nil {
 		return nil, fmt.Errorf("%s 没有下载信息", info.Name)
 	}
@@ -122,16 +120,6 @@ func ResolveDownload(info Info, version, proxy string) (map[string]interface{}, 
 		return nil, err
 	}
 	d := info.Download
-	proxy = strings.TrimSuffix(strings.TrimSpace(proxy), "/")
-	if !d.Mirrorable {
-		proxy = ""
-	}
-	mirror := func(u string) string {
-		if proxy == "" || u == "" {
-			return u
-		}
-		return proxy + "/" + u
-	}
 	archMap := make(map[string]string, len(d.ArchMap))
 	for k, v := range d.ArchMap {
 		archMap[k] = v
@@ -153,7 +141,7 @@ func ResolveDownload(info Info, version, proxy string) (map[string]interface{}, 
 		"archive": d.Archive,
 		"binName": d.BinName,
 		"archMap": archMap,
-		"url":     mirror(strings.ReplaceAll(d.URL, "{VERSION}", version)),
+		"url":     strings.ReplaceAll(d.URL, "{VERSION}", version),
 		"sha256":  pinned,
 	}, nil
 }

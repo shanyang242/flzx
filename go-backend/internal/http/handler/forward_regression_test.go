@@ -205,9 +205,9 @@ func TestForwardRegressionTunnelDeletion(t *testing.T) {
 				body["action"] = "delete_forwards"
 			}
 			res := postJSON(t, router, token, "/api/v1/tunnel/"+op, body)
-			exists, err := a.h.repo.ForwardExists(31)
-			if err != nil || res.Code != 0 || exists {
-				t.Fatalf("delete failed: %+v exists=%t err=%v", res, exists, err)
+			fwd, err := a.h.repo.GetForwardRecord(31)
+			if err != nil || res.Code != 0 || fwd != nil {
+				t.Fatalf("delete failed: %+v fwd=%+v err=%v", res, fwd, err)
 			}
 			cmds := a.commandsOfType("KernelApply")
 			if len(cmds) != 1 || strings.Contains(string(cmds[0].Data), ":30001") || !strings.Contains(string(cmds[0].Data), `"enabled":false`) {
@@ -242,10 +242,10 @@ func TestForwardCleanupRetriesRejectedRevocation(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].NodeID != 1 || rows[0].ForwardID != 31 {
 		t.Fatalf("lost pending cleanup after rejection: %+v %v", rows, err)
 	}
-	if exists, err := a.h.repo.ForwardExists(32); err != nil || !exists {
+	if fwd, err := a.h.repo.GetForwardRecord(32); err != nil || fwd == nil {
 		t.Fatal("other user's forward was removed")
 	}
-	if exists, err := a.h.repo.ForwardExists(31); err != nil || exists {
+	if fwd, err := a.h.repo.GetForwardRecord(31); err != nil || fwd != nil {
 		t.Fatal("revoked forward still exists")
 	}
 	a.h.cleanupNodeForwards(1)

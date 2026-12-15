@@ -3,12 +3,9 @@ package contract_test
 import (
 	"bytes"
 	"database/sql"
-	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,14 +19,13 @@ import (
 	"gorm.io/gorm"
 )
 
-func TestCaptchaVerifyLoginContract(t *testing.T) {
+func TestCaptchaLoginContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, r := setupContractRouter(t, secret)
 	adminUser, adminPwd, ok := r.InitialAdminCredentials()
 	if !ok || adminPwd == "" {
 		t.Fatalf("expected seeded initial admin credentials")
 	}
-	verifiedToken := ""
 
 	if err := r.DB().Exec(`
 		INSERT INTO vite_config(name, value, time)
@@ -50,29 +46,6 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		assertCode(t, resp, 0)
 	})
 
-	t.Run("captcha verify remains compatible without cloudflare secret", func(t *testing.T) {
-		verifyReq := httptest.NewRequest(http.MethodPost, "/api/v1/captcha/verify", bytes.NewBufferString(`{"id":"captcha-token-1","data":"ok"}`))
-		verifyReq.Header.Set("Content-Type", "application/json")
-		verifyResp := httptest.NewRecorder()
-
-		router.ServeHTTP(verifyResp, verifyReq)
-
-		var verifyOut struct {
-			Success bool `json:"success"`
-			Data    struct {
-				ValidToken string `json:"validToken"`
-			} `json:"data"`
-		}
-		if err := json.NewDecoder(verifyResp.Body).Decode(&verifyOut); err != nil {
-			t.Fatalf("decode captcha verify response: %v", err)
-		}
-		if !verifyOut.Success || verifyOut.Data.ValidToken != "captcha-token-1" {
-			t.Fatalf("unexpected captcha verify payload: success=%v token=%q", verifyOut.Success, verifyOut.Data.ValidToken)
-		}
-
-		verifiedToken = verifyOut.Data.ValidToken
-	})
-
 	if err := r.DB().Exec(`
 		INSERT INTO vite_config(name, value, time)
 		VALUES(?, ?, ?)
@@ -87,6 +60,13 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 	`, "cloudflare_secret_key", "test-secret-key", time.Now().UnixMilli()).Error; err != nil {
 		t.Fatalf("set cloudflare secret key: %v", err)
 	}
+
+	t.Run("captcha check reports enabled", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/captcha/check", nil)
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		assertCode(t, resp, 0)
+	})
 
 	t.Run("login denied without verified captcha token", func(t *testing.T) {
 		body := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":""}`)
@@ -112,28 +92,6 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 			assertCodeMsg(t, resp, -1, "验证码校验失败")
 		})
 	}
-
-	t.Run("captcha token is one-time and consumed by login", func(t *testing.T) {
-		if strings.TrimSpace(verifiedToken) == "" {
-			t.Fatalf("expected verified token from compatibility captcha verify")
-		}
-
-		loginBody := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":"` + verifiedToken + `"}`)
-		loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", loginBody)
-		loginReq.Header.Set("Content-Type", "application/json")
-		loginReq.Header.Set("X-FLZX-API-Client", "api-client")
-		loginResp := httptest.NewRecorder()
-		router.ServeHTTP(loginResp, loginReq)
-		assertCode(t, loginResp, 0)
-
-		replayBody := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":"` + verifiedToken + `"}`)
-		replayReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", replayBody)
-		replayReq.Header.Set("Content-Type", "application/json")
-		replayReq.Header.Set("X-FLZX-API-Client", "api-client")
-		replayResp := httptest.NewRecorder()
-		router.ServeHTTP(replayResp, replayReq)
-		assertCodeMsg(t, replayResp, -1, "验证码校验失败")
-	})
 }
 
 func TestPublicConfigGetAndAuthConfigContract(t *testing.T) {
@@ -182,165 +140,16 @@ func TestPublicConfigGetAndAuthConfigContract(t *testing.T) {
 	assertCodeMsg(t, configSecretResp, 403, "禁止访问敏感配置")
 }
 
-func TestOpenAPISubStoreContracts(t *testing.T) {
-	router, r := setupContractRouter(t, "contract-jwt-secret")
-
-	const tunnelFlowGB = int64(500)
-	const tunnelInFlow = int64(123)
-	const tunnelOutFlow = int64(456)
-	const tunnelExpTimeMs = int64(2727251700000)
-
-	now := time.Now().UnixMilli()
-	if err := r.DB().Exec(`INSERT INTO tunnel(name, traffic_ratio, type, flow, created_time, updated_time, status, in_ip, inx) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		"contract-tunnel", 1.0, 1, 1, now, now, 1, nil, 0).Error; err != nil {
-		t.Fatalf("insert tunnel: %v", err)
-	}
-	tunnelID := mustLastInsertID(t, r, "contract-tunnel")
-	if err := r.DB().Exec(`INSERT INTO user_tunnel(user_id, tunnel_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		1, tunnelID, 99999, tunnelFlowGB, tunnelInFlow, tunnelOutFlow, 1, tunnelExpTimeMs, 1).Error; err != nil {
-		t.Fatalf("insert user_tunnel: %v", err)
-	}
-
-	adminUser, adminPwd, _ := r.InitialAdminCredentials()
-
-	t.Run("query password is rejected", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user="+adminUser+"&pwd="+adminPwd, nil)
-		resp := httptest.NewRecorder()
-
-		router.ServeHTTP(resp, req)
-
-		assertCode(t, resp, 400)
-	})
-
-	t.Run("default user subscription payload via POST", func(t *testing.T) {
-		body := bytes.NewBufferString(`{"user":"` + adminUser + `","pwd":"` + adminPwd + `"}`)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/open_api/sub_store", body)
-		req.Header.Set("Content-Type", "application/json")
-		resp := httptest.NewRecorder()
-
-		router.ServeHTTP(resp, req)
-
-		bodyBytes, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatalf("read body: %v", err)
-		}
-
-		expected := "upload=0; download=0; total=107373108658176; expire=2727251700"
-		if string(bodyBytes) != expected {
-			t.Fatalf("expected body %q, got %q", expected, string(bodyBytes))
-		}
-		if got := resp.Header().Get("subscription-userinfo"); got != expected {
-			t.Fatalf("expected subscription-userinfo %q, got %q", expected, got)
-		}
-		if !strings.Contains(resp.Header().Get("Content-Type"), "text/plain") {
-			t.Fatalf("expected text/plain content type, got %q", resp.Header().Get("Content-Type"))
-		}
-	})
-
-	t.Run("tunnel scoped subscription payload via Basic Auth", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?tunnel="+strconv.FormatInt(tunnelID, 10), nil)
-		req.SetBasicAuth(adminUser, adminPwd)
-		resp := httptest.NewRecorder()
-
-		router.ServeHTTP(resp, req)
-
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatalf("read body: %v", err)
-		}
-
-		expected := "upload=123; download=456; total=536870912000; expire=2727251700"
-		if string(body) != expected {
-			t.Fatalf("expected body %q, got %q", expected, string(body))
-		}
-		if got := resp.Header().Get("subscription-userinfo"); got != expected {
-			t.Fatalf("expected subscription-userinfo %q, got %q", expected, got)
-		}
-	})
-
-	t.Run("invalid credentials returns contract error", func(t *testing.T) {
-		body := bytes.NewBufferString(`{"user":"` + adminUser + `","pwd":"wrong"}`)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/open_api/sub_store", body)
-		req.Header.Set("Content-Type", "application/json")
-		resp := httptest.NewRecorder()
-
-		router.ServeHTTP(resp, req)
-
-		assertCodeMsg(t, resp, -1, "鉴权失败")
-	})
-
-	t.Run("missing tunnel returns contract error", func(t *testing.T) {
-		body := bytes.NewBufferString(`{"user":"` + adminUser + `","pwd":"` + adminPwd + `","tunnel":"999999"}`)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/open_api/sub_store", body)
-		req.Header.Set("Content-Type", "application/json")
-		resp := httptest.NewRecorder()
-
-		router.ServeHTTP(resp, req)
-
-		assertCodeMsg(t, resp, -1, "隧道不存在")
-	})
-}
-
-func TestLegacyPasswordMigratesOnSubStore(t *testing.T) {
-	router, r := setupContractRouter(t, "contract-jwt-secret")
-	legacyChangedAt := seedLegacyUser(t, r, 9102, "legacy-substore-user", "legacy-substore-pass")
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store", nil)
-	req.SetBasicAuth("legacy-substore-user", "legacy-substore-pass")
-	resp := httptest.NewRecorder()
-
-	router.ServeHTTP(resp, req)
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read body: %v", err)
-	}
-	expected := "upload=0; download=0; total=107373108658176; expire=2727251700"
-	if string(body) != expected {
-		t.Fatalf("expected body %q, got %q", expected, string(body))
-	}
-	assertUserPasswordIsBcrypt(t, r, "legacy-substore-user", "legacy-substore-pass")
-	if changedAt := mustQueryPasswordChangedAtByUsername(t, r, "legacy-substore-user"); changedAt <= legacyChangedAt {
-		t.Fatalf("expected password_changed_at to advance on sub-store migration, got %d <= %d", changedAt, legacyChangedAt)
-	}
-}
-
-func TestDisabledLegacyPasswordIsRejectedOnSubStoreWithoutMigration(t *testing.T) {
-	router, r := setupContractRouter(t, "contract-jwt-secret")
-	legacyChangedAt := seedLegacyUserWithStatus(t, r, 9106, "disabled-substore-user", "disabled-substore-pass", 0)
-
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store", nil)
-	req.SetBasicAuth("disabled-substore-user", "disabled-substore-pass")
-	resp := httptest.NewRecorder()
-
-	router.ServeHTTP(resp, req)
-	assertCodeMsg(t, resp, -1, "账号被停用")
-
-	user, err := r.GetUserByUsername("disabled-substore-user")
-	if err != nil {
-		t.Fatalf("get user: %v", err)
-	}
-	if user == nil {
-		t.Fatal("expected disabled user to exist")
-	}
-	if ok, migrated := security.VerifyPassword(user.Pwd, "disabled-substore-pass"); !ok || !migrated {
-		t.Fatalf("expected disabled user to remain legacy MD5, got (%v,%v) with hash %q", ok, migrated, user.Pwd)
-	}
-	if changedAt := mustQueryPasswordChangedAtByUsername(t, r, "disabled-substore-user"); changedAt != legacyChangedAt {
-		t.Fatalf("expected password_changed_at to remain unchanged, got %d want %d", changedAt, legacyChangedAt)
-	}
-}
-
 func TestUpdatePasswordStoresStrongHash(t *testing.T) {
 	router, r := setupContractRouter(t, "contract-jwt-secret")
-	seedLegacyUser(t, r, 9104, "legacy-self-user", "legacy-self-pass")
+	seedBcryptUserWithStatus(t, r, 9104, "self-user", "self-old-pass", 1)
 	startedAt := time.Now().UnixMilli()
-	token, err := auth.GenerateToken(9104, "legacy-self-user", 0, "contract-jwt-secret")
+	token, err := auth.GenerateToken(9104, "self-user", 0, "contract-jwt-secret")
 	if err != nil {
 		t.Fatalf("generate token: %v", err)
 	}
 
-	body := bytes.NewBufferString(`{"newUsername":"self-updated-user","currentPassword":"legacy-self-pass","newPassword":"self-updated-pass","confirmPassword":"self-updated-pass"}`)
+	body := bytes.NewBufferString(`{"newUsername":"self-updated-user","currentPassword":"self-old-pass","newPassword":"self-updated-pass","confirmPassword":"self-updated-pass"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/user/updatePassword", body)
 	req.Header.Set("Authorization", token)
 	req.Header.Set("Content-Type", "application/json")
@@ -391,6 +200,7 @@ func TestMultiUserAndLimitRoutesRemoved(t *testing.T) {
 		"/api/v1/node/tune", "/api/v1/node/releases",
 		"/api/v1/node/traffic/month", "/api/v1/node/traffic/history", "/api/v1/node/billing",
 		"/api/v1/speed-limit/list", "/api/v1/speed-limit/create", "/api/v1/speed-limit/update", "/api/v1/speed-limit/delete",
+		"/api/v1/open_api/sub_store", "/api/v1/captcha/verify", "/api/v1/node/check-status",
 		"/flow/upload", "/flow/upload/v2", "/flow/config",
 	} {
 		req := httptest.NewRequest(http.MethodPost, path, nil)
@@ -408,6 +218,7 @@ func TestMultiUserAndLimitRoutesRemoved(t *testing.T) {
 		"/api/v1/monitor/services", "/api/v1/monitor/services/latest-results",
 		"/api/v1/monitor/services/limits", "/api/v1/monitor/services/1/results",
 		"/api/v1/system/storage", "/api/v1/open_api/gh/shanyang242/flzx/releases/latest",
+		"/api/v1/open_api/sub_store", "/error",
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
 		req.Header.Set("Authorization", token)
@@ -448,34 +259,21 @@ func assertConfigValue(t *testing.T, r *repo.Repository, name, want string) {
 	}
 }
 
-func seedLegacyUser(t *testing.T, r *repo.Repository, id int64, username, password string) int64 {
-	return seedLegacyUserWithStatus(t, r, id, username, password, 1)
-}
-
-func seedContractUser(t *testing.T, r *repo.Repository, id int64, username string, roleID, status int) int64 {
+func seedBcryptUserWithStatus(t *testing.T, r *repo.Repository, id int64, username, password string, status int) int64 {
 	t.Helper()
 	now := time.Now().UnixMilli()
-	passwordChangedAt := now - 10_000
-	if err := r.DB().Exec(`
-		INSERT INTO user(id, user, pwd, role_id, exp_time, flow, in_flow, out_flow, flow_reset_time, num, created_time, updated_time, status, password_changed_at)
-		VALUES(?, ?, ?, ?, 2727251700000, 99999, 0, 0, 1, 99999, ?, ?, ?, ?)
-	`, id, username, security.MD5("contract-pass"), roleID, now, now, status, passwordChangedAt).Error; err != nil {
-		t.Fatalf("seed contract user %s: %v", username, err)
+	changedAt := now - 10_000
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
 	}
-	return passwordChangedAt
-}
-
-func seedLegacyUserWithStatus(t *testing.T, r *repo.Repository, id int64, username, password string, status int) int64 {
-	t.Helper()
-	now := time.Now().UnixMilli()
-	legacyChangedAt := now - 10_000
 	if err := r.DB().Exec(`
 		INSERT INTO user(id, user, pwd, role_id, exp_time, flow, in_flow, out_flow, flow_reset_time, num, created_time, updated_time, status, password_changed_at)
 		VALUES(?, ?, ?, 0, 2727251700000, 99999, 0, 0, 1, 99999, ?, ?, ?, ?)
-	`, id, username, security.MD5(password), now, now, status, legacyChangedAt).Error; err != nil {
-		t.Fatalf("seed legacy user %s: %v", username, err)
+	`, id, username, hash, now, now, status, changedAt).Error; err != nil {
+		t.Fatalf("seed user %s: %v", username, err)
 	}
-	return legacyChangedAt
+	return changedAt
 }
 
 func mustQueryPasswordChangedAtByUsername(t *testing.T, r *repo.Repository, username string) int64 {
@@ -492,7 +290,7 @@ func assertUserPasswordIsBcrypt(t *testing.T, r *repo.Repository, username, pass
 	if user == nil {
 		t.Fatalf("expected user %s to exist", username)
 	}
-	if ok, migrated := security.VerifyPassword(user.Pwd, password); !ok || migrated {
+	if !strings.HasPrefix(user.Pwd, "$2") || !security.VerifyPassword(user.Pwd, password) {
 		t.Fatalf("expected bcrypt password for %s, got %q", username, user.Pwd)
 	}
 }

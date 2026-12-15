@@ -419,61 +419,8 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 			}
 		}
 
-		// 兼容旧版 Agent：无 type 字段的系统信息消息
-		if looksLikeSystemInfoMessage(msg) {
-			var sysInfo SystemInfo
-			if err := json.Unmarshal([]byte(msg), &sysInfo); err == nil {
-				s.mu.RLock()
-				onMetric := s.onNodeMetric
-				s.mu.RUnlock()
-				if onMetric != nil {
-					onMetric(nodeID, sysInfo)
-				}
-				s.broadcastTyped(nodeID, "metric", msg)
-				continue
-			}
-		}
-
 		s.broadcastInfo(nodeID, msg)
 	}
-}
-
-func looksLikeSystemInfoMessage(msg string) bool {
-	// Keep this as a cheap heuristic so that arbitrary JSON objects don't get
-	// misclassified as metrics (SystemInfo unmarshal would otherwise succeed with
-	// all-zero values).
-	if strings.TrimSpace(msg) == "" {
-		return false
-	}
-	if !strings.Contains(msg, "{") {
-		return false
-	}
-
-	keys := []string{
-		"\"uptime\"",
-		"\"cpu_usage\"",
-		"\"memory_usage\"",
-		"\"disk_usage\"",
-		"\"bytes_received\"",
-		"\"bytes_transmitted\"",
-		"\"net_in_speed\"",
-		"\"net_out_speed\"",
-		"\"tcp_conns\"",
-		"\"udp_conns\"",
-		"\"load1\"",
-		"\"load5\"",
-		"\"load15\"",
-	}
-	matched := 0
-	for _, k := range keys {
-		if strings.Contains(msg, k) {
-			matched++
-			if matched >= 3 {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (s *Server) SendCommand(nodeID int64, cmdType string, data interface{}, timeout time.Duration) (CommandResult, error) {

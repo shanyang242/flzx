@@ -132,7 +132,7 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, opts realmRenderOptions) ([]k
 			continue
 		}
 		fps := portsByForward[prepared.ID]
-		receive, send := normalizeForwardProxyProtocol(prepared.ProxyProtocol, prepared.ProxyProtocolReceive, prepared.ProxyProtocolSend)
+		receive, send := repo.NormalizeForwardProxyProtocol(prepared.ProxyProtocol, prepared.ProxyProtocolReceive, prepared.ProxyProtocolSend)
 		remotes := splitRemoteTargets(prepared.RemoteAddr)
 		ipHash := realmIPHash(prepared.Strategy)
 		iface := strings.TrimSpace(node.InterfaceName)
@@ -190,11 +190,7 @@ func (h *Handler) buildRealmApplyPayloadFromEndpoints(k *model.NodeKernel, info 
 	if err != nil {
 		return nil, "", nil, err
 	}
-	proxy := ""
-	if enabled, proxyURL := h.getGithubProxyConfig(); enabled {
-		proxy = proxyURL
-	}
-	download, err := kernel.ResolveDownload(info, k.Version, proxy)
+	download, err := kernel.ResolveDownload(info, k.Version)
 	if err != nil {
 		return nil, "", nil, err
 	}

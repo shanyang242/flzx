@@ -146,29 +146,7 @@ export function DiagnosisModal({
                   {/* 桌面端表格展示 */}
                   <div className="hidden md:block space-y-3">
                     {(() => {
-                      // 使用后端返回的 chainType 和 inx 字段进行分组
-                      const groupedResults = {
-                        entry: diagnosisResult.results.filter(
-                          (r) => r.fromChainType === 1,
-                        ),
-                        chains: {} as Record<
-                          number,
-                          typeof diagnosisResult.results
-                        >,
-                        exit: diagnosisResult.results.filter(
-                          (r) => r.fromChainType === 3,
-                        ),
-                      };
-
-                      // 按 inx 分组链路测试
-                      diagnosisResult.results.forEach((r) => {
-                        if (r.fromChainType === 2 && r.fromInx != null) {
-                          if (!groupedResults.chains[r.fromInx]) {
-                            groupedResults.chains[r.fromInx] = [];
-                          }
-                          groupedResults.chains[r.fromInx].push(r);
-                        }
-                      });
+                      const entryResults = diagnosisResult.results;
 
                       const renderTableSection = (
                         title: string,
@@ -308,55 +286,14 @@ export function DiagnosisModal({
                         );
                       };
 
-                      return (
-                        <>
-                          {/* 入口测试 */}
-                          {renderTableSection("入口测试", groupedResults.entry)}
-
-                          {/* 链路测试（按跳数排序） */}
-                          {Object.keys(groupedResults.chains)
-                            .map(Number)
-                            .sort((a, b) => a - b)
-                            .map((hop) =>
-                              renderTableSection(
-                                `转发链 · 第 ${hop} 跳`,
-                                groupedResults.chains[hop],
-                              ),
-                            )}
-
-                          {/* 出口测试 */}
-                          {renderTableSection("出口测试", groupedResults.exit)}
-                        </>
-                      );
+                      return renderTableSection("入口测试", entryResults);
                     })()}
                   </div>
 
                   {/* 移动端卡片展示 */}
                   <div className="md:hidden space-y-3">
                     {(() => {
-                      // 使用后端返回的 chainType 和 inx 字段进行分组
-                      const groupedResults = {
-                        entry: diagnosisResult.results.filter(
-                          (r) => r.fromChainType === 1,
-                        ),
-                        chains: {} as Record<
-                          number,
-                          typeof diagnosisResult.results
-                        >,
-                        exit: diagnosisResult.results.filter(
-                          (r) => r.fromChainType === 3,
-                        ),
-                      };
-
-                      // 按 inx 分组链路测试
-                      diagnosisResult.results.forEach((r) => {
-                        if (r.fromChainType === 2 && r.fromInx != null) {
-                          if (!groupedResults.chains[r.fromInx]) {
-                            groupedResults.chains[r.fromInx] = [];
-                          }
-                          groupedResults.chains[r.fromInx].push(r);
-                        }
-                      });
+                      const entryResults = diagnosisResult.results;
 
                       const renderCardSection = (
                         title: string,
@@ -433,26 +370,7 @@ export function DiagnosisModal({
                         );
                       };
 
-                      return (
-                        <>
-                          {/* 入口测试 */}
-                          {renderCardSection("入口测试", groupedResults.entry)}
-
-                          {/* 链路测试（按跳数排序） */}
-                          {Object.keys(groupedResults.chains)
-                            .map(Number)
-                            .sort((a, b) => a - b)
-                            .map((hop) =>
-                              renderCardSection(
-                                `转发链 · 第 ${hop} 跳`,
-                                groupedResults.chains[hop],
-                              ),
-                            )}
-
-                          {/* 出口测试 */}
-                          {renderCardSection("出口测试", groupedResults.exit)}
-                        </>
-                      );
+                      return renderCardSection("入口测试", entryResults);
                     })()}
                   </div>
                 </div>

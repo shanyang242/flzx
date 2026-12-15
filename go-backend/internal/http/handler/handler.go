@@ -41,8 +41,6 @@ type Handler struct {
 	realmDNS              realmDNSCache
 	reservedTunnelSlotsMu sync.Mutex
 	reservedTunnelSlots   map[userTunnelSlotKey]int64
-	captchaMu             sync.Mutex
-	captchaTokens         map[string]int64
 
 	jobsMu      sync.Mutex
 	jobsCancel  context.CancelFunc
@@ -60,11 +58,6 @@ type loginRequest struct {
 	Username  string `json:"username"`
 	Password  string `json:"password"`
 	CaptchaID string `json:"captchaId"`
-}
-
-type captchaVerifyRequest struct {
-	ID   string `json:"id"`
-	Data string `json:"data"`
 }
 
 type nameRequest struct {
@@ -93,7 +86,6 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 		repo:                     repo,
 		jwtSecret:                jwtSecret,
 		wsServer:                 ws.NewServer(repo, jwtSecret),
-		captchaTokens:            make(map[string]int64),
 		nodeOnlineRedeployAt:     make(map[int64]time.Time),
 		nodeOnlineRedeployQueued: make(map[int64]struct{}),
 		nodeOnlineRedeploying:    make(map[int64]struct{}),
@@ -135,7 +127,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/config/update", h.updateConfigs)
 	mux.HandleFunc("/api/v1/config/update-single", h.updateSingleConfig)
 	mux.HandleFunc("/api/v1/captcha/check", h.checkCaptcha)
-	mux.HandleFunc("/api/v1/captcha/verify", h.captchaVerify)
 	mux.HandleFunc("/api/v1/user/updatePassword", h.updatePassword)
 	mux.HandleFunc("/api/v1/user/list", h.userList)
 	mux.HandleFunc("/api/v1/user/create", h.userCreate)
@@ -151,7 +142,6 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/node/update-order", h.nodeUpdateOrder)
 	mux.HandleFunc("/api/v1/node/dismiss-expiry-reminder", h.nodeDismissExpiryReminder)
 	mux.HandleFunc("/api/v1/node/batch-delete", h.nodeBatchDelete)
-	mux.HandleFunc("/api/v1/node/check-status", h.nodeCheckStatus)
 	mux.HandleFunc("/api/v1/tunnel/list", h.tunnelList)
 	mux.HandleFunc("/api/v1/tunnel/create", h.tunnelCreate)
 	mux.HandleFunc("/api/v1/tunnel/get", h.tunnelGet)
@@ -188,10 +178,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/tunnel/user/update", h.userTunnelUpdate)
 	mux.HandleFunc("/api/v1/tunnel/user/remove", h.userTunnelRemove)
 	mux.HandleFunc("/api/v1/flow/statistics", h.flowStatistics)
-	mux.HandleFunc("/api/v1/open_api/sub_store", h.openAPISubStore)
 
 	mux.HandleFunc("/flow/test", h.flowTest)
-	mux.HandleFunc("/error", h.errorPage)
 }
 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
@@ -227,17 +215,15 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if !h.consumeCaptchaToken(captchaID) {
-			secretCfg, err := h.repo.GetConfigByName("cloudflare_secret_key")
-			if err != nil || secretCfg == nil || strings.TrimSpace(secretCfg.Value) == "" {
-				response.WriteJSON(w, response.ErrDefault("验证码校验失败"))
-				return
-			}
+		secretCfg, err := h.repo.GetConfigByName("cloudflare_secret_key")
+		if err != nil || secretCfg == nil || strings.TrimSpace(secretCfg.Value) == "" {
+			response.WriteJSON(w, response.ErrDefault("验证码校验失败"))
+			return
+		}
 
-			if !h.verifyCloudflareTurnstile(captchaID, strings.TrimSpace(secretCfg.Value)) {
-				response.WriteJSON(w, response.ErrDefault("验证码校验失败"))
-				return
-			}
+		if !h.verifyCloudflareTurnstile(captchaID, strings.TrimSpace(secretCfg.Value)) {
+			response.WriteJSON(w, response.ErrDefault("验证码校验失败"))
+			return
 		}
 	}
 
@@ -250,8 +236,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
 		return
 	}
-	passwordMatched, passwordWasLegacy := security.VerifyPassword(user.Pwd, req.Password)
-	if !passwordMatched {
+	if !security.VerifyPassword(user.Pwd, req.Password) {
 		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
 		return
 	}
@@ -259,20 +244,8 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("账号被停用"))
 		return
 	}
-	issueAt := time.Now()
-	if passwordWasLegacy {
-		updatedAt := time.Now().UnixMilli()
-		hashedPassword, err := security.HashPassword(req.Password)
-		if err != nil {
-			log.Printf("legacy password rehash skipped user_id=%d path=login err=%v", user.ID, err)
-		} else if err := h.repo.UpdateUserPassword(user.ID, hashedPassword, updatedAt); err != nil {
-			log.Printf("legacy password rehash update skipped user_id=%d path=login err=%v", user.ID, err)
-		} else {
-			issueAt = time.UnixMilli(updatedAt + 1)
-		}
-	}
 
-	token, err := auth.GenerateTokenAt(user.ID, user.User, user.RoleID, h.jwtSecret, issueAt)
+	token, err := auth.GenerateTokenAt(user.ID, user.User, user.RoleID, h.jwtSecret, time.Now())
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -306,11 +279,6 @@ func (h *Handler) getConfigByName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	configName := strings.ToLower(strings.TrimSpace(req.Name))
-	if configName == "license_key" || configName == "license_machine_id" || configName == "machine_fingerprint" ||
-		configName == "gist_token" || configName == "gist_password" || configName == "github_token" {
-		response.WriteJSON(w, response.Err(403, "禁止访问系统授权凭据"))
-		return
-	}
 	if !isAdminRequest(r) {
 		if _, authenticated := r.Context().Value(middleware.ClaimsContextKey).(auth.Claims); !authenticated {
 			if repo.IsSensitiveConfigKey(configName) {
@@ -356,13 +324,6 @@ func (h *Handler) getConfigs(w http.ResponseWriter, r *http.Request) {
 	if !isAdmin || claims.RoleID != 0 {
 		cfgMap = repo.FilterSensitiveConfigs(cfgMap)
 	}
-	delete(cfgMap, "license_key")
-	delete(cfgMap, "license_machine_id")
-	delete(cfgMap, "machine_fingerprint")
-	// Legacy tokens are never sent back, to admins either.
-	delete(cfgMap, "gist_token")
-	delete(cfgMap, "gist_password")
-	delete(cfgMap, "github_token")
 	response.WriteJSON(w, response.OK(cfgMap))
 }
 
@@ -449,146 +410,6 @@ func (h *Handler) finishForwardSave(id int64) {
 	h.forwardUpdates.Delete(id)
 }
 
-func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("请求失败"))
-		return
-	}
-	if h == nil || h.repo == nil {
-		response.WriteJSON(w, response.Err(-2, "database unavailable"))
-		return
-	}
-
-	query := r.URL.Query()
-	if query.Has("pwd") {
-		response.WriteJSON(w, response.Err(400, "出于安全考虑，请勿在 URL 参数中传递密码，请使用 POST 请求体或 HTTP Basic Auth"))
-		return
-	}
-
-	var username, password string
-	tunnel := strings.TrimSpace(query.Get("tunnel"))
-
-	if basicUser, basicPwd, ok := r.BasicAuth(); ok {
-		username = strings.TrimSpace(basicUser)
-		password = strings.TrimSpace(basicPwd)
-	} else if r.Method == http.MethodPost {
-		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-		if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
-			if err := r.ParseForm(); err == nil {
-				username = strings.TrimSpace(r.PostFormValue("user"))
-				password = strings.TrimSpace(r.PostFormValue("pwd"))
-				if v := strings.TrimSpace(r.PostFormValue("tunnel")); v != "" {
-					tunnel = v
-				}
-			}
-		} else {
-			var body struct {
-				User   string `json:"user"`
-				Pwd    string `json:"pwd"`
-				Tunnel string `json:"tunnel"`
-			}
-			if err := decodeJSON(r.Body, &body); err != nil {
-				response.WriteJSON(w, response.ErrDefault("请求参数错误"))
-				return
-			}
-			username = strings.TrimSpace(body.User)
-			password = strings.TrimSpace(body.Pwd)
-			if v := strings.TrimSpace(body.Tunnel); v != "" {
-				tunnel = v
-			}
-		}
-	}
-	if tunnel == "" {
-		tunnel = "-1"
-	}
-
-	if username == "" {
-		response.WriteJSON(w, response.ErrDefault("用户不能为空"))
-		return
-	}
-	if password == "" {
-		response.WriteJSON(w, response.ErrDefault("密码不能为空"))
-		return
-	}
-
-	user, err := h.repo.GetUserByUsername(username)
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	if user == nil {
-		response.WriteJSON(w, response.ErrDefault("鉴权失败"))
-		return
-	}
-	passwordMatched, passwordWasLegacy := security.VerifyPassword(user.Pwd, password)
-	if !passwordMatched {
-		response.WriteJSON(w, response.ErrDefault("鉴权失败"))
-		return
-	}
-	if user.Status == 0 {
-		response.WriteJSON(w, response.ErrDefault("账号被停用"))
-		return
-	}
-	if user.MustChangePassword != 0 {
-		response.WriteJSON(w, response.Err(403, "请先修改默认用户名和密码"))
-		return
-	}
-	if passwordWasLegacy {
-		hashedPassword, err := security.HashPassword(password)
-		if err != nil {
-			log.Printf("legacy password rehash skipped user_id=%d path=sub_store err=%v", user.ID, err)
-		} else if err := h.repo.UpdateUserPassword(user.ID, hashedPassword, time.Now().UnixMilli()); err != nil {
-			log.Printf("legacy password rehash update skipped user_id=%d path=sub_store err=%v", user.ID, err)
-		}
-	}
-
-	headerValue := ""
-
-	if tunnel == "-1" {
-		headerValue = buildSubscriptionHeader(user.OutFlow, user.InFlow, userFlowLimitBytes(user), user.ExpTime/1000)
-	} else {
-		tunnelID, parseErr := strconv.ParseInt(tunnel, 10, 64)
-		if parseErr != nil || tunnelID <= 0 {
-			response.WriteJSON(w, response.ErrDefault("隧道不存在"))
-			return
-		}
-
-		ut, err := h.repo.GetUserTunnelByID(tunnelID)
-		if err != nil {
-			response.WriteJSON(w, response.Err(-2, err.Error()))
-			return
-		}
-		if ut == nil {
-			response.WriteJSON(w, response.ErrDefault("隧道不存在"))
-			return
-		}
-		if ut.UserID != user.ID {
-			response.WriteJSON(w, response.ErrDefault("隧道不存在"))
-			return
-		}
-
-		headerValue = buildSubscriptionHeader(ut.OutFlow, ut.InFlow, userTunnelFlowLimitBytes(ut), ut.ExpTime/1000)
-	}
-
-	w.Header().Set("subscription-userinfo", headerValue)
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte(headerValue))
-}
-
-func (h *Handler) errorPage(w http.ResponseWriter, _ *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=UTF-8")
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = w.Write([]byte("<!DOCTYPE html><html lang='zh-CN'><head><meta charset='UTF-8'><meta name='viewport' content='width=device-width, initial-scale=1.0'><title>错误 404</title></head><body><div style='min-height:100vh;display:flex;align-items:center;justify-content:center;flex-direction:column;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Arial,sans-serif;'><div style='font-size:6rem;color:#333;font-weight:300;'>404</div><div style='font-size:1.2rem;color:#666;'>你推开了后端的大门，却发现里面只有寂寞。</div></div></body></html>"))
-}
-
-func buildSubscriptionHeader(upload, download, total, expire int64) string {
-	return fmt.Sprintf("upload=%d; download=%d; total=%d; expire=%d", download, upload, total, expire)
-}
-
-type errText string
-
-func (e errText) Error() string { return string(e) }
-
 func (h *Handler) userTunnelVisibleList(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
@@ -632,40 +453,6 @@ func (h *Handler) checkCaptcha(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, response.OK(0))
 }
 
-func (h *Handler) captchaVerify(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		response.WriteJSON(w, response.ErrDefault("请求失败"))
-		return
-	}
-
-	var req captchaVerifyRequest
-	if err := decodeJSON(r.Body, &req); err != nil {
-		h.writeCaptchaVerifyResult(w, false, "")
-		return
-	}
-	id := strings.TrimSpace(req.ID)
-	data := strings.TrimSpace(req.Data)
-	if id == "" || data == "" {
-		h.writeCaptchaVerifyResult(w, false, "")
-		return
-	}
-
-	verified := false
-	secretCfg, err := h.repo.GetConfigByName("cloudflare_secret_key")
-	if err == nil && secretCfg != nil && strings.TrimSpace(secretCfg.Value) != "" {
-		verified = h.verifyCloudflareTurnstile(data, strings.TrimSpace(secretCfg.Value))
-	} else {
-		verified = data == "ok"
-	}
-	if !verified {
-		h.writeCaptchaVerifyResult(w, false, "")
-		return
-	}
-
-	h.markCaptchaToken(id)
-	h.writeCaptchaVerifyResult(w, true, id)
-}
-
 func (h *Handler) flowTest(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write([]byte("test"))
@@ -695,10 +482,6 @@ func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
 		}
 		if repo.IsSensitiveConfigKey(key) && !isAdminRequest(r) {
 			response.WriteJSON(w, response.Err(403, "禁止访问敏感配置"))
-			return
-		}
-		if repo.IsSystemManagedConfigKey(key) {
-			response.WriteJSON(w, response.ErrDefault("该配置由系统管理"))
 			return
 		}
 
@@ -742,10 +525,6 @@ func (h *Handler) updateSingleConfig(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(403, "禁止访问敏感配置"))
 		return
 	}
-	if repo.IsSystemManagedConfigKey(name) {
-		response.WriteJSON(w, response.ErrDefault("该配置由系统管理"))
-		return
-	}
 
 	value, err := normalizeAndValidateConfigValue(name, req.Value)
 	if err != nil {
@@ -776,6 +555,12 @@ func isAdminRequest(r *http.Request) bool {
 
 func normalizeAndValidateConfigValue(key, value string) (string, error) {
 	switch strings.TrimSpace(key) {
+	case "ip":
+		normalized := strings.TrimSpace(value)
+		if normalized == "" {
+			return "", nil
+		}
+		return panelAgentAddress(normalized)
 	case "app_logo", "app_favicon":
 		normalized := strings.TrimSpace(value)
 		if normalized == "" {
@@ -865,8 +650,7 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	passwordMatched, _ := security.VerifyPassword(user.Pwd, req.CurrentPassword)
-	if !passwordMatched {
+	if !security.VerifyPassword(user.Pwd, req.CurrentPassword) {
 		response.WriteJSON(w, response.ErrDefault("当前密码错误"))
 		return
 	}
@@ -931,69 +715,6 @@ func (h *Handler) captchaEnabled() (bool, error) {
 	}
 
 	return true, nil
-}
-
-func (h *Handler) markCaptchaToken(token string) {
-	if h == nil {
-		return
-	}
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return
-	}
-	now := time.Now().UnixMilli()
-	exp := now + int64(5*time.Minute/time.Millisecond)
-
-	h.captchaMu.Lock()
-	defer h.captchaMu.Unlock()
-	if h.captchaTokens == nil {
-		h.captchaTokens = make(map[string]int64)
-	}
-	for k, v := range h.captchaTokens {
-		if v <= now {
-			delete(h.captchaTokens, k)
-		}
-	}
-	h.captchaTokens[token] = exp
-}
-
-func (h *Handler) consumeCaptchaToken(token string) bool {
-	if h == nil {
-		return false
-	}
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return false
-	}
-	now := time.Now().UnixMilli()
-
-	h.captchaMu.Lock()
-	defer h.captchaMu.Unlock()
-	if h.captchaTokens == nil {
-		return false
-	}
-	for k, v := range h.captchaTokens {
-		if v <= now {
-			delete(h.captchaTokens, k)
-		}
-	}
-	exp, ok := h.captchaTokens[token]
-	if !ok {
-		return false
-	}
-	delete(h.captchaTokens, token)
-	return exp > now
-}
-
-func (h *Handler) writeCaptchaVerifyResult(w http.ResponseWriter, success bool, token string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	payload := map[string]interface{}{
-		"success": success,
-		"data": map[string]interface{}{
-			"validToken": token,
-		},
-	}
-	_ = json.NewEncoder(w).Encode(payload)
 }
 
 func decodeJSON(body io.ReadCloser, out interface{}) error {

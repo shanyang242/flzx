@@ -649,9 +649,9 @@ func TestNodeUpdateRollsBackOnKernelRejectAndAllowsRetry(t *testing.T) {
 	}
 }
 
-// Re-audit S2: Install script verification must never rely solely on a checksum
-// fetched from the same download proxy.
-func TestNodeInstallScriptChecksumIndependentOfProxy(t *testing.T) {
+// Re-audit S2: Install commands always fetch install.sh directly from GitHub
+// (no mirror proxy) and verify its SHA-256 digest before execution.
+func TestNodeInstallScriptDirectGitHubAndChecksumVerification(t *testing.T) {
 	r, err := repo.Open(filepath.Join(t.TempDir(), "install-verify.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -660,12 +660,6 @@ func TestNodeInstallScriptChecksumIndependentOfProxy(t *testing.T) {
 	h := New(r, "test-secret")
 	nodeID := seedRelayTargetNode(t, r, "verify-node", "198.51.100.20")
 	if err := r.UpsertConfig("ip", "https://panel.example.com", 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.UpsertConfig("github_proxy_enabled", "true", 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.UpsertConfig("github_proxy_url", "https://mirror.example.com", 0); err != nil {
 		t.Fatal(err)
 	}
 
@@ -686,7 +680,7 @@ func TestNodeInstallScriptChecksumIndependentOfProxy(t *testing.T) {
 		return out.Data
 	}
 
-	// Unpinned dev build: script via proxy, checksum directly from GitHub.
+	// Unpinned dev build: both script and checksum are fetched directly from GitHub.
 	oldPinnedVer, oldPinnedSHA := pinnedReleaseVersion, pinnedInstallScriptSHA256
 	pinnedReleaseVersion, pinnedInstallScriptSHA256 = "", ""
 	defer func() {
@@ -694,8 +688,11 @@ func TestNodeInstallScriptChecksumIndependentOfProxy(t *testing.T) {
 		pinnedInstallScriptSHA256 = oldPinnedSHA
 	}()
 	devCmd := fetchCmd()
-	if strings.Contains(devCmd, "mirror.example.com/https://github.com/"+githubRepo+"/releases/latest/download/install.sh.sha256") {
-		t.Fatalf("dev install command fetched checksum from untrusted mirror: %s", devCmd)
+	if strings.Contains(devCmd, "PROXY_ENABLED") || strings.Contains(devCmd, "PROXY_URL") || strings.Contains(devCmd, "gcode.hostcentral.cc") {
+		t.Fatalf("dev install command unexpectedly references download proxy: %s", devCmd)
+	}
+	if !strings.Contains(devCmd, "curl -fsSL https://github.com/"+githubRepo+"/releases/latest/download/install.sh -o ./install.sh") {
+		t.Fatalf("dev install command did not fetch script directly from GitHub: %s", devCmd)
 	}
 	if !strings.Contains(devCmd, "curl -fsSL https://github.com/"+githubRepo+"/releases/latest/download/install.sh.sha256 -o ./install.sh.sha256") {
 		t.Fatalf("dev install command did not fetch checksum directly from GitHub: %s", devCmd)
@@ -709,7 +706,7 @@ func TestNodeInstallScriptChecksumIndependentOfProxy(t *testing.T) {
 	if strings.Contains(relCmd, ".sha256") {
 		t.Fatalf("pinned release command should verify inline digest rather than fetching .sha256: %s", relCmd)
 	}
-	if !strings.Contains(relCmd, "mirror.example.com/https://github.com/"+githubRepo+"/releases/download/0.0.3/install.sh") ||
+	if !strings.Contains(relCmd, "curl -fsSL https://github.com/"+githubRepo+"/releases/download/0.0.3/install.sh -o ./install.sh") ||
 		!strings.Contains(relCmd, digest) {
 		t.Fatalf("pinned release command missing pinned URL or trusted digest: %s", relCmd)
 	}

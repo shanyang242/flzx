@@ -48,8 +48,6 @@ func TestPublicBrandConfigReturnsSavedValues(t *testing.T) {
 	seedConfigValue(t, r, "app_logo", "logo-data")
 	seedConfigValue(t, r, "app_favicon", "favicon-data")
 	seedConfigValue(t, r, "hide_footer_brand", "true")
-	// A leftover flag from the removed commercial license must not matter.
-	seedConfigValue(t, r, "is_commercial", "false")
 
 	for name, want := range map[string]string{
 		"app_name":          "My Panel",
@@ -129,13 +127,12 @@ func TestConfigGetRestrictsNormalUserToExplicitAllowlist(t *testing.T) {
 	userToken := mustGenerateConfigAccessToken(t, bob.ID, "bob", 1)
 
 	seedConfigValue(t, r, "ip", "https://internal-panel.example:6365")
-	seedConfigValue(t, r, "github_proxy_url", "https://mirror.example")
 	seedConfigValue(t, r, "forward_group_order_map", `{"1":{}}`)
 	seedConfigValue(t, r, "captcha_enabled", "true")
 	seedConfigValue(t, r, "forward_compact_mode", "true")
 	seedConfigValue(t, r, "app_name", "FLZX")
 
-	for _, blocked := range []string{"ip", "github_proxy_url", "forward_group_order_map", "captcha_enabled", "jwt_secret"} {
+	for _, blocked := range []string{"ip", "forward_group_order_map", "captcha_enabled", "jwt_secret"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/get", bytes.NewBufferString(`{"name":"`+blocked+`"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", userToken)
@@ -154,56 +151,6 @@ func TestConfigGetRestrictsNormalUserToExplicitAllowlist(t *testing.T) {
 		resp := httptest.NewRecorder()
 		router.ServeHTTP(resp, req)
 		assertHandlerConfigValue(t, resp, name, want)
-	}
-}
-
-func TestConfigGetNeverReturnsLicenseCredentials(t *testing.T) {
-	router, r := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
-	seedConfigValue(t, r, "license_key", "license-secret")
-	seedConfigValue(t, r, "machine_fingerprint", "fingerprint-secret")
-
-	for _, name := range []string{"license_key", "license_machine_id", "machine_fingerprint"} {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/get", bytes.NewBufferString(`{"name":"`+name+`"}`))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", adminToken)
-		resp := httptest.NewRecorder()
-		router.ServeHTTP(resp, req)
-		assertHandlerCodeMsg(t, resp, 403, "禁止访问系统授权凭据")
-	}
-}
-
-func TestConfigListNeverReturnsLicenseCredentials(t *testing.T) {
-	router, r := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
-	seedConfigValue(t, r, "license_key", "license-secret")
-	seedConfigValue(t, r, "license_machine_id", "machine-id")
-	seedConfigValue(t, r, "machine_fingerprint", "fingerprint-secret")
-	seedConfigValue(t, r, "is_commercial", "true")
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/list", nil)
-	req.Header.Set("Authorization", adminToken)
-	resp := httptest.NewRecorder()
-	router.ServeHTTP(resp, req)
-
-	var out struct {
-		Code int               `json:"code"`
-		Data map[string]string `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if out.Code != 0 || out.Data["is_commercial"] != "true" {
-		t.Fatalf("unexpected config response: %+v", out)
-	}
-	if _, ok := out.Data["license_key"]; ok {
-		t.Fatal("license_key must not be returned")
-	}
-	if _, ok := out.Data["license_machine_id"]; ok {
-		t.Fatal("license_machine_id must not be returned")
-	}
-	if _, ok := out.Data["machine_fingerprint"]; ok {
-		t.Fatal("machine_fingerprint must not be returned")
 	}
 }
 
@@ -279,37 +226,27 @@ func TestConfigUpdateSingleAllowsCloudflareSecretKeyWrite(t *testing.T) {
 	}
 }
 
-func TestConfigUpdateRejectsLicenseKeyWrite(t *testing.T) {
+func TestConfigUpdateRejectsCleartextPanelAddress(t *testing.T) {
 	router, r := setupConfigAccessTestRouter(t)
 	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/update", bytes.NewBufferString(`{"license_key":"license-secret"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", adminToken)
-	resp := httptest.NewRecorder()
-
-	router.ServeHTTP(resp, req)
-
-	assertHandlerCodeMsg(t, resp, -1, "该配置由系统管理")
-	if cfg, err := r.GetConfigByName("license_key"); err != nil || cfg != nil {
-		t.Fatalf("license_key should not be written, got %#v err=%v", cfg, err)
+	for _, bad := range []string{"http://panel.example.com:6365", "ws://panel.example.com:6365"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/update", bytes.NewBufferString(`{"ip":"`+bad+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", adminToken)
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		assertHandlerCodeMsg(t, resp, -1, "面板后端地址仅支持 HTTPS/WSS 加密连接，禁止使用明文 HTTP/WS")
 	}
-}
 
-func TestConfigUpdateSingleRejectsLicenseKeyWrite(t *testing.T) {
-	router, r := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/update-single", bytes.NewBufferString(`{"name":"license_key","value":"license-secret"}`))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", adminToken)
-	resp := httptest.NewRecorder()
-
-	router.ServeHTTP(resp, req)
-
-	assertHandlerCodeMsg(t, resp, -1, "该配置由系统管理")
-	if cfg, err := r.GetConfigByName("license_key"); err != nil || cfg != nil {
-		t.Fatalf("license_key should not be written, got %#v err=%v", cfg, err)
+	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/config/update", bytes.NewBufferString(`{"ip":"panel.example.com:443"}`))
+	okReq.Header.Set("Content-Type", "application/json")
+	okReq.Header.Set("Authorization", adminToken)
+	okResp := httptest.NewRecorder()
+	router.ServeHTTP(okResp, okReq)
+	assertHandlerCode(t, okResp, 0)
+	if cfg, err := r.GetConfigByName("ip"); err != nil || cfg == nil || cfg.Value != "https://panel.example.com:443" {
+		t.Fatalf("expected normalized https panel address, got %+v err=%v", cfg, err)
 	}
 }
 

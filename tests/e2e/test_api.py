@@ -115,13 +115,3 @@ class TestAPIForwardManagement:
         response = authenticated_api.post("/forward/list")
         assert response["code"] == 0
         assert isinstance(response["data"], list)
-
-
-@pytest.mark.api
-class TestAPIBackup:
-    """API backup tests."""
-
-    def test_backup_export(self, authenticated_api: APIClient):
-        """Test backup export."""
-        response = authenticated_api.backup_export()
-        assert "version" in response, f"Expected version in backup response: {response}"

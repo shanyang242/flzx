@@ -3,8 +3,6 @@ package handler
 import (
 	"strings"
 	"time"
-
-	"go-backend/internal/store/repo"
 )
 
 // githubRepo is where releases (node installer, agent binaries) are fetched
@@ -20,38 +18,7 @@ var (
 	pinnedInstallScriptSHA256 = ""
 )
 
-const (
-	defaultGithubProxyEnabled = true
-	defaultGithubProxyURL     = "https://gcode.hostcentral.cc"
-)
-
 const nodeOnlineRedeployCooldown = 30 * time.Second
-
-func (h *Handler) getGithubProxyConfig() (enabled bool, proxyURL string) {
-	enabled = defaultGithubProxyEnabled
-	proxyURL = defaultGithubProxyURL
-
-	if h == nil || h.repo == nil {
-		return
-	}
-
-	if enabledCfg, err := h.repo.GetConfigByName("github_proxy_enabled"); err == nil && enabledCfg != nil {
-		enabled = enabledCfg.Value != "false"
-	}
-
-	if urlCfg, err := h.repo.GetConfigByName("github_proxy_url"); err == nil && urlCfg != nil {
-		trimmed := strings.TrimSpace(urlCfg.Value)
-		if trimmed != "" && !repo.IsLegacyPanelGithubMirrorURL(trimmed) {
-			proxyURL = trimmed
-			if !strings.HasPrefix(proxyURL, "http://") && !strings.HasPrefix(proxyURL, "https://") {
-				proxyURL = "https://" + proxyURL
-			}
-			proxyURL = strings.TrimSuffix(proxyURL, "/")
-		}
-	}
-
-	return
-}
 
 func (h *Handler) onNodeOnline(nodeID int64) {
 	if h == nil || h.repo == nil || h.wsServer == nil {

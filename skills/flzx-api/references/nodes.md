@@ -7,7 +7,6 @@
 | `/api/v1/node/list` | `{}`，列出服务器 |
 | `/api/v1/node/create` | 新建，见下面字段 |
 | `/api/v1/node/update` | `id` 加需保留的服务器配置及修改内容 |
-| `/api/v1/node/check-status` | `{}` 查询状态，或 `{"nodeId":1}` 指定服务器 |
 | `/api/v1/node/install` | `{"id":1,"mode":"all"}` 获取安装命令 |
 | `/api/v1/node/delete` | `{"id":1,"uninstall":false}` |
 | `/api/v1/node/batch-delete` | `{"ids":[1,2],"uninstall":false}` |

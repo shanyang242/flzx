@@ -101,7 +101,7 @@ func defaultString(value, fallback string) string {
 	return value
 }
 
-func normalizeForwardProxyProtocol(legacy, receive, send int) (int, int) {
+func NormalizeForwardProxyProtocol(legacy, receive, send int) (int, int) {
 	if send == 0 && legacy > 0 {
 		send = legacy
 	}

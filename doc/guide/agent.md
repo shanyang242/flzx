@@ -34,6 +34,4 @@ rc-service flzx-agent status
 
 ## 连接协议
 
-`https://` / `wss://` 使用 TLS，`http://` / `ws://` 明确使用明文连接；没有协议的地址默认使用 TLS。证书验证或连接失败时不会自动降级为明文。
-
-在 HTTP 测试环境中，应把地址明确写成 `http://IP:端口`。使用 HTTPS 时确保域名证书有效，反向代理能转发 `/system-info` WebSocket 请求。
+仅支持 `https://` / `wss://` TLS 加密连接（未填写协议时默认按 TLS 连接）。明文 `http://` / `ws://` 已被禁止，证书验证或连接失败时不会降级。请确保域名证书有效，且反向代理能正常转发 `/system-info` WebSocket 请求。

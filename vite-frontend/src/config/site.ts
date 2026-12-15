@@ -21,9 +21,6 @@ const PUBLIC_BRAND_CONFIG_KEYS = [
 ] as const;
 const SENSITIVE_CONFIG_KEYS = new Set([
   "jwt_secret",
-  "license_key",
-  "license_machine_id",
-  "machine_fingerprint",
   "cloudflare_secret_key",
 ]);
 const GITHUB_REPO =

@@ -127,9 +127,7 @@ func shouldSkip(path string) bool {
 	switch {
 	case path == "/flow/test":
 		return true
-	case strings.HasPrefix(path, "/api/v1/open_api/"):
-		return true
-	case strings.HasPrefix(path, "/api/v1/captcha/"):
+	case path == "/api/v1/captcha/check":
 		return true
 	case path == "/api/v1/config/get":
 		return false

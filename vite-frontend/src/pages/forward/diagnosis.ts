@@ -10,9 +10,6 @@ export interface ForwardDiagnosisEntry {
   averageTime?: number;
   packetLoss?: number;
   fromChainType?: number;
-  fromInx?: number;
-  toChainType?: number;
-  toInx?: number;
 }
 
 export interface ForwardDiagnosisResult {

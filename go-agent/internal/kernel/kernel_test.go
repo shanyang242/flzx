@@ -88,7 +88,7 @@ func serveKernel(t *testing.T, payload []byte) (*httptest.Server, *int) {
 	t.Helper()
 	sum := sha256.Sum256(payload)
 	downloads := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/realm-test.zip":
 			downloads++
@@ -99,7 +99,12 @@ func serveKernel(t *testing.T, payload []byte) (*httptest.Server, *int) {
 			http.NotFound(w, r)
 		}
 	}))
-	t.Cleanup(srv.Close)
+	oldClient := fetchHTTPClient
+	fetchHTTPClient = srv.Client()
+	t.Cleanup(func() {
+		fetchHTTPClient = oldClient
+		srv.Close()
+	})
 	return srv, &downloads
 }
 
@@ -395,17 +400,22 @@ func sha(b []byte) string {
 
 func TestInstallIntegrityRules(t *testing.T) {
 	payload := []byte("#!/bin/sh\nexec sleep 300\n")
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/bin-test":
 			_, _ = w.Write(payload)
 		case "/repos/o/r/releases/latest":
-			fmt.Fprintf(w, `{"tag_name":"v1.2.3","assets":[{"name":"tool-1.2.3-test","digest":"sha256:%s","browser_download_url":"%s/bin-test"},{"name":"nodigest-1.2.3-test","browser_download_url":"x"}]}`, sha(payload), "http://"+r.Host)
+			fmt.Fprintf(w, `{"tag_name":"v1.2.3","assets":[{"name":"tool-1.2.3-test","digest":"sha256:%s","browser_download_url":"%s/bin-test"},{"name":"nodigest-1.2.3-test","browser_download_url":"x"}]}`, sha(payload), "https://"+r.Host)
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	defer srv.Close()
+	oldClient := fetchHTTPClient
+	fetchHTTPClient = srv.Client()
+	defer func() {
+		fetchHTTPClient = oldClient
+		srv.Close()
+	}()
 	old := githubAPIBase
 	githubAPIBase = srv.URL
 	defer func() { githubAPIBase = old }()
@@ -418,6 +428,7 @@ func TestInstallIntegrityRules(t *testing.T) {
 	}{
 		{"pinned ok", Download{URL: srv.URL + "/bin-{ARCH}", Archive: "raw", BinName: "tool", ArchMap: arch, SHA256: map[string]string{"test": sha(payload)}}, ""},
 		{"pinned mismatch", Download{URL: srv.URL + "/bin-{ARCH}", Archive: "raw", BinName: "tool", ArchMap: arch, SHA256: map[string]string{"test": strings.Repeat("0", 64)}}, "校验失败"},
+		{"cleartext http refused", Download{URL: "http://example.com/bin-{ARCH}", Archive: "raw", BinName: "tool", ArchMap: arch, SHA256: map[string]string{"test": sha(payload)}}, "仅支持 HTTPS"},
 		{"no checksum refused", Download{URL: srv.URL + "/bin-{ARCH}", Archive: "raw", BinName: "tool", ArchMap: arch}, "拒绝安装"},
 		{"github digest", Download{URL: "{VERSION}", Archive: "raw", BinName: "tool", ArchMap: arch, GitHub: &GitHubRelease{Repo: "o/r", Asset: "tool-{VERSION}-{ARCH}"}}, ""},
 		{"github without digest", Download{Archive: "raw", BinName: "tool", ArchMap: arch, GitHub: &GitHubRelease{Repo: "o/r", Asset: "nodigest-{VERSION}-{ARCH}"}}, "校验值"},
@@ -451,27 +462,6 @@ func TestLogRingStripsANSI(t *testing.T) {
 	r.add("\x1b[2m2026-10-14T16:14:14Z\x1b[0m \x1b[31mERROR\x1b[0m bind failed")
 	if got := r.tail(1)[0]; got != "2026-10-14T16:14:14Z ERROR bind failed" {
 		t.Fatalf("got %q", got)
-	}
-}
-
-func TestResolveGitHubThroughPanelMirror(t *testing.T) {
-	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		paths = append(paths, r.URL.Path)
-		fmt.Fprintf(w, `{"tag_name":"v1.0.0","assets":[{"name":"tool-1.0.0","digest":"sha256:%s","browser_download_url":"https://github.com/o/r/releases/download/v1.0.0/tool-1.0.0"}]}`, strings.Repeat("a", 64))
-	}))
-	defer srv.Close()
-
-	mirror := srv.URL + "/api/v1/open_api/gh"
-	url, _, err := resolveGitHub(context.Background(), &GitHubRelease{Repo: "o/r", Asset: "tool-{VERSION}", Proxy: mirror}, "amd64")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(paths) != 1 || paths[0] != "/api/v1/open_api/gh/https://api.github.com/repos/o/r/releases/latest" {
-		t.Fatalf("API looked up at %v", paths)
-	}
-	if url != mirror+"/https://github.com/o/r/releases/download/v1.0.0/tool-1.0.0" {
-		t.Fatalf("download url %s", url)
 	}
 }
 

@@ -189,14 +189,6 @@ class APIClient:
         """Delete forward."""
         return self.post("/forward/delete", {"id": forward_id})
 
-    def backup_export(self, types: Optional[list[str]] = None) -> dict[str, Any]:
-        """Export backup data."""
-        return self.post("/backup/export", {"types": types or []})
-
-    def backup_import(self, backup_data: dict, types: list[str]) -> dict[str, Any]:
-        """Import backup data."""
-        return self.post("/backup/import", {"types": types, **backup_data})
-
 
 class TestUser:
     """The panel's only account, the admin, as the tests log in."""

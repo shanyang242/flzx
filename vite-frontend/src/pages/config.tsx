@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { Palette, Server, Settings2, Shield } from "lucide-react";
+import { Palette, Settings2, Shield } from "lucide-react";
 import toast from "react-hot-toast";
 
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -77,9 +77,9 @@ const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: "ip",
     label: "面板后端地址",
-    placeholder: "https://panel.example.com:443",
+    placeholder: "https://panel.example.com",
     description:
-      "服务器连接面板用，默认使用 HTTPS，连接失败不会降级；不加密的后端需显式填写 http://IP:端口，仅用于受信任网络",
+      "服务器连接面板用，仅支持 HTTPS/WSS 加密连接（未写协议时默认补全 https://），禁止使用明文 HTTP/WS",
     type: "input",
   },
   {
@@ -137,21 +137,6 @@ const CONFIG_ITEMS: ConfigItem[] = [
     dependsOn: "captcha_enabled",
     dependsValue: "true",
   },
-  {
-    key: "github_proxy_enabled",
-    label: "开启 GitHub 加速",
-    description: "服务器安装和内核下载经代理，适合 GitHub 访问受限的地区",
-    type: "switch",
-  },
-  {
-    key: "github_proxy_url",
-    label: "加速地址",
-    placeholder: "https://gcode.hostcentral.cc",
-    description: "GitHub 下载加速代理地址，供服务器安装脚本与内核下载使用",
-    type: "input",
-    dependsOn: "github_proxy_enabled",
-    dependsValue: "true",
-  },
 ];
 
 // 初始化时从缓存读取配置，避免闪烁
@@ -170,8 +155,6 @@ const getInitialConfigs = (): Record<string, string> => {
     "app_bg_image",
     "app_bg_image_light",
     "app_bg_image_dark",
-    "github_proxy_enabled",
-    "github_proxy_url",
     "hide_footer_brand",
   ];
   const initialConfigs: Record<string, string> = {};
@@ -189,21 +172,19 @@ const getInitialConfigs = (): Record<string, string> => {
   return initialConfigs;
 };
 
-type SectionKey = "basic" | "appearance" | "security" | "network";
+type SectionKey = "basic" | "appearance" | "security";
 
 // The groups in page order: desktop tabs, the phone's list.
 const SECTIONS: Array<[SectionKey, string]> = [
   ["basic", "基本"],
   ["appearance", "外观"],
   ["security", "安全"],
-  ["network", "下载加速"],
 ];
 
 const SECTION_ICONS: Record<SectionKey, React.ReactNode> = {
   basic: <Settings2 />,
   appearance: <Palette />,
   security: <Shield />,
-  network: <Server />,
 };
 
 const isSectionKey = (v: string | null): v is SectionKey =>
@@ -225,7 +206,6 @@ const SECTION_CONFIG_KEYS: Partial<Record<SectionKey, string[]>> = {
     "forward_compact_mode",
   ],
   security: ["captcha_enabled", "cloudflare_site_key", "cloudflare_secret_key"],
-  network: ["github_proxy_enabled", "github_proxy_url"],
 };
 
 const describeBackground = (value?: string) => {
@@ -235,8 +215,6 @@ const describeBackground = (value?: string) => {
 
   return `纯色 ${value}`;
 };
-
-const DEFAULT_GITHUB_PROXY = "https://gcode.hostcentral.cc";
 
 export default function ConfigPage() {
   const { t: tr } = useI18n();
@@ -918,28 +896,7 @@ export default function ConfigPage() {
         label={tr(item.label)}
       >
         {renderConfigItem(item)}
-        {item.key === "github_proxy_url" && renderGithubProxyPresets()}
       </Field>
-    );
-  };
-
-  // Quick picks for 加速地址: public GitHub proxy.
-  const renderGithubProxyPresets = () => {
-    const current = (configs.github_proxy_url || "").replace(/\/+$/, "");
-
-    return (
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <Button
-          color={current === DEFAULT_GITHUB_PROXY ? "primary" : "default"}
-          size="sm"
-          variant={current === DEFAULT_GITHUB_PROXY ? "solid" : "bordered"}
-          onPress={() =>
-            handleConfigChange("github_proxy_url", DEFAULT_GITHUB_PROXY)
-          }
-        >
-          公共加速站
-        </Button>
-      </div>
     );
   };
 
@@ -972,7 +929,6 @@ export default function ConfigPage() {
       "forward_compact_mode",
     )}`,
     security: `${tr("启用验证码")} ${onOff("captcha_enabled")}`,
-    network: `${tr("开启 GitHub 加速")} ${onOff("github_proxy_enabled")}`,
   };
 
   const searchText = query.trim().toLowerCase();
@@ -1020,8 +976,7 @@ export default function ConfigPage() {
   const sectionCategory: Record<SectionKey, string> = {
     basic: tr("常规"),
     appearance: tr("常规"),
-    security: tr("安全与网络"),
-    network: tr("安全与网络"),
+    security: tr("安全"),
   };
 
   const navItems = SECTIONS.map(([key, title]) => ({
@@ -1116,17 +1071,6 @@ export default function ConfigPage() {
           </ConfigCard>
         </ConfigCardGrid>
       </ConfigSection>
-
-      <ConfigSection
-        {...sectionProps("network")}
-        summary={summaries.network}
-        title={tr("下载加速")}
-      >
-        <ConfigCard title={tr("下载加速")}>
-          {renderItem("github_proxy_enabled")}
-          {renderItem("github_proxy_url")}
-        </ConfigCard>
-      </ConfigSection>
     </div>
   );
 
@@ -1172,7 +1116,7 @@ export default function ConfigPage() {
       {isH5 ? (
         !shown && (
           <PageHeader
-            description={tr("面板名称、外观、安全与下载加速")}
+            description={tr("面板名称、外观与安全")}
             title={tr("网站配置")}
           />
         )
@@ -1183,7 +1127,7 @@ export default function ConfigPage() {
               {tr("网站配置")}
             </h1>
             <p className="mt-1 truncate text-xs text-default-400">
-              {tr("面板名称、外观、安全与下载加速")}
+              {tr("面板名称、外观与安全")}
             </p>
           </div>
           <div className="w-full sm:w-64">

@@ -105,8 +105,7 @@ const WRITE_WORDS = new Set(
     " ",
   ),
 );
-const isWrite = (segment: string) =>
-  WRITE_WORDS.has(segment.split("-")[0]) || segment === "check-status";
+const isWrite = (segment: string) => WRITE_WORDS.has(segment.split("-")[0]);
 
 const canon = (body: unknown) => {
   if (body === undefined || body === null || body === "") return "";

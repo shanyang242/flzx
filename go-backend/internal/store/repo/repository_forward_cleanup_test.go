@@ -28,7 +28,7 @@ func TestForwardCleanupSurvivesRestartAndRollback(t *testing.T) {
 	if rows, err := r.PendingForwardCleanups(11); err != nil || len(rows) != 0 {
 		t.Fatalf("queued rejected deletion: %+v %v", rows, err)
 	}
-	if ok, err := r.ForwardExists(20); err != nil || !ok {
+	if fwd, err := r.GetForwardRecord(20); err != nil || fwd == nil {
 		t.Fatal("lost original forward")
 	}
 	if err := r.db.Exec("DROP TRIGGER reject_delete").Error; err != nil {

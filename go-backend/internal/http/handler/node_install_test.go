@@ -30,13 +30,16 @@ func TestNodeInstallPanelAddress(t *testing.T) {
 		address string
 		missing bool
 		valid   bool
+		wantMsg string
 	}{
-		{name: "missing", missing: true},
-		{name: "empty"},
-		{name: "whitespace", address: " \t\n "},
-		{name: "path-only", address: "/api/v1"},
+		{name: "missing", missing: true, wantMsg: "面板后端地址"},
+		{name: "empty", wantMsg: "面板后端地址"},
+		{name: "whitespace", address: " \t\n ", wantMsg: "面板后端地址"},
+		{name: "path-only", address: "/api/v1", wantMsg: "面板后端地址"},
+		{name: "explicit-http-rejected", address: "http://panel.example.com:6365/api/v1/", wantMsg: "禁止使用明文 HTTP/WS"},
+		{name: "explicit-ws-rejected", address: "ws://panel.example.com:6365", wantMsg: "禁止使用明文 HTTP/WS"},
 		{name: "backend-url", address: " https://panel.example.com:6365/api/v1/ ", valid: true},
-		{name: "explicit-http", address: "http://panel.example.com:6365/api/v1/", valid: true},
+		{name: "bare-host-port", address: "panel.example.com:6365", valid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if !tc.missing {
@@ -54,23 +57,19 @@ func TestNodeInstallPanelAddress(t *testing.T) {
 					t.Fatal(err)
 				}
 				if !tc.valid {
-					if out.Code != -1 || !strings.Contains(out.Msg, "面板后端地址") || out.Data != nil {
-						t.Fatalf("%s generated command with no address: %+v", mode, out)
+					if out.Code != -1 || !strings.Contains(out.Msg, tc.wantMsg) || out.Data != nil {
+						t.Fatalf("%s generated command with invalid address: %+v", mode, out)
 					}
 					continue
 				}
-				if out.Code != 0 || !strings.Contains(rec.Body.String(), "panel.example.com:6365") {
+				if out.Code != 0 || !strings.Contains(rec.Body.String(), "https://panel.example.com:6365") {
 					t.Fatalf("%s: %s", mode, rec.Body.String())
 				}
 				if strings.Contains(rec.Body.String(), "https://panel.example.com:6365/api/v1/") {
 					t.Fatalf("%s did not normalize backend URL: %s", mode, rec.Body.String())
 				}
-				wantScheme := "https://"
-				if strings.HasPrefix(tc.address, "http://") {
-					wantScheme = "http://"
-				}
-				if !strings.Contains(rec.Body.String(), wantScheme+"panel.example.com:6365") {
-					t.Fatalf("%s lost transport scheme: %s", mode, rec.Body.String())
+				if strings.Contains(rec.Body.String(), "PROXY_ENABLED") || strings.Contains(rec.Body.String(), "PROXY_URL") {
+					t.Fatalf("%s unexpectedly included removed proxy env vars: %s", mode, rec.Body.String())
 				}
 			}
 		})
@@ -259,61 +258,6 @@ func TestDockerComposeInstallFileParses(t *testing.T) {
 	}
 }
 
-func TestLegacyPanelGithubMirrorFallsBackForInstallAndRealm(t *testing.T) {
-	r, err := repo.Open(filepath.Join(t.TempDir(), "legacy-mirror-fallback.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = r.Close() })
-	h := New(r, "unit-test-secret")
-	nodeID := seedRelayTargetNode(t, r, "legacy-mirror-node", "198.51.100.11")
-
-	if err := r.UpsertConfig("ip", "panel.example.com:6365", 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.UpsertConfig("github_proxy_enabled", "true", 0); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.UpsertConfig("github_proxy_url", "https://panel.example.com:6365/api/v1/open_api/gh", 0); err != nil {
-		t.Fatal(err)
-	}
-
-	enabled, proxyURL := h.getGithubProxyConfig()
-	if !enabled || proxyURL != defaultGithubProxyURL {
-		t.Fatalf("getGithubProxyConfig() = (%v, %q), want (true, %q)", enabled, proxyURL, defaultGithubProxyURL)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/node/install",
-		strings.NewReader(fmt.Sprintf(`{"id":%d,"mode":"script"}`, nodeID)))
-	rec := httptest.NewRecorder()
-	h.nodeInstall(rec, req)
-	var out response.R
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
-		t.Fatal(err)
-	}
-	cmd, _ := out.Data.(string)
-	if out.Code != 0 || strings.Contains(cmd, "/api/v1/open_api/gh") || !strings.Contains(cmd, defaultGithubProxyURL) {
-		t.Fatalf("nodeInstall did not fall back from legacy mirror: code=%d cmd=%q", out.Code, cmd)
-	}
-
-	k, err := h.ensureRealmKernel(nodeID, true)
-	if err != nil || k == nil {
-		t.Fatalf("ensureRealmKernel: %+v %v", k, err)
-	}
-	payload, _, err := h.buildKernelApplyPayload(k)
-	if err != nil {
-		t.Fatal(err)
-	}
-	dl, ok := payload["download"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("unexpected download payload type %T", payload["download"])
-	}
-	dlURL, _ := dl["url"].(string)
-	if strings.Contains(dlURL, "/api/v1/open_api/gh") || !strings.HasPrefix(dlURL, defaultGithubProxyURL+"/") {
-		t.Fatalf("realm download URL did not fall back from legacy mirror: %+v", dl)
-	}
-}
-
 func TestDefaultNodeInstallScriptAndReleasePackaging(t *testing.T) {
 	repoRoot := filepath.Clean(filepath.Join("..", "..", "..", ".."))
 	scriptBytes, err := os.ReadFile(filepath.Join(repoRoot, "install.sh"))
@@ -327,17 +271,18 @@ func TestDefaultNodeInstallScriptAndReleasePackaging(t *testing.T) {
 		`PINNED_SHA256_AMD64=""`,
 		`PINNED_SHA256_ARM64=""`,
 		`verify_agent_binary`,
+		`validate_server_addr`,
 		`CHECKSUM_URL="${direct_url}.sha256"`,
-		`PROXY_ENABLED`,
-		`PROXY_URL`,
 		`getopts "a:s:"`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("install.sh missing expected marker %q", want)
 		}
 	}
-	if strings.Contains(script, `CHECKSUM_URL="${DOWNLOAD_URL}.sha256"`) {
-		t.Fatal("install.sh must not default CHECKSUM_URL to proxied DOWNLOAD_URL")
+	for _, forbidden := range []string{`PROXY_ENABLED`, `PROXY_URL`, `gcode.hostcentral.cc`, `CHECKSUM_URL="${DOWNLOAD_URL}.sha256"`} {
+		if strings.Contains(script, forbidden) {
+			t.Fatalf("install.sh must not contain %q", forbidden)
+		}
 	}
 
 	workflowBytes, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "docker-build.yml"))

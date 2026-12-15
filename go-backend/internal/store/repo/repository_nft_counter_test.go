@@ -73,41 +73,6 @@ func TestNftCounterStateUpsertUpdatesExistingKey(t *testing.T) {
 	}
 }
 
-func TestNftCounterStateDeleteByForwardRemovesOnlyMatchingRows(t *testing.T) {
-	r, err := Open(":memory:")
-	if err != nil {
-		t.Fatalf("open repo: %v", err)
-	}
-	defer r.Close()
-
-	inputs := []NftCounterStateInput{
-		{NodeID: 11, ForwardID: 42, Protocol: "tcp", Direction: "to-target", RuleHash: "a", Bytes: 100, Packets: 10, CollectedTime: 1000},
-		{NodeID: 11, ForwardID: 43, Protocol: "udp", Direction: "from-target", RuleHash: "b", Bytes: 200, Packets: 20, CollectedTime: 1000},
-		{NodeID: 12, ForwardID: 42, Protocol: "tcp", Direction: "to-target", RuleHash: "c", Bytes: 300, Packets: 30, CollectedTime: 1000},
-	}
-	if err := r.UpsertNftCounterStates(inputs, 2000); err != nil {
-		t.Fatalf("UpsertNftCounterStates: %v", err)
-	}
-	if err := r.DeleteNftCounterStatesByForward(42); err != nil {
-		t.Fatalf("DeleteNftCounterStatesByForward: %v", err)
-	}
-
-	node11, err := r.GetNftCounterStatesByNode(11)
-	if err != nil {
-		t.Fatalf("GetNftCounterStatesByNode(11): %v", err)
-	}
-	if len(node11) != 1 || node11[0].ForwardID != 43 {
-		t.Fatalf("expected only forward 43 for node 11, got %+v", node11)
-	}
-	node12, err := r.GetNftCounterStatesByNode(12)
-	if err != nil {
-		t.Fatalf("GetNftCounterStatesByNode(12): %v", err)
-	}
-	if len(node12) != 0 {
-		t.Fatalf("expected forward 42 state removed from node 12, got %+v", node12)
-	}
-}
-
 func TestDeleteForwardCascadeRemovesNftCounterStateOnlyForDeletedForward(t *testing.T) {
 	r, err := Open(":memory:")
 	if err != nil {

@@ -64,7 +64,7 @@ func (r *Repository) ListForwards(userID int64) ([]map[string]interface{}, error
 	}
 	items := make([]map[string]interface{}, 0, len(rows))
 	for _, row := range rows {
-		proxyProtocolReceive, proxyProtocolSend := normalizeForwardProxyProtocol(row.ProxyProtocol, row.ProxyProtocolReceive, row.ProxyProtocolSend)
+		proxyProtocolReceive, proxyProtocolSend := NormalizeForwardProxyProtocol(row.ProxyProtocol, row.ProxyProtocolReceive, row.ProxyProtocolSend)
 		inIP, inPort := resolveForwardIngress(ingress[row.ID], strings.TrimSpace(row.IPPreference))
 		item := map[string]interface{}{
 			"id": row.ID, "userId": row.UserID, "userName": row.UserName,

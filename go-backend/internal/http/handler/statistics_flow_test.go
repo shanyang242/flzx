@@ -117,13 +117,13 @@ func TestFlowStatisticsAdminAndUserPackage24hSeries(t *testing.T) {
 
 	// Verify 48h pruning job and clean background jobs start/stop lifecycle.
 	expiredAt := now.Add(-50 * time.Hour)
-	if err := r.InsertStatisticsFlows([]model.StatisticsFlow{{
+	if err := r.DB().Create(&model.StatisticsFlow{
 		UserID:      alice.ID,
 		Flow:        777,
 		TotalFlow:   777,
 		Time:        expiredAt.Format("15:00"),
 		CreatedTime: expiredAt.UnixMilli(),
-	}}); err != nil {
+	}).Error; err != nil {
 		t.Fatalf("insert expired row: %v", err)
 	}
 	h.pruneOldStatisticsFlow(now)

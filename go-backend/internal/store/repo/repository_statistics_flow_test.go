@@ -41,13 +41,13 @@ func TestStatisticsFlowRecordsHourlyBucketsAndPrunes(t *testing.T) {
 
 	// Seed an expired (>48h old) record and verify pruning removes only expired rows.
 	oldTime := base.Add(-49 * time.Hour)
-	if err := r.InsertStatisticsFlows([]model.StatisticsFlow{{
+	if err := r.DB().Create(&model.StatisticsFlow{
 		UserID:      2,
 		Flow:        999,
 		TotalFlow:   999,
 		Time:        oldTime.Format("15:00"),
 		CreatedTime: oldTime.UnixMilli(),
-	}}); err != nil {
+	}).Error; err != nil {
 		t.Fatalf("insert old stat: %v", err)
 	}
 	if err := r.DeleteStatisticsFlowsBefore(nextHour.Add(-48 * time.Hour).UnixMilli()); err != nil {

@@ -86,12 +86,12 @@ func TestRealmLookupAndDownload(t *testing.T) {
 	if _, ok := Lookup("xray"); ok {
 		t.Fatal("removed proxy kernel xray should not be looked up")
 	}
-	spec, err := ResolveDownload(info, "latest", "https://mirror.example/")
+	spec, err := ResolveDownload(info, "latest")
 	if err != nil {
 		t.Fatalf("resolve download: %v", err)
 	}
 	url, _ := spec["url"].(string)
-	if !strings.HasPrefix(url, "https://mirror.example/https://github.com/zhboner/realm/") || !strings.Contains(url, RealmVersion) {
+	if !strings.HasPrefix(url, "https://github.com/zhboner/realm/") || !strings.Contains(url, RealmVersion) {
 		t.Fatalf("unexpected download url: %q", url)
 	}
 }

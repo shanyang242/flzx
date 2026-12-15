@@ -84,13 +84,6 @@ func upsertNftCounterStatesTx(tx *gorm.DB, inputs []NftCounterStateInput, now in
 	return nil
 }
 
-func (r *Repository) DeleteNftCounterStatesByForward(forwardID int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Where("forward_id = ?", forwardID).Delete(&model.NftCounterState{}).Error
-}
-
 // ResetRemovedNftCounterStates resets baseline rows for realm forwards that are
 // no longer present in a node's applied port set, so re-adding a paused rule
 // within the same table epoch counts from zero without disturbing surviving rules.

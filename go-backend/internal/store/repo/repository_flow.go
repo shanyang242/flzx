@@ -210,18 +210,6 @@ func (r *Repository) TunnelExists(tunnelID int64) (bool, error) {
 	return count > 0, nil
 }
 
-func (r *Repository) ForwardExists(forwardID int64) (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("repository not initialized")
-	}
-	var count int64
-	err := r.db.Model(&model.Forward{}).Where("id = ?", forwardID).Count(&count).Error
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
-}
-
 func sortedFlowUploadTargetIDs(totals map[int64][2]int64) []int64 {
 	ids := make([]int64, 0, len(totals))
 	for id := range totals {
@@ -373,16 +361,6 @@ func recordStatisticsFlowDeltaTx(tx *gorm.DB, userID int64, deltaBytes int64, no
 			"flow":       gorm.Expr("flow + ?", deltaBytes),
 			"total_flow": totalFlow,
 		}).Error
-}
-
-func (r *Repository) InsertStatisticsFlows(rows []model.StatisticsFlow) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	if len(rows) == 0 {
-		return nil
-	}
-	return r.db.Create(&rows).Error
 }
 
 func (r *Repository) ListStatisticsFlowsByUserSince(userID int64, sinceMs int64) ([]model.StatisticsFlow, error) {

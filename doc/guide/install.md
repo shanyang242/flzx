@@ -51,9 +51,9 @@ docker compose -f docker-compose-v4.yml logs --tail=100 backend frontend
 
 ## 节点连接地址与 HTTPS
 
-在 **设置 → 基本** 中填写节点实际可访问的面板后端地址。使用 HTTPS 时在面板入口部署反向代理和有效证书，确保入口能够代理 API 与 `/system-info` WebSocket 连接。
+在 **设置 → 基本** 中填写节点实际可访问的面板后端地址，在面板入口部署反向代理和有效 TLS 证书，确保入口能够代理 API 与 `/system-info` WebSocket 连接。
 
-节点地址未写协议时默认按 TLS 连接。明确使用 HTTP 测试环境时填写 `http://IP:端口`，不能只填写不带协议的地址后期待程序自动改用 HTTP。
+面板与节点之间仅支持 HTTPS/WSS 加密连接（未写协议时默认补全 `https://`），禁止填写明文 `http://` / `ws://`，也不会自动降级。
 
 ## 持久化
 

@@ -30,7 +30,6 @@ type GitHubRelease struct {
 	Repo  string `json:"repo"`  // owner/name
 	Tag   string `json:"tag"`   // "" = latest
 	Asset string `json:"asset"` // file name template with {VERSION} and {ARCH}
-	Proxy string `json:"proxy"` // optional mirror prefix for the download URL
 }
 
 type File struct {

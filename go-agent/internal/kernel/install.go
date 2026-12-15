@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -53,18 +54,35 @@ func resolveArch(d *Download) (string, error) {
 	return "", fmt.Errorf("内核不支持当前架构 %s", runtime.GOARCH)
 }
 
-func fetch(ctx context.Context, url string, limit int64, w io.Writer) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+// fetchHTTPClient allows tests to supply a TLS test server's client.
+var fetchHTTPClient = http.DefaultClient
+
+func fetch(ctx context.Context, rawURL string, limit int64, w io.Writer) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
+		return fmt.Errorf("下载地址仅支持 HTTPS: %s", rawURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
 		return err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	client := *fetchHTTPClient
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return fmt.Errorf("重定向次数过多")
+		}
+		if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
+			return fmt.Errorf("拒绝降级到非 HTTPS 重定向地址")
+		}
+		return nil
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("下载失败: %v", err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载失败: HTTP %d (%s)", resp.StatusCode, url)
+		return fmt.Errorf("下载失败: HTTP %d (%s)", resp.StatusCode, parsed.String())
 	}
 	n, err := io.Copy(w, io.LimitReader(resp.Body, limit+1))
 	if err != nil {
@@ -96,11 +114,6 @@ func resolveGitHub(ctx context.Context, g *GitHubRelease, arch string) (url, dig
 		path = "tags/" + g.Tag
 	}
 	apiURL := fmt.Sprintf("%s/repos/%s/releases/%s", githubAPIBase, g.Repo, path)
-	// The panel's own mirror also answers API requests (public proxies may
-	// not), so nodes that can't reach GitHub look the release up there too.
-	if p := strings.TrimSuffix(strings.TrimSpace(g.Proxy), "/"); strings.HasSuffix(p, "/api/v1/open_api/gh") {
-		apiURL = p + "/" + apiURL
-	}
 	var body strings.Builder
 	if err := fetch(ctx, apiURL, 4<<20, &body); err != nil {
 		return "", "", fmt.Errorf("查询 GitHub 发布信息失败: %v", err)
@@ -119,11 +132,7 @@ func resolveGitHub(ctx context.Context, g *GitHubRelease, arch string) (url, dig
 		if !sha256HexPattern.MatchString(digest) || len(digest) != 64 {
 			return "", "", fmt.Errorf("GitHub 未提供 %s 的校验值", name)
 		}
-		url = a.BrowserDownloadURL
-		if p := strings.TrimSuffix(strings.TrimSpace(g.Proxy), "/"); p != "" {
-			url = p + "/" + url
-		}
-		return url, digest, nil
+		return a.BrowserDownloadURL, digest, nil
 	}
 	return "", "", fmt.Errorf("发布 %s 中没有文件 %s", rel.TagName, name)
 }

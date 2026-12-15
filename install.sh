@@ -67,10 +67,6 @@ resolve_agent_installation() {
 }
 SERVICE_MANAGER="${SERVICE_MANAGER:-}"
 
-# 镜像加速配置（可由面板传入或交互式询问）
-PROXY_ENABLED="${PROXY_ENABLED:-}"
-PROXY_URL="${PROXY_URL:-}"
-
 ensure_alpine_runtime_dependencies() {
   [[ -f /etc/alpine-release ]] || return 0
 
@@ -103,74 +99,20 @@ ensure_alpine_runtime_dependencies() {
   fi
 }
 
-# 镜像加速
-maybe_proxy_url() {
-  local url="$1"
-
-  if [[ "$PROXY_ENABLED" == "false" ]]; then
-    echo "$url"
-    return
-  fi
-
-  local proxy="${PROXY_URL:-gcode.hostcentral.cc}"
-
-  if [[ "$proxy" == https://* || "$proxy" == http://* ]]; then
-    proxy="${proxy%/}"
-  else
-    proxy="https://${proxy%/}"
-  fi
-
-  echo "${proxy}/${url}"
-}
-
-ask_proxy_config() {
-  if [[ -n "$PROXY_ENABLED" ]]; then
-    return
-  fi
-
-  if [[ -n "$PROXY_URL" ]]; then
-    PROXY_ENABLED="true"
-    return
-  fi
-
-  echo ""
-  echo "==============================================="
-  echo "           GitHub 加速配置"
-  echo "==============================================="
-  if ! read -r -p "是否开启 GitHub 加速? (Y/n): " proxy_choice; then
-    proxy_choice=""
-  fi
-  case "$proxy_choice" in
-    n|N)
-      PROXY_ENABLED="false"
-      echo "已关闭加速，将直连 GitHub"
-      ;;
-    *)
-      PROXY_ENABLED="true"
-      if ! read -r -p "加速地址 (默认 gcode.hostcentral.cc): " input_url; then
-        input_url=""
-      fi
-      PROXY_URL="${input_url:-gcode.hostcentral.cc}"
-      echo "已开启加速: $PROXY_URL"
-      ;;
-  esac
-  echo "==============================================="
-}
-
 resolve_latest_release_tag() {
   local effective_url tag api_tag latest_url api_url
 
   latest_url="https://github.com/${REPO}/releases/latest"
   api_url="https://api.github.com/repos/${REPO}/releases/latest"
 
-  effective_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' -L "$(maybe_proxy_url "$latest_url")" 2>/dev/null || true)
+  effective_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' -L "$latest_url" 2>/dev/null || true)
   tag="${effective_url##*/}"
   if [[ -n "$tag" && "$tag" != "latest" ]]; then
     echo "$tag"
     return 0
   fi
 
-  api_tag=$(curl -fsSL "$(maybe_proxy_url "$api_url")" 2>/dev/null | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || true)
+  api_tag=$(curl -fsSL "$api_url" 2>/dev/null | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || true)
   if [[ -n "$api_tag" ]]; then
     echo "$api_tag"
     return 0
@@ -293,7 +235,7 @@ install_realm_binary() {
     return 0
   fi
 
-  archive_url=$(maybe_proxy_url "https://github.com/zhboner/realm/releases/download/v${REALM_VERSION}/realm-${realm_arch}.tar.gz")
+  archive_url="https://github.com/zhboner/realm/releases/download/v${REALM_VERSION}/realm-${realm_arch}.tar.gz"
   tmp_dir=$(mktemp -d)
   echo "⬇️ 下载 realm ${REALM_VERSION} 中..."
   if ! curl -fsSL "$archive_url" -o "$tmp_dir/realm.tar.gz"; then
@@ -335,7 +277,7 @@ ensure_download_url_initialized() {
   RESOLVED_VERSION=$(resolve_version) || return 1
   local direct_url
   direct_url=$(build_download_url)
-  DOWNLOAD_URL=$(maybe_proxy_url "$direct_url")
+  DOWNLOAD_URL="$direct_url"
   if [[ -z "${CHECKSUM_URL:-}" ]]; then
     CHECKSUM_URL="${direct_url}.sha256"
   fi
@@ -583,13 +525,25 @@ agent_service_status_hint() {
 
 
 
+validate_server_addr() {
+  local lower_addr
+  lower_addr=$(printf '%s' "$SERVER_ADDR" | tr '[:upper:]' '[:lower:]')
+  if [[ "$lower_addr" == *"://"* ]]; then
+    if [[ "$lower_addr" != https://* && "$lower_addr" != wss://* ]]; then
+      echo "❌ 面板地址仅支持 HTTPS/WSS 加密连接，禁止使用明文 HTTP/WS: $SERVER_ADDR" >&2
+      return 1
+    fi
+  fi
+  return 0
+}
+
 # 获取用户输入的配置参数
 get_config_params() {
   if [[ -z "$SERVER_ADDR" || -z "$SECRET" ]]; then
     echo "请输入配置参数："
     
     if [[ -z "$SERVER_ADDR" ]]; then
-      read -p "服务器地址: " SERVER_ADDR
+      read -p "服务器地址 (仅支持 https:// 或 域名:端口): " SERVER_ADDR
     fi
     
     if [[ -z "$SECRET" ]]; then
@@ -601,6 +555,7 @@ get_config_params() {
       exit 1
     fi
   fi
+  validate_server_addr || exit 1
 }
 
 # 解析命令行参数
@@ -616,7 +571,6 @@ done
 install_agent() {
   echo "🚀 开始安装 FLZX agent..."
 
-  ask_proxy_config
   ensure_download_url_initialized || exit 1
 
   get_config_params
@@ -693,7 +647,6 @@ update_agent() {
     return 1
   fi
 
-  ask_proxy_config
   ensure_download_url_initialized || return 1
   
   echo "📥 使用下载地址: $DOWNLOAD_URL"
