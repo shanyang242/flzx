@@ -67,11 +67,3 @@ func (r *Repository) UpsertConfigs(values map[string]string, now int64) error {
 		return nil
 	})
 }
-
-// DeleteConfigByName removes a config entry; a missing one is not an error.
-func (r *Repository) DeleteConfigByName(name string) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Where("name = ?", name).Delete(&model.ViteConfig{}).Error
-}

@@ -84,21 +84,26 @@ func (h *Handler) runResetAndExpiryJob(now time.Time) {
 }
 
 func (h *Handler) resetMonthlyFlow(now time.Time) {
-	resets, err := h.repo.RollMonthlyFlows(now)
-	if err != nil {
+	// RollMonthlyFlows marks eligible candidates in its transaction. Process
+	// the durable queue once, including unconfirmed resets from previous runs.
+	if _, err := h.repo.RollMonthlyFlows(now); err != nil {
 		log.Printf("monthly flow reset failed: %v", err)
-		return
 	}
-	h.resumeMonthlyFlows(resets)
+	h.retryPendingResumeForwards()
 }
 
 func (h *Handler) resumeMonthlyFlows(resets repo.FlowResetTargets) {
+	users := make(map[int64]bool, len(resets.Users))
 	for _, uid := range resets.Users {
+		users[uid] = true
 		h.quotaControlMu.Lock()
 		h.resumeUserPausedForwards(uid)
 		h.quotaControlMu.Unlock()
 	}
 	for _, ut := range resets.UserTunnels {
+		if users[ut.UserID] {
+			continue
+		}
 		h.quotaControlMu.Lock()
 		h.resumeUserPausedForwardsOnTunnel(ut.UserID, ut.TunnelID)
 		h.quotaControlMu.Unlock()

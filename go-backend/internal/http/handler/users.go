@@ -110,126 +110,133 @@ func (h *Handler) checkUserForwardQuotaForResume(userID int64, roleID int, tunne
 	return h.checkUserTunnelQuotaForAction(userID, roleID, tunnelID, false, "恢复")
 }
 
-// pauseUserActiveForwards pauses all active forwards belonging to userID.
-func (h *Handler) pauseUserActiveForwards(userID int64) {
-	h.pauseUserActiveForwardsWithReason(userID, model.ForwardPauseReasonDisabled)
-}
-
 func (h *Handler) pauseUserActiveForwardsWithReason(userID int64, reason string) {
-	if h == nil || h.repo == nil || userID <= 0 {
-		return
-	}
-	forwards, err := h.repo.ListForwardsByUserAndStatus(userID, 1)
-	if err != nil {
-		log.Printf("pause user forwards list failed user_id=%d err=%v", userID, err)
-		return
-	}
-	now := time.Now().UnixMilli()
-	for i := range forwards {
-		f := &forwards[i]
-		if err := h.controlForwardServices(f, "PauseService", false); err != nil {
-			log.Printf("pause user forward service failed user_id=%d forward_id=%d err=%v", userID, f.ID, err)
-			if markErr := h.repo.MarkForwardPausePending(f.ID, reason, now); markErr != nil {
-				log.Printf("mark user forward pause pending failed user_id=%d forward_id=%d err=%v", userID, f.ID, markErr)
-			}
-			continue
-		}
-		if err := h.repo.UpdateForwardStatusWithReason(f.ID, 0, reason, now); err != nil {
-			log.Printf("pause user forward db update failed user_id=%d forward_id=%d err=%v", userID, f.ID, err)
-		}
-	}
+	h.pauseUserForwardsOnTunnelWithReason(userID, 0, reason)
 }
 
+// tunnelID zero applies the user-wide limit, including partially resumed rules.
+// All callers hold quotaControlMu while checking eligibility and applying it.
 func (h *Handler) pauseUserForwardsOnTunnelWithReason(userID, tunnelID int64, reason string) {
-	if h == nil || h.repo == nil || userID <= 0 || tunnelID <= 0 {
+	if h == nil || h.repo == nil || userID <= 0 {
 		return
 	}
 	forwards, err := h.repo.ListActiveForwardsByUserTunnel(userID, tunnelID)
 	if err != nil {
-		log.Printf("pause user tunnel forwards list failed user_id=%d tunnel_id=%d err=%v", userID, tunnelID, err)
+		log.Printf("list active forwards user=%d tunnel=%d: %v", userID, tunnelID, err)
 		return
 	}
-	now := time.Now().UnixMilli()
 	for i := range forwards {
-		f := &forwards[i]
-		if err := h.controlForwardServices(f, "PauseService", false); err != nil {
-			log.Printf("pause user tunnel forward failed user_id=%d forward_id=%d err=%v", userID, f.ID, err)
-			if markErr := h.repo.MarkForwardPausePending(f.ID, reason, now); markErr != nil {
-				log.Printf("mark user tunnel forward pause pending failed user_id=%d forward_id=%d err=%v", userID, f.ID, markErr)
-			}
-			continue
-		}
-		if err := h.repo.UpdateForwardStatusWithReason(f.ID, 0, reason, now); err != nil {
-			log.Printf("pause user tunnel forward db update failed user_id=%d forward_id=%d err=%v", userID, f.ID, err)
-		}
+		h.applyAutoForwardStateLocked(&forwards[i], reason, time.Now().UnixMilli())
 	}
 }
 
-func (h *Handler) currentAutoPauseReasonForForward(f *forwardRecord, nowMs int64) string {
-	if h == nil || h.repo == nil || f == nil || f.UserID <= 0 {
-		return model.ForwardPauseReasonNone
-	}
+func (h *Handler) currentAutoPauseReasonForForward(f *forwardRecord, now int64) (string, error) {
 	u, err := h.repo.GetUserByID(f.UserID)
-	if err != nil || u == nil || u.RoleID == 0 {
-		return model.ForwardPauseReasonNone
-	}
-	if reason := userPauseReason(u, nowMs); reason != model.ForwardPauseReasonNone {
-		return reason
-	}
-	ut, err := h.repo.GetUserTunnelByUserAndTunnel(f.UserID, f.TunnelID)
 	if err != nil {
-		return f.PauseReason
+		return "", err
 	}
-	if ut == nil {
-		return model.ForwardPauseReasonDisabled
+	if u == nil {
+		return model.ForwardPauseReasonDisabled, nil
 	}
-	return userTunnelPauseReason(ut, nowMs)
+	if u.RoleID != 0 {
+		if reason := userPauseReason(u, now); reason != model.ForwardPauseReasonNone {
+			return reason, nil
+		}
+		ut, err := h.repo.GetUserTunnelByUserAndTunnel(f.UserID, f.TunnelID)
+		if err != nil {
+			return "", err
+		}
+		if ut == nil {
+			return model.ForwardPauseReasonDisabled, nil
+		}
+		if reason := userTunnelPauseReason(ut, now); reason != model.ForwardPauseReasonNone {
+			return reason, nil
+		}
+	}
+	tunnel, err := h.repo.GetTunnelRecord(f.TunnelID)
+	if err != nil {
+		return "", err
+	}
+	if tunnel == nil || tunnel.Status != 1 {
+		return model.ForwardPauseReasonDisabled, nil
+	}
+	return model.ForwardPauseReasonNone, nil
 }
 
-// retryPendingPauseForwards retries PauseService for forwards whose previous
-// auto-pause command was rejected or missed by the node, until the node confirms
-// the pause or the user/tunnel becomes eligible again.
-func (h *Handler) retryPendingPauseForwards() {
-	if h == nil || h.repo == nil {
+// Persist intent before RPCs. A failed command may already have changed some
+// entries. If eligibility reverses, send the opposite command to every entry
+// and clear the pending marker only after all of them have acknowledged it.
+func (h *Handler) applyAutoForwardStateLocked(f *forwardRecord, reason string, now int64) {
+	if f.PauseReason == model.ForwardPauseReasonManual {
 		return
 	}
-	pending, err := h.repo.ListPendingPauseForwards()
+	command, status := "PauseService", 0
+	var err error
+	if reason == model.ForwardPauseReasonNone {
+		if f.PauseReason != model.ForwardPauseReasonQuota && f.PausePending == 0 {
+			return
+		}
+		command, status = "ResumeService", 1
+		if f.ResumePending == 0 {
+			err = h.repo.MarkForwardResumePending(f.ID, now)
+		}
+	} else {
+		if f.Status == 0 && f.PausePending == 0 && f.ResumePending == 0 {
+			return
+		}
+		if f.PausePending == 0 || reason != f.PauseReason {
+			err = h.repo.MarkForwardPausePending(f.ID, reason, now)
+		}
+	}
+	if err == nil {
+		err = h.controlForwardServices(f, command, false)
+	}
+	if err == nil {
+		err = h.repo.UpdateForwardStatusWithReason(f.ID, status, reason, now)
+	}
 	if err != nil {
-		log.Printf("list pending pause forwards failed: %v", err)
+		log.Printf("apply %s forward=%d user=%d: %v", command, f.ID, f.UserID, err)
+	}
+}
+
+func (h *Handler) reconcileAutoForwardLocked(f *forwardRecord) {
+	now := time.Now().UnixMilli()
+	reason, err := h.currentAutoPauseReasonForForward(f, now)
+	if err != nil {
+		log.Printf("check forward eligibility id=%d: %v", f.ID, err)
 		return
 	}
-	for i := range pending {
-		fid := pending[i].ID
+	h.applyAutoForwardStateLocked(f, reason, now)
+}
+
+func (h *Handler) retryPendingPauseForwards() {
+	h.retryPendingForwards(false)
+}
+
+func (h *Handler) retryPendingResumeForwards() {
+	h.retryPendingForwards(true)
+}
+
+func (h *Handler) retryPendingForwards(resume bool) {
+	if h == nil || h.repo == nil || h.wsServer == nil {
+		return
+	}
+	var pending []forwardRecord
+	var err error
+	if resume {
+		pending, err = h.repo.ListPendingResumeForwards()
+	} else {
+		pending, err = h.repo.ListPendingPauseForwards()
+	}
+	if err != nil {
+		log.Printf("list pending forwards: %v", err)
+		return
+	}
+	for _, f := range pending {
 		h.quotaControlMu.Lock()
-		cur, getErr := h.getForwardRecord(fid)
-		if getErr != nil || cur == nil || cur.PausePending == 0 {
-			h.quotaControlMu.Unlock()
-			continue
-		}
-		nowMs := time.Now().UnixMilli()
-		if cur.Status != 1 {
-			_ = h.repo.UpdateForwardStatusWithReason(cur.ID, cur.Status, cur.PauseReason, nowMs)
-			h.quotaControlMu.Unlock()
-			continue
-		}
-		reason := h.currentAutoPauseReasonForForward(cur, nowMs)
-		if reason == model.ForwardPauseReasonNone {
-			if clearErr := h.repo.ClearForwardPausePending(cur.ID, nowMs); clearErr != nil {
-				log.Printf("clear pending pause forward failed forward_id=%d err=%v", cur.ID, clearErr)
-			}
-			h.quotaControlMu.Unlock()
-			continue
-		}
-		if err := h.controlForwardServices(cur, "PauseService", false); err != nil {
-			log.Printf("retry pause forward service failed user_id=%d forward_id=%d err=%v", cur.UserID, cur.ID, err)
-			if cur.PauseReason != reason {
-				_ = h.repo.MarkForwardPausePending(cur.ID, reason, nowMs)
-			}
-			h.quotaControlMu.Unlock()
-			continue
-		}
-		if err := h.repo.UpdateForwardStatusWithReason(cur.ID, 0, reason, nowMs); err != nil {
-			log.Printf("retry pause forward db update failed user_id=%d forward_id=%d err=%v", cur.UserID, cur.ID, err)
+		cur, err := h.getForwardRecord(f.ID)
+		if err == nil && cur != nil && ((resume && cur.ResumePending != 0) || (!resume && cur.PausePending != 0)) {
+			h.reconcileAutoForwardLocked(cur)
 		}
 		h.quotaControlMu.Unlock()
 	}
@@ -251,55 +258,8 @@ func userPauseReason(u *model.User, nowMs int64) string {
 	return model.ForwardPauseReasonNone
 }
 
-// resumeUserPausedForwards automatically resumes quota-paused forwards of userID
-// when the user is eligible (enabled, not expired, not over quota, tunnel enabled & authorized).
-// Manually paused forwards are never auto-resumed.
 func (h *Handler) resumeUserPausedForwards(userID int64) {
-	if h == nil || h.repo == nil || userID <= 0 {
-		return
-	}
-	u, err := h.repo.GetUserByID(userID)
-	if err != nil || u == nil || u.RoleID == 0 || u.Status != 1 {
-		return
-	}
-	nowMs := time.Now().UnixMilli()
-	if isUserForwardExpired(u, nowMs) || isUserForwardFlowExceeded(u) {
-		return
-	}
-	if activeForwards, err := h.repo.ListForwardsByUserAndStatus(userID, 1); err == nil {
-		for i := range activeForwards {
-			f := &activeForwards[i]
-			if f.PausePending == 0 || f.PauseReason != model.ForwardPauseReasonQuota {
-				continue
-			}
-			if h.currentAutoPauseReasonForForward(f, nowMs) == model.ForwardPauseReasonNone {
-				_ = h.repo.ClearForwardPausePending(f.ID, nowMs)
-			}
-		}
-	}
-	forwards, err := h.repo.ListQuotaPausedForwardsByUser(userID)
-	if err != nil {
-		log.Printf("resume user forwards list failed user_id=%d err=%v", userID, err)
-		return
-	}
-	for i := range forwards {
-		f := &forwards[i]
-		ut, err := h.repo.GetUserTunnelByUserAndTunnel(userID, f.TunnelID)
-		if err != nil || ut == nil || ut.Status != 1 || isUserTunnelExpired(ut, nowMs) || isUserTunnelFlowExceeded(ut) {
-			continue
-		}
-		tunnel, err := h.getTunnelRecord(f.TunnelID)
-		if err != nil || tunnel == nil || tunnel.Status != 1 {
-			continue
-		}
-		if err := h.controlForwardServices(f, "ResumeService", false); err != nil {
-			log.Printf("auto-resume user forward failed user_id=%d forward_id=%d err=%v", userID, f.ID, err)
-			continue
-		}
-		if err := h.repo.UpdateForwardStatusWithReason(f.ID, 1, model.ForwardPauseReasonNone, nowMs); err != nil {
-			log.Printf("auto-resume user forward db update failed user_id=%d forward_id=%d err=%v", userID, f.ID, err)
-		}
-	}
+	h.resumeUserPausedForwardsOnTunnel(userID, 0)
 }
 
 // enforceUserForwardFlowLimit pauses active forwards if userID is disabled,

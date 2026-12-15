@@ -95,3 +95,40 @@ func TestMonthlyFlowRollsBeforeNewUsage(t *testing.T) {
 		t.Fatal("maintenance erased new-cycle upload")
 	}
 }
+
+func TestMonthlyFlowRollMarksOnlyQuotaPausedForwardsResumePending(t *testing.T) {
+	r, err := Open(filepath.Join(t.TempDir(), "resume-pending.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	now := time.Date(2026, 12, 1, 0, 0, 5, 0, time.UTC)
+	prev := now.AddDate(0, -1, 0).UnixMilli()
+	uid, err := r.CreateUser("reset-user", "x", 1, 0, 100, 1, 10, 1, 0, prev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []model.Forward{
+		{ID: 101, UserID: uid, UserName: "reset-user", Name: "quota", TunnelID: 1, RemoteAddr: "192.0.2.1:80", Strategy: "fifo", Status: 0, PauseReason: model.ForwardPauseReasonQuota, CreatedTime: prev, UpdatedTime: prev},
+		{ID: 102, UserID: uid, UserName: "reset-user", Name: "manual", TunnelID: 1, RemoteAddr: "192.0.2.1:81", Strategy: "fifo", Status: 0, PauseReason: model.ForwardPauseReasonManual, CreatedTime: prev, UpdatedTime: prev},
+	} {
+		if err := r.DB().Create(&f).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	targets, err := r.RollMonthlyFlows(now)
+	if err != nil || len(targets.Users) != 1 || targets.Users[0] != uid {
+		t.Fatalf("targets=%+v err=%v", targets, err)
+	}
+	pending, err := r.ListPendingResumeForwards()
+	if err != nil || len(pending) != 1 || pending[0].ID != 101 || pending[0].ResumePending != 1 {
+		t.Fatalf("expected only quota-paused forward 101 pending resume, got %+v err=%v", pending, err)
+	}
+	if err := r.SetManualForwardStatus(uid, 101, 0, now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	pending, err = r.ListPendingResumeForwards()
+	if err != nil || len(pending) != 0 {
+		t.Fatalf("manual pause must clear resume_pending, got %+v err=%v", pending, err)
+	}
+}

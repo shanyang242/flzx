@@ -22,6 +22,10 @@ func Parse(spec string) Ranges {
 	}
 	ranges := Ranges{}
 	for _, item := range strings.Split(spec, ",") {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
 		first, last, span := strings.Cut(item, "-")
 		lo, err := strconv.Atoi(strings.TrimSpace(first))
 		if err != nil || lo < 1 || lo > 65535 {
@@ -35,6 +39,9 @@ func Parse(spec string) Ranges {
 			}
 		}
 		ranges = append(ranges, Range{lo, hi})
+	}
+	if len(ranges) == 0 {
+		return Ranges{}
 	}
 	sort.Slice(ranges, func(i, j int) bool { return ranges[i].Min < ranges[j].Min })
 	merged := ranges[:0]

@@ -10,6 +10,7 @@ import (
 
 	"go-backend/internal/http/response"
 	"go-backend/internal/store/model"
+	"go-backend/internal/store/repo"
 )
 
 func userTunnelFlowLimitBytes(ut *model.UserTunnel) int64 {
@@ -96,10 +97,25 @@ func (h *Handler) reservedTunnelSlotCount(userID, tunnelID int64) int64 {
 }
 
 func (h *Handler) checkUserTunnelQuotaForAction(userID int64, roleID int, tunnelID int64, checkNumLimit bool, actionVerb string) error {
+	return h.checkTunnelGrant(h.repo, userID, roleID, tunnelID, checkNumLimit, actionVerb, 0)
+}
+
+func (h *Handler) checkForwardMigrationOwner(r *repo.Repository, f *forwardRecord, target, planned int64) error {
+	owner, err := r.GetUserByID(f.UserID)
+	if err != nil {
+		return err
+	}
+	if owner == nil {
+		return errors.New("转发所属用户不存在")
+	}
+	return h.checkTunnelGrant(r, f.UserID, owner.RoleID, target, true, "迁移", planned)
+}
+
+func (h *Handler) checkTunnelGrant(r *repo.Repository, userID int64, roleID int, tunnelID int64, checkNumLimit bool, actionVerb string, planned int64) error {
 	if roleID == 0 {
 		return nil
 	}
-	ut, err := h.repo.GetUserTunnelByUserAndTunnel(userID, tunnelID)
+	ut, err := r.GetUserTunnelByUserAndTunnel(userID, tunnelID)
 	if err != nil {
 		return err
 	}
@@ -117,11 +133,11 @@ func (h *Handler) checkUserTunnelQuotaForAction(userID int64, roleID int, tunnel
 		return fmt.Errorf("该隧道流量已用完，无法%s转发", actionVerb)
 	}
 	if checkNumLimit && ut.Num > 0 {
-		cnt, err := h.repo.CountForwardsByUserAndTunnel(userID, tunnelID)
+		cnt, err := r.CountForwardsByUserAndTunnel(userID, tunnelID)
 		if err != nil {
 			return err
 		}
-		cnt += h.reservedTunnelSlotCount(userID, tunnelID)
+		cnt += h.reservedTunnelSlotCount(userID, tunnelID) + planned
 		if cnt >= int64(ut.Num) {
 			return errors.New("已达到该隧道最大转发规则数上限")
 		}
@@ -167,44 +183,18 @@ func (h *Handler) enforceUserTunnelForwardLimits(userTunnelID int64) {
 	}
 }
 
-// resumeUserPausedForwardsOnTunnel resumes quota-paused forwards for (userID, tunnelID)
-// when both user-level and user_tunnel-level quotas/status/expiry allow it.
-// Manually paused forwards are never auto-resumed.
+// A zero tunnel ID covers a user-wide reset. Manual pauses are never selected.
 func (h *Handler) resumeUserPausedForwardsOnTunnel(userID, tunnelID int64) {
-	if h == nil || h.repo == nil || userID <= 0 || tunnelID <= 0 {
+	if h == nil || h.repo == nil || userID <= 0 {
 		return
 	}
-	u, err := h.repo.GetUserByID(userID)
-	if err != nil || u == nil || u.RoleID == 0 || u.Status != 1 {
-		return
-	}
-	nowMs := time.Now().UnixMilli()
-	if isUserForwardExpired(u, nowMs) || isUserForwardFlowExceeded(u) {
-		return
-	}
-	ut, err := h.repo.GetUserTunnelByUserAndTunnel(userID, tunnelID)
-	if err != nil || ut == nil || ut.Status != 1 || isUserTunnelExpired(ut, nowMs) || isUserTunnelFlowExceeded(ut) {
-		return
-	}
-	tunnel, err := h.getTunnelRecord(tunnelID)
-	if err != nil || tunnel == nil || tunnel.Status != 1 {
-		return
-	}
-	_ = h.repo.ClearQuotaPendingPausesByUserTunnel(userID, tunnelID, nowMs)
 	forwards, err := h.repo.ListQuotaPausedForwardsByUserTunnel(userID, tunnelID)
 	if err != nil {
-		log.Printf("resume user tunnel forwards list failed user_id=%d tunnel_id=%d err=%v", userID, tunnelID, err)
+		log.Printf("list quota-paused forwards user=%d tunnel=%d: %v", userID, tunnelID, err)
 		return
 	}
 	for i := range forwards {
-		f := &forwards[i]
-		if err := h.controlForwardServices(f, "ResumeService", false); err != nil {
-			log.Printf("auto-resume user tunnel forward failed user_id=%d tunnel_id=%d forward_id=%d err=%v", userID, tunnelID, f.ID, err)
-			continue
-		}
-		if err := h.repo.UpdateForwardStatusWithReason(f.ID, 1, model.ForwardPauseReasonNone, nowMs); err != nil {
-			log.Printf("auto-resume user tunnel forward db update failed user_id=%d tunnel_id=%d forward_id=%d err=%v", userID, tunnelID, f.ID, err)
-		}
+		h.reconcileAutoForwardLocked(&forwards[i])
 	}
 }
 

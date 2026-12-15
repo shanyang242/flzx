@@ -358,7 +358,7 @@ func (r *Repository) pickNodePortTx(tx *gorm.DB, nodeID int64, allocated map[int
 
 	used := make(map[int]struct{})
 
-	chainQuery := tx.Model(&model.ChainTunnel{}).Where("node_id = ? AND port > 0", nodeID)
+	chainQuery := tx.Model(&model.ChainTunnel{}).Where("node_id = ? AND port > 0 AND chain_type IN ('2', '3')", nodeID)
 	if excludeTunnelID > 0 {
 		chainQuery = chainQuery.Where("tunnel_id != ?", excludeTunnelID)
 	}
@@ -455,18 +455,6 @@ func (r *Repository) TunnelEntryNodeIDs(tunnelID int64) ([]int64, error) {
 		return nil, err
 	}
 	return ids, nil
-}
-
-func (r *Repository) GetMinForwardPort(forwardID int64) sql.NullInt64 {
-	if r == nil || r.db == nil {
-		return sql.NullInt64{}
-	}
-	var p sql.NullInt64
-	_ = r.db.Model(&model.ForwardPort{}).
-		Select("MIN(port)").
-		Where("forward_id = ?", forwardID).
-		Scan(&p).Error
-	return p
 }
 
 // UpdateForward saves a forward. Speed and connection limits are gone: any an
@@ -589,12 +577,12 @@ func (r *Repository) UpdateForwardPortBindIP(forwardID, nodeID int64, port int, 
 		Update("in_ip", sql.NullString{String: inIP, Valid: strings.TrimSpace(inIP) != ""}).Error
 }
 
-func (r *Repository) RollbackForwardFields(id, userID int64, userName, name string, tunnelID int64, remoteAddr, strategy string, status int, speedID interface{}, maxConn int, ipMaxConn int, ipSpeedID interface{}, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int, now int64) {
+func (r *Repository) RollbackForwardFields(id, userID int64, userName, name string, tunnelID int64, remoteAddr, strategy string, status int, speedID interface{}, maxConn int, ipMaxConn int, ipSpeedID interface{}, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int, now int64) error {
 	if r == nil || r.db == nil {
-		return
+		return errors.New("repository not initialized")
 	}
 	_, proxyProtocolSend = normalizeForwardProxyProtocol(proxyProtocol, proxyProtocolReceive, proxyProtocolSend)
-	_ = r.db.Model(&model.Forward{}).
+	return r.db.Model(&model.Forward{}).
 		Where("id = ?", id).
 		Updates(map[string]interface{}{
 			"user_id":                userID,
@@ -628,7 +616,7 @@ func (r *Repository) GetUsedPortsOnNodeAsMap(nodeID int64) (map[int]bool, error)
 		used[p] = true
 	}
 	var chainPorts []int
-	if err := r.db.Model(&model.ChainTunnel{}).Where("node_id = ? AND port > 0", nodeID).Pluck("port", &chainPorts).Error; err != nil {
+	if err := r.db.Model(&model.ChainTunnel{}).Where("node_id = ? AND port > 0 AND chain_type IN ('2', '3')", nodeID).Pluck("port", &chainPorts).Error; err != nil {
 		return nil, err
 	}
 	for _, p := range chainPorts {

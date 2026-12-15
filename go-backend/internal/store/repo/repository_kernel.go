@@ -32,23 +32,6 @@ func (r *Repository) ListKernelNodeIDs() ([]int64, error) {
 	return kernelIDs, nil
 }
 
-// ListRealmNodeIDs returns distinct node IDs that have at least one forward
-// port belonging to a realm-engine tunnel.
-func (r *Repository) ListRealmNodeIDs() ([]int64, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var ids []int64
-	err := r.db.Table("forward_port").
-		Joins("JOIN forward ON forward.id = forward_port.forward_id").
-		Joins("JOIN tunnel ON tunnel.id = forward.tunnel_id").
-		Where("tunnel.engine = ?", "realm").
-		Distinct().
-		Order("forward_port.node_id ASC").
-		Pluck("forward_port.node_id", &ids).Error
-	return ids, err
-}
-
 func (r *Repository) GetNodeKernel(id int64) (*model.NodeKernel, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
@@ -102,7 +85,7 @@ func (r *Repository) ListRealmForwardsByNode(nodeID int64) ([]model.ForwardRecor
 	err := r.db.Model(&model.Forward{}).
 		Joins("JOIN forward_port ON forward_port.forward_id = forward.id").
 		Joins("JOIN tunnel ON tunnel.id = forward.tunnel_id").
-		Where("forward_port.node_id = ? AND tunnel.engine = ?", nodeID, "realm").
+		Where("forward_port.node_id = ? AND LOWER(TRIM(COALESCE(tunnel.engine, ''))) = ?", nodeID, "realm").
 		Order("forward.id ASC").
 		Distinct("forward.*").
 		Find(&forwards).Error
@@ -110,21 +93,6 @@ func (r *Repository) ListRealmForwardsByNode(nodeID int64) ([]model.ForwardRecor
 		return nil, err
 	}
 	return forwardRecordsFromModels(forwards), nil
-}
-
-// ListRealmForwardPortsByUser includes paused forwards so deleting a user can
-// remove every realm endpoint from its nodes before discarding the bindings.
-func (r *Repository) ListRealmForwardPortsByUser(userID int64) ([]model.ForwardPort, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var ports []model.ForwardPort
-	err := r.db.Model(&model.ForwardPort{}).Select("forward_port.*").
-		Joins("JOIN forward ON forward.id = forward_port.forward_id").
-		Joins("JOIN tunnel ON tunnel.id = forward.tunnel_id").
-		Where("forward.user_id = ? AND tunnel.engine = ?", userID, "realm").
-		Order("forward_port.id ASC").Find(&ports).Error
-	return ports, err
 }
 
 func defaultString(value, fallback string) string {

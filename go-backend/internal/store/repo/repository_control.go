@@ -45,14 +45,14 @@ func (r *Repository) ListForwardsByTunnelTx(tx *gorm.DB, tunnelID int64) ([]mode
 	return forwardRecordsFromModels(forwards), nil
 }
 
-func (r *Repository) ListActiveTunnelIDsByNode(nodeID int64) ([]int64, error) {
+func (r *Repository) ListActiveGostTunnelIDsByNode(nodeID int64) ([]int64, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
 	var ids []int64
 	err := r.db.Model(&model.ChainTunnel{}).
 		Joins("JOIN tunnel ON tunnel.id = chain_tunnel.tunnel_id").
-		Where("chain_tunnel.node_id = ? AND tunnel.status = 1", nodeID).
+		Where("chain_tunnel.node_id = ? AND tunnel.status = 1 AND LOWER(TRIM(COALESCE(tunnel.engine, ''))) <> 'realm'", nodeID).
 		Select("DISTINCT chain_tunnel.tunnel_id").
 		Order("chain_tunnel.tunnel_id ASC").
 		Pluck("chain_tunnel.tunnel_id", &ids).Error
@@ -105,29 +105,29 @@ func (r *Repository) ListForwardPortsTx(tx *gorm.DB, forwardID int64) ([]model.F
 	return rows, nil
 }
 
-func (r *Repository) HasOtherForwardOnNodePort(nodeID int64, port int, currentForwardID int64) (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("repository not initialized")
-	}
-	return r.HasOtherForwardOnNodePortTx(r.db, nodeID, port, currentForwardID)
+type PortOccupancy struct {
+	ByForward bool
+	ByTunnel  bool
 }
 
-func (r *Repository) HasOtherForwardOnNodePortTx(tx *gorm.DB, nodeID int64, port int, currentForwardID int64) (bool, error) {
-	if tx == nil {
-		return false, errors.New("database unavailable")
+func (r *Repository) NodePortOccupancy(nodeID int64, port int, currentForwardID int64) (PortOccupancy, error) {
+	var used PortOccupancy
+	if r == nil || r.db == nil {
+		return used, errors.New("repository not initialized")
 	}
 	if nodeID <= 0 || port <= 0 {
-		return false, nil
+		return used, nil
 	}
+	err := r.db.Raw(`SELECT
+        EXISTS (SELECT 1 FROM forward_port WHERE node_id = ? AND port = ? AND forward_id <> ?) AS by_forward,
+        EXISTS (SELECT 1 FROM chain_tunnel WHERE node_id = ? AND port = ? AND chain_type IN ('2', '3')) AS by_tunnel`,
+		nodeID, port, currentForwardID, nodeID, port).Scan(&used).Error
+	return used, err
+}
 
-	var count int64
-	err := tx.Model(&model.ForwardPort{}).
-		Where("node_id = ? AND port = ? AND forward_id <> ?", nodeID, port, currentForwardID).
-		Count(&count).Error
-	if err != nil {
-		return false, err
-	}
-	return count > 0, nil
+func (r *Repository) HasOtherForwardOnNodePort(nodeID int64, port int, currentForwardID int64) (bool, error) {
+	used, err := r.NodePortOccupancy(nodeID, port, currentForwardID)
+	return used.ByForward || used.ByTunnel, err
 }
 
 func (r *Repository) GetNodeRecord(nodeID int64) (*model.NodeRecord, error) {

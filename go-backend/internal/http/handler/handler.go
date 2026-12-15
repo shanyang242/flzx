@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"go-backend/internal/auth"
@@ -34,6 +35,7 @@ type Handler struct {
 
 	quotaControlMu        sync.Mutex
 	forwardUpdates        sync.Map // forward ID -> struct{} while runtime changes can still roll back
+	forwardSaveVersion    atomic.Uint64
 	forwardPortMu         sync.Mutex
 	forwardCleanupMu      sync.Mutex
 	reservedTunnelSlotsMu sync.Mutex
@@ -413,17 +415,43 @@ func (h *Handler) forwardList(w http.ResponseWriter, r *http.Request) {
 	if roleID == 0 {
 		userID = 0
 	}
-	items, err := h.repo.ListForwards(userID)
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+	// Keep the IDs that were in flight before the first SELECT. A rollback
+	// during the read must not turn a transient result into a confirmed save.
+	for attempt := 0; ; attempt++ {
+		version := h.forwardSaveVersion.Load()
+		pending := make(map[int64]bool)
+		h.forwardUpdates.Range(func(key, value any) bool { pending[key.(int64)] = true; return true })
+		items, err := h.repo.ListForwards(userID)
+		if err != nil {
+			response.WriteJSON(w, response.Err(-2, err.Error()))
+			return
+		}
+		// If another save started during the read, re-read once. During
+		// continuous writes defer confirmation to the next client poll.
+		changed := version != h.forwardSaveVersion.Load()
+		if changed && attempt == 0 {
+			continue
+		}
+		for _, item := range items {
+			if changed || pending[item["id"].(int64)] {
+				item["savePending"] = true
+			}
+		}
+		response.WriteJSON(w, response.OK(items))
 		return
 	}
-	for _, item := range items {
-		if _, pending := h.forwardUpdates.Load(item["id"]); pending {
-			item["savePending"] = true
-		}
+}
+
+func (h *Handler) beginForwardSave(id int64) bool {
+	if _, busy := h.forwardUpdates.LoadOrStore(id, struct{}{}); busy {
+		return false
 	}
-	response.WriteJSON(w, response.OK(items))
+	h.forwardSaveVersion.Add(1)
+	return true
+}
+
+func (h *Handler) finishForwardSave(id int64) {
+	h.forwardUpdates.Delete(id)
 }
 
 func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {

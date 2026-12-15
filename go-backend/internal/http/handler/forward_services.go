@@ -17,6 +17,12 @@ func (h *Handler) syncForwardServices(forward *forwardRecord, method string, all
 }
 
 func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method string, allowFallbackAdd bool, previous ...forwardPortRecord) ([]string, error) {
+	return h.syncForwardEntries(forward, method, allowFallbackAdd, 0, previous)
+}
+
+// A repair for one missing service must not restart other entries that have
+// already acknowledged a pause or resume. Zero targets all entries.
+func (h *Handler) syncForwardEntries(forward *forwardRecord, method string, allowFallbackAdd bool, onlyNode int64, previous []forwardPortRecord) ([]string, error) {
 	if h == nil || forward == nil {
 		return nil, errors.New("invalid forward sync context")
 	}
@@ -48,6 +54,9 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 			return nil, err
 		}
 		if owner != nil && owner.RoleID != 0 {
+			if forward.Status == 1 && forward.PausePending == 0 {
+				return nil, errors.New("转发所属用户没有该隧道的权限")
+			}
 			return nil, nil
 		}
 	}
@@ -57,7 +66,11 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 	}
 	serviceBase := buildForwardServiceBaseWithResolvedUserTunnel(forward.ID, forward.UserID, userTunnelID)
 
+	var pauseErrors []error
 	for _, fp := range ports {
+		if onlyNode != 0 && fp.NodeID != onlyNode {
+			continue
+		}
 		node, err := h.getNodeRecord(fp.NodeID)
 		if err != nil {
 			return nil, err
@@ -106,16 +119,15 @@ func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord, method
 		if err != nil {
 			return warnings, fmt.Errorf("服务器 %s 下发失败: %w", node.Name, err)
 		}
-	}
-
-	// Keep paused (or pending-pause) forwards paused after UpdateService/AddService, since agent-side UpdateService
-	// always restarts services.
-	if forward.Status != 1 || forward.PausePending != 0 {
-		if err := h.controlForwardServicesWithRepair(forward, "PauseService", false, false); err != nil {
-			return warnings, err
+		// An update can start a listener. Pause this very entry before
+		// attempting the next one, which may be unreachable or reject its update.
+		if forward.Status != 1 || forward.PausePending != 0 {
+			if err := h.controlEntry(forward, node.ID, []string{serviceBase}, "PauseService", false, false); err != nil {
+				pauseErrors = append(pauseErrors, fmt.Errorf("服务器 %s 暂停失败: %w", node.Name, err))
+			}
 		}
 	}
-	return warnings, nil
+	return warnings, errors.Join(pauseErrors...)
 }
 
 func missingForwardService(err error, base string) bool {
@@ -171,12 +183,8 @@ func (h *Handler) rebindForwardServiceOnSelfOccupiedPort(forward *forwardRecord,
 		return errors.New("invalid forward port")
 	}
 
-	hasOtherForward, err := h.repo.HasOtherForwardOnNodePort(node.ID, port, forward.ID)
-	if err != nil {
+	if err := h.validateForwardPortAvailability(node, port, forward.ID); err != nil {
 		return err
-	}
-	if hasOtherForward {
-		return fmt.Errorf("端口 %d 已被其他转发占用", port)
 	}
 
 	bases, err := h.forwardServiceBaseCandidates(forward)
@@ -271,10 +279,6 @@ func buildForwardServiceDeleteNames(bases []string) []string {
 }
 
 func (h *Handler) controlForwardServices(forward *forwardRecord, commandType string, tolerateNotFound bool) error {
-	return h.controlForwardServicesWithRepair(forward, commandType, tolerateNotFound, true)
-}
-
-func (h *Handler) controlForwardServicesWithRepair(forward *forwardRecord, commandType string, tolerateNotFound, allowRepair bool) error {
 	if h == nil || forward == nil {
 		return errors.New("invalid forward control context")
 	}
@@ -306,7 +310,11 @@ func (h *Handler) controlForwardServicesWithRepair(forward *forwardRecord, comma
 		if refresh {
 			// Replace old domain/embedded-port configurations before resuming.
 			prepared.Status, prepared.PausePending = 1, 0
-			return h.syncForwardServices(prepared, "UpdateService", true)
+			warnings, err := h.syncForwardServicesWithWarnings(prepared, "UpdateService", true)
+			if err == nil && len(warnings) > 0 {
+				return errors.New(strings.Join(warnings, ", "))
+			}
+			return err
 		}
 	}
 	bases, err := h.forwardServiceBaseCandidates(forward)
@@ -332,42 +340,50 @@ func (h *Handler) controlForwardServicesWithRepair(forward *forwardRecord, comma
 		}
 		return nil
 	}
-	seen := map[int64]struct{}{}
-	healed := false
-	for _, fp := range ports {
-		if _, ok := seen[fp.NodeID]; ok {
-			continue
+	var failures []error
+	for _, nodeID := range forwardPortNodeIDs(ports) {
+		if err := h.controlEntry(forward, nodeID, bases, commandType, tolerateNotFound, true); err != nil {
+			failures = append(failures, err)
 		}
-		seen[fp.NodeID] = struct{}{}
+	}
+	return errors.Join(failures...)
+}
 
-		nodeHandled, lastNotFoundErr, err := h.controlForwardServicesOnNode(fp.NodeID, bases, commandType)
+func (h *Handler) controlEntry(f *forwardRecord, nodeID int64, bases []string, command string, tolerateMissing, repair bool) error {
+	handled, missing, err := h.controlForwardServicesOnNode(nodeID, bases, command)
+	if err != nil {
+		return err
+	}
+	if !handled && missing != nil && repair && shouldSelfHealForwardServiceControl(command) {
+		// Upsert the missing entry in the requested state. syncForwardEntries
+		// pauses the replacement itself when necessary, without recursive repair.
+		desired := *f
+		desired.Status, desired.PausePending = 1, 0
+		if strings.EqualFold(command, "PauseService") {
+			desired.Status = 0
+		}
+		warnings, err := h.syncForwardEntries(&desired, "UpdateService", true, nodeID, nil)
 		if err != nil {
 			return err
 		}
-
-		if !nodeHandled && lastNotFoundErr != nil && allowRepair && !healed && shouldSelfHealForwardServiceControl(commandType) {
-			if healErr := h.syncForwardServices(forward, "UpdateService", true); healErr != nil {
-				return healErr
-			}
-			healed = true
-			nodeHandled, lastNotFoundErr, err = h.controlForwardServicesOnNode(fp.NodeID, bases, commandType)
-			if err != nil {
-				return err
-			}
+		if len(warnings) > 0 {
+			return errors.New(strings.Join(warnings, ", "))
 		}
-
-		if nodeHandled {
-			continue
+		if desired.Status == 0 {
+			return nil
 		}
-		if tolerateNotFound {
-			continue
+		handled, missing, err = h.controlForwardServicesOnNode(nodeID, bases, command)
+		if err != nil {
+			return err
 		}
-		if lastNotFoundErr != nil {
-			return lastNotFoundErr
-		}
-		return errors.New("service control failed")
 	}
-	return nil
+	if handled || tolerateMissing {
+		return nil
+	}
+	if missing != nil {
+		return missing
+	}
+	return errors.New("service control failed")
 }
 
 func (h *Handler) controlForwardServicesOnNode(nodeID int64, bases []string, commandType string) (bool, error, error) {

@@ -500,3 +500,103 @@ func TestForwardRegressionRejectedUpdateRollsBack(t *testing.T) {
 		t.Error("a rejected update must not fall back to AddService")
 	}
 }
+
+func TestForwardMonthlyResetRetriesOfflineResume(t *testing.T) {
+	a, _, _ := setupForwardReconciliation(t, nil)
+	now := time.Date(2026, 12, 1, 0, 0, 5, 0, time.Local)
+	r := a.h.repo
+	if err := r.DB().Model(&model.User{}).Where("id = 2").Updates(map[string]any{
+		"flow_reset_at":   now.AddDate(0, -1, 0).UnixMilli(),
+		"flow_reset_time": 1,
+		"flow_mib":        1,
+		"in_flow":         1048576,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := r.UpdateForwardStatusWithReason(31, 0, model.ForwardPauseReasonQuota, now.Add(-time.Hour).UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DB().Create(&model.Forward{
+		ID: 32, UserID: 2, UserName: "review", Name: "manual", TunnelID: 10,
+		RemoteAddr: "192.0.2.1:81", Strategy: "fifo", Status: 0, PauseReason: model.ForwardPauseReasonManual,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := r.DB().Create(&model.ForwardPort{ForwardID: 32, NodeID: 1, Port: 30002}).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate the monthly reset happening while the node is offline.
+	offline := &Handler{repo: r}
+	offline.runResetAndExpiryJob(now)
+
+	f31, err := a.h.getForwardRecord(31)
+	if err != nil || f31.Status != 0 || f31.ResumePending != 1 || f31.PauseReason != model.ForwardPauseReasonQuota {
+		t.Fatalf("expected forward 31 pending resume while offline, got %+v err=%v", f31, err)
+	}
+	f32, err := a.h.getForwardRecord(32)
+	if err != nil || f32.Status != 0 || f32.ResumePending != 0 || f32.PauseReason != model.ForwardPauseReasonManual {
+		t.Fatalf("manual pause must not be queued for auto-resume, got %+v err=%v", f32, err)
+	}
+
+	// Once the node reconnects, pending resume completes automatically.
+	a.h.onNodeOnline(1)
+	f31, err = a.h.getForwardRecord(31)
+	if err != nil || f31.Status != 1 || f31.ResumePending != 0 || f31.PauseReason != model.ForwardPauseReasonNone {
+		t.Fatalf("expected forward 31 auto-resumed on reconnect, got %+v err=%v", f31, err)
+	}
+	f32, err = a.h.getForwardRecord(32)
+	if err != nil || f32.Status != 0 || f32.PauseReason != model.ForwardPauseReasonManual {
+		t.Fatalf("manual pause should stay paused after reconnect, got %+v err=%v", f32, err)
+	}
+}
+
+func TestForwardUpdateSwitchTunnelEmptyPortAutoAllocates(t *testing.T) {
+	a, router, token := setupForwardReconciliation(t, nil)
+	db := a.h.repo.DB()
+	for _, row := range []any{
+		&model.Node{ID: 2, Name: "other", Secret: "other-test-node", ServerIP: "192.0.2.2", Port: "32000-32005", Status: 0},
+		&model.Tunnel{ID: 11, Name: "target", Type: 1, Protocol: "tls", TrafficRatio: 1, Flow: 1, Status: 1},
+		&model.ChainTunnel{TunnelID: 11, ChainType: "1", NodeID: 2},
+		&model.UserTunnel{ID: 52, UserID: 2, TunnelID: 11, Status: 1},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Explicitly requesting an out-of-range port on the target tunnel must still fail.
+	bad := postJSON(t, router, token, "/api/v1/forward/update", map[string]any{"id": 31, "tunnelId": 11, "inPort": 30001})
+	if bad.Code == 0 {
+		t.Fatal("expected explicit out-of-range port on target tunnel to fail")
+	}
+
+	// Clearing inPort (null) while switching tunnels auto-allocates from the target tunnel range.
+	ok := postJSON(t, router, token, "/api/v1/forward/update", map[string]any{"id": 31, "tunnelId": 11, "inPort": nil})
+	if ok.Code != 0 {
+		t.Fatalf("expected auto-allocated migration to succeed, got %+v", ok)
+	}
+	ports, err := a.h.listForwardPorts(31)
+	if err != nil || len(ports) != 1 || ports[0].NodeID != 2 || ports[0].Port < 32000 || ports[0].Port > 32005 {
+		t.Fatalf("unexpected migrated ports: %+v err=%v", ports, err)
+	}
+}
+
+func TestNodePortSpecValidationAndEmptySegments(t *testing.T) {
+	_, router, token := setupForwardReconciliation(t, nil)
+	if res := postJSON(t, router, token, "/api/v1/node/create", map[string]any{
+		"name": "bad-port-node", "serverIp": "192.0.2.9", "port": "100-99",
+	}); res.Code == 0 {
+		t.Fatal("expected invalid node port range to be rejected")
+	}
+	if res := postJSON(t, router, token, "/api/v1/node/create", map[string]any{
+		"name": "comma-only-node", "serverIp": "192.0.2.9", "port": ",",
+	}); res.Code == 0 {
+		t.Fatal("expected comma-only node port spec to be rejected")
+	}
+	if res := postJSON(t, router, token, "/api/v1/node/create", map[string]any{
+		"name": "trailing-comma-node", "serverIp": "192.0.2.10", "port": "30000-30010,31000,",
+	}); res.Code != 0 {
+		t.Fatalf("expected trailing-comma port spec to succeed, got %+v", res)
+	}
+}

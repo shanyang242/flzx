@@ -244,8 +244,22 @@ func (h *Handler) syncRealmForward(forward *forwardRecord, override map[int64]bo
 // controlRealmForward pauses, resumes or removes a realm forward.
 func (h *Handler) controlRealmForward(forward *forwardRecord, commandType string) error {
 	run := strings.EqualFold(strings.TrimSpace(commandType), "ResumeService")
-	_, err := h.syncRealmForward(forward, map[int64]bool{forward.ID: run})
-	return err
+	ports, err := h.listForwardPorts(forward.ID)
+	if err != nil {
+		return err
+	}
+	// Offline is a warning for editing configuration, but not an acknowledgement
+	// of a pause or resume. Process all nodes even if one rejects its payload.
+	var failures []error
+	for _, id := range forwardPortNodeIDs(ports) {
+		warnings, err := h.syncRealmNodes([]int64{id}, map[int64]bool{forward.ID: run})
+		if err != nil {
+			failures = append(failures, err)
+		} else if len(warnings) > 0 && !strings.EqualFold(commandType, "DeleteService") {
+			failures = append(failures, errors.New(warnings[0]))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // switchTunnelEngine moves a tunnel's forwards between realm and the agent's

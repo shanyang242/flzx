@@ -623,18 +623,6 @@ func forwardPortNodeIDs(ports []forwardPortRecord) []int64 {
 	return uniqueInt64s(ids)
 }
 
-func (h *Handler) deleteForwardServicesOnNodeBatch(forward *forwardRecord, nodeID int64) error {
-	if h == nil || forward == nil || nodeID <= 0 {
-		return errors.New("invalid forward service cleanup context")
-	}
-	if tunnel, err := h.getTunnelRecord(forward.TunnelID); err == nil && tunnelIsRealm(tunnel) {
-		// The forward left a realm tunnel: re-rendering drops it there.
-		_, err := h.syncRealmNodes([]int64{nodeID}, nil)
-		return err
-	}
-	return h.deleteForwardServicesOnNode(forward, nodeID)
-}
-
 func uniqueInt64s(input []int64) []int64 {
 	if len(input) <= 1 {
 		return input
@@ -695,20 +683,6 @@ func (h *Handler) cleanupTunnelForwardRuntimesOnRemovedEntryNodes(tunnelID int64
 	}
 }
 
-func (h *Handler) validateForwardPortAvailabilityTx(tx *gorm.DB, node *nodeRecord, port int, currentForwardID int64) error {
-	if h == nil || h.repo == nil || tx == nil || node == nil || port <= 0 {
-		return nil
-	}
-	occupied, err := h.repo.HasOtherForwardOnNodePortTx(tx, node.ID, port, currentForwardID)
-	if err != nil {
-		return err
-	}
-	if occupied {
-		return fmt.Errorf("服务器 %s 端口 %d 已被其他转发占用", node.Name, port)
-	}
-	return nil
-}
-
 func (h *Handler) validateTunnelEntryPortConflictsForNewEntriesTx(tx *gorm.DB, tunnelID int64, oldEntryNodeIDs, newEntryNodeIDs []int64) error {
 	if h == nil || h.repo == nil || tx == nil || tunnelID <= 0 {
 		return nil
@@ -750,7 +724,7 @@ func (h *Handler) validateTunnelEntryPortConflictsForNewEntriesTx(tx *gorm.DB, t
 			if validateLocalNodePort(node, port) != nil {
 				continue
 			}
-			if err := h.validateForwardPortAvailabilityTx(tx, node, port, f.ID); err != nil {
+			if err := checkForwardPortAvailability(h.repo.WithTx(tx), node, port, f.ID); err != nil {
 				return fmt.Errorf("转发 %s 入口端口冲突: %w", f.Name, err)
 			}
 		}
@@ -937,6 +911,14 @@ func (h *Handler) tunnelBatchDelete(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) redeployTunnelAndForwards(tunnelID int64) error {
 	tunnel, err := h.getTunnelRecord(tunnelID)
 	if err != nil {
+		return err
+	}
+	if tunnelIsRealm(tunnel) {
+		nodes, err := h.tunnelEntryNodeIDs(tunnelID)
+		if err != nil {
+			return err
+		}
+		_, err = h.syncRealmNodes(nodes, nil)
 		return err
 	}
 

@@ -187,21 +187,23 @@ func (h *Handler) reconcileNodeKernels(nodeID int64) {
 	if err != nil {
 		return
 	}
-	var failedIDs []int64
+	failed := make(map[int64]error)
 	for _, k := range kernels {
 		if k.KernelType != kernel.TypeRealm {
 			continue
 		}
 		if err := h.applyKernel(k.ID, true); err != nil {
 			log.Printf("realm reconcile failed node_id=%d err=%v", nodeID, err)
-			failedIDs = append(failedIDs, k.ID)
+			failed[k.ID] = err
 		}
 	}
-	if h.pollNodeKernels(nodeID, true) && len(failedIDs) > 0 {
-		for _, id := range failedIDs {
-			if err := h.applyKernel(id, true); err != nil {
-				log.Printf("realm reconcile retry after mux disable failed node_id=%d err=%v", nodeID, err)
-			}
+	muxDisabled := h.pollNodeKernels(nodeID, true)
+	for id, failure := range failed {
+		if !muxDisabled && (!isRetryableError(failure) || h.wsServer == nil || !h.wsServer.IsNodeOnline(nodeID)) {
+			continue
+		}
+		if err := h.applyKernel(id, true); err != nil {
+			log.Printf("realm reconcile retry failed node_id=%d err=%v", nodeID, err)
 		}
 	}
 }
@@ -211,12 +213,12 @@ func (h *Handler) refreshNodeKernelStatus(nodeID int64) {
 	h.pollNodeKernels(nodeID, false)
 }
 
-func (h *Handler) pollNodeKernels(nodeID int64, evenIfNone bool) bool {
+func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) bool {
 	kernels, err := h.repo.ListNodeKernels(nodeID)
 	if err != nil {
 		return false
 	}
-	if len(kernels) == 0 && !evenIfNone {
+	if len(kernels) == 0 && !reconnecting {
 		return false
 	}
 	sequence, err := h.repo.NextCounterSnapshot(nodeID, "kernel")
@@ -283,7 +285,9 @@ func (h *Handler) pollNodeKernels(nodeID int64, evenIfNone bool) bool {
 		}
 		s, ok := byType[k.KernelType]
 		if !ok || s.ConfigHash != k.ConfigHash {
-			if k.AppliedHash != k.ConfigHash || k.ConfigHash == "" {
+			// The reconnect path owns its own retry. Only a subsequent status
+			// poll should repair drift for an acknowledged configuration.
+			if reconnecting || k.AppliedHash != k.ConfigHash || k.ConfigHash == "" {
 				continue
 			}
 			go func(id int64) {

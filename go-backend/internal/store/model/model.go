@@ -58,6 +58,7 @@ type Forward struct {
 	Status               int           `gorm:"not null"`
 	PauseReason          string        `gorm:"column:pause_reason;type:varchar(32);not null;default:''"`
 	PausePending         int           `gorm:"column:pause_pending;not null;default:0"`
+	ResumePending        int           `gorm:"column:resume_pending;not null;default:0"`
 	Inx                  int           `gorm:"not null;default:0"`
 	SpeedID              sql.NullInt64 `gorm:"column:speed_id"`
 	MaxConn              int           `gorm:"column:max_conn;not null;default:0"`
@@ -311,6 +312,7 @@ type ForwardRecord struct {
 	Status               int
 	PauseReason          string
 	PausePending         int
+	ResumePending        int
 	SpeedID              sql.NullInt64
 	MaxConn              int
 	IPMaxConn            int

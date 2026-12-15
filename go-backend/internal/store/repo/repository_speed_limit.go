@@ -182,7 +182,7 @@ func (r *Repository) ListEntryNodeIDsUsingSpeedLimit(speedID int64) ([]int64, er
 		Joins("INNER JOIN forward ON forward.id = forward_port.forward_id").
 		Joins("LEFT JOIN tunnel ON tunnel.id = forward.tunnel_id").
 		Joins("LEFT JOIN user_tunnel ON user_tunnel.user_id = forward.user_id AND user_tunnel.tunnel_id = forward.tunnel_id").
-		Where("(forward.speed_id = ? OR ((forward.speed_id IS NULL OR forward.speed_id <= 0) AND user_tunnel.speed_id = ?)) AND COALESCE(tunnel.engine, '') != 'realm'", speedID, speedID).
+		Where("(forward.speed_id = ? OR ((forward.speed_id IS NULL OR forward.speed_id <= 0) AND user_tunnel.speed_id = ?)) AND LOWER(TRIM(COALESCE(tunnel.engine, ''))) <> 'realm'", speedID, speedID).
 		Order("forward_port.node_id ASC").
 		Pluck("forward_port.node_id", &nodeIDs).Error
 	if err != nil {

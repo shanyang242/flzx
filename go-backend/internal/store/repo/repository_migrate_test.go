@@ -104,19 +104,19 @@ func TestOpenBackfillsSQLiteLegacyForwardColumns(t *testing.T) {
 	t.Cleanup(func() { _ = r.Close() })
 
 	m := r.DB().Migrator()
-	for _, field := range []string{"MaxConn", "IPMaxConn", "IPSpeedID", "ProxyProtocol"} {
+	for _, field := range []string{"MaxConn", "IPMaxConn", "IPSpeedID", "ProxyProtocol", "PauseReason", "PausePending", "ResumePending"} {
 		if !m.HasColumn(&model.Forward{}, field) {
 			t.Fatalf("expected forward.%s column to exist", field)
 		}
 	}
 
-	var maxConn, ipMaxConn, proxyProtocol int
+	var maxConn, ipMaxConn, proxyProtocol, pausePending, resumePending int
 	var ipSpeedID sql.NullInt64
-	if err := r.DB().Raw(`SELECT max_conn, ip_max_conn, ip_speed_id, proxy_protocol FROM forward WHERE id = 1`).Row().Scan(&maxConn, &ipMaxConn, &ipSpeedID, &proxyProtocol); err != nil {
+	if err := r.DB().Raw(`SELECT max_conn, ip_max_conn, ip_speed_id, proxy_protocol, pause_pending, resume_pending FROM forward WHERE id = 1`).Row().Scan(&maxConn, &ipMaxConn, &ipSpeedID, &proxyProtocol, &pausePending, &resumePending); err != nil {
 		t.Fatalf("query forward defaults: %v", err)
 	}
-	if maxConn != 0 || ipMaxConn != 0 || ipSpeedID.Valid || proxyProtocol != 0 {
-		t.Fatalf("expected default forward columns 0/0/NULL/0, got max_conn=%d ip_max_conn=%d ip_speed_id=%+v proxy_protocol=%d", maxConn, ipMaxConn, ipSpeedID, proxyProtocol)
+	if maxConn != 0 || ipMaxConn != 0 || ipSpeedID.Valid || proxyProtocol != 0 || pausePending != 0 || resumePending != 0 {
+		t.Fatalf("expected default forward columns 0/0/NULL/0/0/0, got max_conn=%d ip_max_conn=%d ip_speed_id=%+v proxy_protocol=%d pause_pending=%d resume_pending=%d", maxConn, ipMaxConn, ipSpeedID, proxyProtocol, pausePending, resumePending)
 	}
 }
 

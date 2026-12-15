@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"go-backend/internal/http/response"
+	"go-backend/internal/portrange"
 	"go-backend/internal/store/model"
 )
 
@@ -32,6 +33,11 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
+	portSpec := defaultString(asString(req["port"]), "1000-65535")
+	if len(portrange.Parse(portSpec)) == 0 {
+		response.WriteJSON(w, response.ErrDefault("端口格式错误，应为 1-65535 范围内的端口或区间"))
+		return
+	}
 
 	now := time.Now().UnixMilli()
 	inx := h.repo.NextIndex("node")
@@ -43,7 +49,7 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		serverIP,
 		nullableText(asString(req["serverIpV4"])),
 		nullableText(asString(req["serverIpV6"])),
-		defaultString(asString(req["port"]), "1000-65535"),
+		portSpec,
 		nullableText(asString(req["interfaceName"])),
 		nullableText(""),
 		nullableText(strings.TrimSpace(asString(req["remark"]))),
@@ -107,6 +113,11 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	portSpec := defaultString(asString(req["port"]), "1000-65535")
+	if len(portrange.Parse(portSpec)) == 0 {
+		response.WriteJSON(w, response.ErrDefault("端口格式错误，应为 1-65535 范围内的端口或区间"))
+		return
+	}
 	existingNode, _ := h.repo.GetNodeByID(id)
 	isRemoteNode := existingNode != nil && existingNode.IsRemote == 1
 	if !isRemoteNode && currentStatus == 1 && (newHTTP != currentHTTP || newTLS != currentTLS || newSocks != currentSocks) {
@@ -122,7 +133,7 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		serverIP,
 		nullableText(asString(req["serverIpV4"])),
 		nullableText(asString(req["serverIpV6"])),
-		defaultString(asString(req["port"]), "1000-65535"),
+		portSpec,
 		nullableText(asString(req["interfaceName"])),
 		nullableText(asString(req["extraIPs"])),
 		nullableText(strings.TrimSpace(asString(req["remark"]))),

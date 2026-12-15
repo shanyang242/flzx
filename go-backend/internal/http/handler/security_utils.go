@@ -13,13 +13,6 @@ import (
 // DisableSafeRemoteAddrCheckForTesting allows bypassing the safety check during integration tests.
 var DisableSafeRemoteAddrCheckForTesting = false
 
-// IsSafeRemoteAddr validates public forwarding targets. Runtime configurations
-// must use resolveSafeRemoteAddr's returned IPs, never resolve the names again.
-func IsSafeRemoteAddr(addr string) error {
-	_, err := resolveSafeRemoteAddr(addr, lookupForwardIPs)
-	return err
-}
-
 // splitRemoteParts splits a multi-address string by commas and newlines.
 func splitRemoteParts(addr string) []string {
 	addr = strings.ReplaceAll(addr, "\n", ",")

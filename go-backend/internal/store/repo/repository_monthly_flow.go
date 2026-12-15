@@ -5,6 +5,8 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+
+	"go-backend/internal/store/model"
 )
 
 func monthlyFlowBoundary(now time.Time, day int) time.Time {
@@ -119,6 +121,23 @@ func (targets *FlowResetTargets) rollTx(tx *gorm.DB, users, grants []int64, now 
 			return err
 		}
 		targets.UserTunnels = append(targets.UserTunnels, refs...)
+	}
+	// Mark quota-paused rules for retryable resume inside the reset transaction
+	// so offline nodes or restarts still recover them once reachable.
+	nowMs := now.UnixMilli()
+	for start := 0; start < len(targets.Users); start += 500 {
+		if err := tx.Model(&model.Forward{}).
+			Where("user_id IN ? AND status = 0 AND pause_pending = 0 AND pause_reason = ?", targets.Users[start:min(start+500, len(targets.Users))], model.ForwardPauseReasonQuota).
+			Updates(map[string]any{"resume_pending": 1, "updated_time": nowMs}).Error; err != nil {
+			return err
+		}
+	}
+	for _, ref := range targets.UserTunnels {
+		if err := tx.Model(&model.Forward{}).
+			Where("user_id = ? AND tunnel_id = ? AND status = 0 AND pause_pending = 0 AND pause_reason = ?", ref.UserID, ref.TunnelID, model.ForwardPauseReasonQuota).
+			Updates(map[string]any{"resume_pending": 1, "updated_time": nowMs}).Error; err != nil {
+			return err
+		}
 	}
 	return nil
 }

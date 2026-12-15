@@ -52,7 +52,7 @@ func prepareSQLiteLegacyColumns(db *gorm.DB) error {
 
 // ─── Migration ───────────────────────────────────────────────────────
 
-const currentSchemaVersion = 7
+const currentSchemaVersion = 8
 
 var migrateSpeedLimitTunnelBindingFn = migrateSpeedLimitTunnelBinding
 
@@ -106,6 +106,14 @@ func migrateSchema(db *gorm.DB) error {
 	if ver < 4 {
 		if err := migrateSpeedLimitTunnelBindingFn(db); err != nil {
 			return err
+		}
+	}
+
+	// Existing SQLite tables may already have a nullable engine column.
+	// The legacy column initializer only adds missing columns.
+	if ver < 8 && db.Migrator().HasColumn(&model.Tunnel{}, "engine") {
+		if err := db.Model(&model.Tunnel{}).Where("engine IS NULL").UpdateColumn("engine", "").Error; err != nil {
+			return fmt.Errorf("normalize tunnel.engine: %w", err)
 		}
 	}
 
