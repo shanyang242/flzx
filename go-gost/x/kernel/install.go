@@ -28,8 +28,8 @@ const (
 var sha256HexPattern = regexp.MustCompile(`\b[0-9a-fA-F]{64}\b`)
 
 // parseChecksum extracts the first SHA-256 digest from a checksum file. It
-// accepts `sha256sum` output as well as Xray's .dgst files, where the 64-hex
-// token is the only one of that length (MD5/SHA1/SHA512 differ).
+// accepts `sha256sum` output as well as digest files where the 64-hex token
+// is the only one of that length (MD5/SHA1/SHA512 differ).
 func parseChecksum(body string) (string, bool) {
 	for _, line := range strings.Split(body, "\n") {
 		upper := strings.ToUpper(line)
@@ -213,7 +213,7 @@ func install(d *Download, binDir string) error {
 	return os.Rename(staging, binDir)
 }
 
-// entryName flattens archive paths ("sing-box-1.2-linux-amd64/sing-box") to
+// entryName flattens archive paths ("realm-2.9.6/realm") to
 // their base name and rejects anything unsafe.
 func entryName(name string) (string, bool) {
 	base := filepath.Base(filepath.Clean("/" + name))

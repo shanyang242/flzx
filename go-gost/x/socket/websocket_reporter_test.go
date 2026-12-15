@@ -122,32 +122,17 @@ func TestFormatWebSocketDialErrorIncludesHTTPStatus(t *testing.T) {
 	}
 }
 
-func TestAgentUpgradeRestartScriptStopsLegacyGostService(t *testing.T) {
-	script := buildAgentRestartScript("/tmp/flux_agent.new", "/etc/flux_agent/flux_agent")
+func TestAgentUpgradeRestartScriptReplacesFlzxAgent(t *testing.T) {
+	script := buildAgentRestartScript("/tmp/flzx-agent.new", "/etc/flzx-agent/flzx-agent")
 
-	if !strings.Contains(script, "systemctl stop flux_agent") {
-		t.Fatalf("expected script to stop flux_agent, got %s", script)
+	if !strings.Contains(script, "systemctl stop flzx-agent") {
+		t.Fatalf("expected script to stop flzx-agent, got %s", script)
 	}
-	if !strings.Contains(script, "mv '/tmp/flux_agent.new' '/etc/flux_agent/flux_agent'") {
-		t.Fatalf("expected script to replace the flux_agent binary, got %s", script)
+	if !strings.Contains(script, "mv '/tmp/flzx-agent.new' '/etc/flzx-agent/flzx-agent'") {
+		t.Fatalf("expected script to replace the flzx-agent binary, got %s", script)
 	}
-	if !strings.Contains(script, "systemctl stop gost") {
-		t.Fatalf("expected script to stop the legacy gost service, got %s", script)
-	}
-	if !strings.Contains(script, "systemctl disable gost") {
-		t.Fatalf("expected script to disable the legacy gost service, got %s", script)
-	}
-	if !strings.Contains(script, "rm -f /usr/local/bin/gost") {
-		t.Fatalf("expected script to remove the legacy gost binary, got %s", script)
-	}
-	if !strings.Contains(script, "WorkingDirectory=/etc/gost") {
-		t.Fatalf("expected script to scope cleanup to the legacy FLVX gost service definition, got %s", script)
-	}
-	if !strings.Contains(script, "systemctl start flux_agent") {
-		t.Fatalf("expected script to restart flux_agent, got %s", script)
-	}
-	if strings.Contains(script, "systemctl stop flux_agent && systemctl stop gost 2>/dev/null || true") {
-		t.Fatalf("expected legacy gost cleanup fallback to be scoped, got %s", script)
+	if !strings.Contains(script, "systemctl start flzx-agent") {
+		t.Fatalf("expected script to restart flzx-agent, got %s", script)
 	}
 	if runtime.GOARCH == "" {
 		t.Fatalf("unexpected empty runtime arch")

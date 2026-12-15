@@ -162,17 +162,16 @@ func tuneGroupsFor(s tuneSizes) []tuneGroup {
 // tcp_notsent_lowat, which throttled low-core machines) are in the backup
 // and get their original value back on the next apply, like any key that
 // is no longer chosen.
-// Retain existing sysctl/module filenames so apply and rollback manage the same files.
 // Paths are variables so tests can use a temporary tree.
 var (
 	tunePageSize   = int64(os.Getpagesize())
 	tuneProcRoot   = "/proc/sys"
-	tuneConfPath   = "/etc/sysctl.d/99-flyx-tuning.conf"
+	tuneConfPath   = "/etc/sysctl.d/99-flzx-tuning.conf"
 	tuneBackupPath = filepath.Join(identity.DataDir(), "tuning-backup.json")
 	tuneParamsPath = filepath.Join(identity.DataDir(), "tuning-params.json")
 	tuneMeminfo    = "/proc/meminfo"
 	// tuneBBRModule loads tcp_bbr at boot, before sysctl sets it.
-	tuneBBRModule = "/etc/modules-load.d/flyx-bbr.conf"
+	tuneBBRModule = "/etc/modules-load.d/flzx-bbr.conf"
 	tuneModprobe  = func(module string) error { return exec.Command("modprobe", module).Run() }
 	tuneWrite     = writeSysctl
 )

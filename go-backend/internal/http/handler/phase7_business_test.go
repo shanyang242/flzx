@@ -63,7 +63,7 @@ func TestLegacyFlowUploadAcceptsSingleObjectAndArray(t *testing.T) {
 
 	serviceName := fmt.Sprintf("%d_1_%d", f.forwardID, f.userTunnelID)
 
-	// 1. Plain legacy flux-panel single-object payload.
+	// 1. Plain single-object payload.
 	singleBody, _ := json.Marshal(flowItem{N: serviceName, U: 20, D: 10})
 	w := httptest.NewRecorder()
 	h.flowUpload(w, httptest.NewRequest(http.MethodPost, "/flow/upload?secret=secret", bytes.NewReader(singleBody)))

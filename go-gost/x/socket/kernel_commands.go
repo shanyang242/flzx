@@ -7,7 +7,7 @@ import (
 	"github.com/go-gost/x/kernel"
 )
 
-// handleKernelCommand dispatches proxy-kernel commands. They are deliberately
+// handleKernelCommand dispatches realm kernel commands. They are deliberately
 // not mutation commands: an install may download for minutes and must not
 // block forwarding changes behind the shared mutation queue.
 func handleKernelCommand(cmdType string, data interface{}) (interface{}, error) {
@@ -38,12 +38,6 @@ func handleKernelCommand(cmdType string, data interface{}) (interface{}, error) 
 		}
 		_ = json.Unmarshal(raw, &req)
 		return m.Status(req.Logs), nil
-	case "KernelMuxApply":
-		var cfg kernel.MuxConfig
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			return nil, fmt.Errorf("解析端口复用配置失败: %v", err)
-		}
-		return m.ApplyMux(cfg)
 	}
 	return nil, fmt.Errorf("未知命令类型: %s", cmdType)
 }

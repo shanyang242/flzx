@@ -179,7 +179,7 @@ export function TunnelFormModal({
                   <Select
                     description={
                       form.engine === "realm"
-                        ? "入口服务器自动安装 realm 运行这条隧道的转发；不支持限速和连接数限制，服务器 agent 需 3.3.26 及以上"
+                        ? "入口服务器自动安装 realm 运行这条隧道的转发；不支持限速和连接数限制"
                         : "服务器 agent 直接转发，支持限速和连接数限制"
                     }
                     label="转发引擎"

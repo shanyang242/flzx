@@ -56,20 +56,9 @@ type agentKernelCounter struct {
 	Bytes     int64  `json:"bytes"`
 }
 
-type agentMuxState struct {
-	Enabled    bool   `json:"enabled"`
-	Running    bool   `json:"running"`
-	Listen     string `json:"listen"`
-	Port       int    `json:"port"`
-	ConfigHash string `json:"configHash"`
-	Error      string `json:"error"`
-	RouteCount int    `json:"routeCount"`
-}
-
 type agentKernelStatus struct {
 	Kernels      []agentKernelState   `json:"kernels"`
 	Counters     []agentKernelCounter `json:"counters"`
-	Mux          *agentMuxState       `json:"mux,omitempty"`
 	Epoch        string               `json:"epoch"`
 	NftAvailable bool                 `json:"nftAvailable"`
 	NftError     string               `json:"nftError"`
@@ -175,8 +164,7 @@ func (h *Handler) applyKernelWith(kernelID int64, install bool, realmOverride ma
 	return h.repo.UpdateNodeKernelFields(k.ID, fields)
 }
 
-// reconcileNodeKernels re-applies realm on a reconnecting node and cleans up
-// any orphan proxy kernels or legacy port multiplexers left by older panels.
+// reconcileNodeKernels re-applies realm on a reconnecting node.
 func (h *Handler) reconcileNodeKernels(nodeID int64) {
 	if endpoints, _, err := h.realmNodeEndpoints(nodeID, nil); err == nil && len(endpoints) > 0 {
 		if _, err := h.ensureRealmKernel(nodeID, true); err != nil {
@@ -197,9 +185,9 @@ func (h *Handler) reconcileNodeKernels(nodeID int64) {
 			failed[k.ID] = err
 		}
 	}
-	muxDisabled := h.pollNodeKernels(nodeID, true)
+	h.pollNodeKernels(nodeID, true)
 	for id, failure := range failed {
-		if !muxDisabled && (!isRetryableError(failure) || h.wsServer == nil || !h.wsServer.IsNodeOnline(nodeID)) {
+		if !isRetryableError(failure) || h.wsServer == nil || !h.wsServer.IsNodeOnline(nodeID) {
 			continue
 		}
 		if err := h.applyKernel(id, true); err != nil {
@@ -213,42 +201,28 @@ func (h *Handler) refreshNodeKernelStatus(nodeID int64) {
 	h.pollNodeKernels(nodeID, false)
 }
 
-func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) bool {
+func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 	kernels, err := h.repo.ListNodeKernels(nodeID)
 	if err != nil {
-		return false
+		return
 	}
 	if len(kernels) == 0 && !reconnecting {
-		return false
+		return
 	}
 	sequence, err := h.repo.NextCounterSnapshot(nodeID, "kernel")
 	if err != nil {
 		log.Printf("counter sequence failed: %v", err)
-		return false
+		return
 	}
 
 	res, err := h.sendNodeCommandWithTimeout(nodeID, "KernelStatus", map[string]interface{}{}, kernelCommandTimeout, false, false)
 	if err != nil {
-		return false // offline, or an agent without kernel support
+		return // offline, or an agent without kernel support
 	}
 	var status agentKernelStatus
 	if err := remarshal(res.Data, &status); err != nil {
 		log.Printf("kernel status decode failed node_id=%d err=%v", nodeID, err)
-		return false
-	}
-	muxDisabled := false
-	if status.Mux != nil && (status.Mux.Enabled || status.Mux.Running) {
-		if _, err := h.sendNodeCommandWithTimeout(nodeID, "KernelMuxApply", map[string]interface{}{
-			"enabled": false,
-			"listen":  "::",
-			"port":    443,
-			"routes":  []interface{}{},
-			"hash":    "disabled",
-		}, kernelCommandTimeout, false, false); err != nil {
-			log.Printf("legacy port mux disable failed node_id=%d err=%v", nodeID, err)
-		} else {
-			muxDisabled = true
-		}
+		return
 	}
 	nftErr := strings.TrimSpace(status.NftError)
 	if status.NftAvailable {
@@ -263,20 +237,19 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) bool {
 	for _, s := range status.Kernels {
 		byType[s.Type] = s
 	}
-	known := make(map[string]struct{}, len(kernels))
+	hasRealm := false
 	for _, k := range kernels {
 		if k.KernelType == kernel.TypeRealm {
-			known[k.KernelType] = struct{}{}
+			hasRealm = true
 		}
 	}
-	for t := range byType {
-		if _, ok := known[t]; ok {
-			continue
-		}
-		if _, err := h.sendNodeCommandWithTimeout(nodeID, "KernelControl", map[string]interface{}{
-			"type": t, "action": "remove",
-		}, kernelCommandTimeout, false, true); err != nil {
-			log.Printf("kernel orphan removal failed node_id=%d kernel=%s err=%v", nodeID, t, err)
+	if !hasRealm {
+		if _, ok := byType[kernel.TypeRealm]; ok {
+			if _, err := h.sendNodeCommandWithTimeout(nodeID, "KernelControl", map[string]interface{}{
+				"type": kernel.TypeRealm, "action": "remove",
+			}, kernelCommandTimeout, false, true); err != nil {
+				log.Printf("realm orphan removal failed node_id=%d err=%v", nodeID, err)
+			}
 		}
 	}
 	for _, k := range kernels {
@@ -311,7 +284,7 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) bool {
 	}
 
 	if !status.NftAvailable || len(status.Counters) == 0 {
-		return muxDisabled
+		return
 	}
 	var realmCounters []agentKernelCounter
 	for _, c := range status.Counters {
@@ -320,7 +293,7 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) bool {
 		}
 	}
 	if len(realmCounters) == 0 {
-		return muxDisabled
+		return
 	}
 	var batch flowUploadBatch
 	applied, err := h.repo.ApplyCounterSnapshot(nodeID, "kernel", sequence, status.Epoch, func(tx *repo.Repository) error {
@@ -330,12 +303,11 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) bool {
 	})
 	if err != nil {
 		log.Printf("realm traffic apply failed node_id=%d err=%v", nodeID, err)
-		return muxDisabled
+		return
 	}
 	if applied {
 		h.enforceFlowUploadBatch(nodeID, batch)
 	}
-	return muxDisabled
 }
 
 func (h *Handler) runKernelStatusLoop(ctx context.Context) {

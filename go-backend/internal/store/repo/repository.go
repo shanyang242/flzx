@@ -179,8 +179,6 @@ func seedData(db *gorm.DB) {
 
 	appNameConfig := model.ViteConfig{ID: 1, Name: "app_name", Value: "FLZX", Time: 1755147963000}
 	db.Where("id = ?", 1).FirstOrCreate(&appNameConfig)
-	// Follow default brand renames while preserving any admin-customized site name.
-	db.Model(&model.ViteConfig{}).Where("name = ? AND value IN ?", "app_name", []string{"flux", "FLVX", "FLYX"}).Update("value", "FLZX")
 	now := time.Now().UnixMilli()
 	for name, value := range map[string]string{
 		"hide_footer_brand": "false",

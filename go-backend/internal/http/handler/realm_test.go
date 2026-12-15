@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +19,6 @@ import (
 	"go-backend/internal/http/middleware"
 	"go-backend/internal/kernel"
 	"go-backend/internal/store/repo"
-	"go-backend/internal/ws"
 )
 
 func withAdminClaims(req *http.Request) *http.Request {
@@ -294,86 +292,5 @@ func TestForwardCreateFailsOnEntryNodeLookupError(t *testing.T) {
 	}
 	if got := mustQueryInt(t, r, `SELECT COUNT(*) FROM forward_port`); got != 0 {
 		t.Fatalf("expected 0 forward_port rows on lookup failure, got %d", got)
-	}
-}
-
-func TestReconcileNodeKernelsDisablesLegacyPortMuxAndRetriesRealm(t *testing.T) {
-	var muxRunning atomic.Bool
-	muxRunning.Store(true)
-	var applyAttempts atomic.Int32
-	a := newCleanupAgentWithReply(t, func(cmd cleanupAgentCommand) ws.CommandResult {
-		switch cmd.Type {
-		case "KernelApply":
-			applyAttempts.Add(1)
-			if muxRunning.Load() {
-				return ws.CommandResult{Type: cmd.Type, Success: false, Message: "address already in use"}
-			}
-			return ws.CommandResult{
-				Type:    cmd.Type,
-				Success: true,
-				Data:    map[string]interface{}{"type": "realm", "version": kernel.RealmVersion, "running": true},
-			}
-		case "KernelStatus":
-			return ws.CommandResult{
-				Type:    cmd.Type,
-				Success: true,
-				Data: map[string]interface{}{
-					"kernels": []map[string]interface{}{
-						{"type": "xray", "running": true},
-					},
-					"mux": map[string]interface{}{
-						"enabled":    muxRunning.Load(),
-						"running":    muxRunning.Load(),
-						"listen":     "::",
-						"port":       443,
-						"routeCount": 1,
-					},
-				},
-			}
-		case "KernelMuxApply":
-			var req struct {
-				Enabled bool `json:"enabled"`
-			}
-			_ = json.Unmarshal(cmd.Data, &req)
-			if !req.Enabled {
-				muxRunning.Store(false)
-			}
-			return ws.CommandResult{Type: cmd.Type, Success: true}
-		default:
-			return ws.CommandResult{Type: cmd.Type, Success: true}
-		}
-	})
-	h := a.h
-	r := h.repo
-	if err := r.DB().Exec(`UPDATE node SET port = '443,20000-20010', tcp_listen_addr = '[::]' WHERE id = 1`).Error; err != nil {
-		t.Fatal(err)
-	}
-	tunnelID := seedTunnelForNftables(t, h, "realm-mux-tunnel", 1)
-	if err := r.DB().Exec(`UPDATE tunnel SET engine = 'realm' WHERE id = ?`, tunnelID).Error; err != nil {
-		t.Fatal(err)
-	}
-	seedForwardForNftables(t, h, tunnelID, 1, "1.1.1.1:443")
-
-	h.reconcileNodeKernels(1)
-
-	muxCmds := a.commandsOfType("KernelMuxApply")
-	if len(muxCmds) != 1 {
-		t.Fatalf("expected 1 KernelMuxApply disable command, got %d", len(muxCmds))
-	}
-	var muxPayload struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.Unmarshal(muxCmds[0].Data, &muxPayload); err != nil {
-		t.Fatal(err)
-	}
-	if muxPayload.Enabled {
-		t.Fatalf("expected KernelMuxApply enabled=false, got %s", string(muxCmds[0].Data))
-	}
-	controlCmds := a.commandsOfType("KernelControl")
-	if len(controlCmds) != 1 {
-		t.Fatalf("expected 1 KernelControl remove for orphan xray, got %d", len(controlCmds))
-	}
-	if got := applyAttempts.Load(); got != 2 {
-		t.Fatalf("expected realm KernelApply to retry after disabling legacy mux, got %d attempts", got)
 	}
 }

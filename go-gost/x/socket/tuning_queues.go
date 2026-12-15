@@ -355,7 +355,7 @@ func restoreTuneShapeFiles(saved []tuneShapeFile) error {
 		} else {
 			if f.Path == tuneShapeUnitPath() {
 				if _, err := os.Stat(f.Path); err == nil && !InContainer() {
-					if _, err = tuneCommand(ctx, "systemctl", "disable", "--now", "flyx-tuning-qdisc.service"); err != nil {
+					if _, err = tuneCommand(ctx, "systemctl", "disable", "--now", "flzx-tuning-qdisc.service"); err != nil {
 						return err
 					}
 				}
@@ -405,8 +405,7 @@ func tuneShapeScript(iface string, rate int) string {
 	return fmt.Sprintf("#!/bin/sh\nset -eu\ntc qdisc replace dev %s root handle 1: htb default 10\ntc class replace dev %s parent 1: classid 1:10 htb rate %s ceil %s burst %d cburst %d quantum 1514\ntc qdisc replace dev %s parent 1:10 handle 10: fq limit 40960 flow_limit 8192 maxrate %s\n", q, q, r, r, burst, burst, q, r)
 }
 
-// Keep the installed unit name stable so restore/uninstall can disable it.
-var tuneShapeUnitPath = func() string { return "/etc/systemd/system/flyx-tuning-qdisc.service" }
+var tuneShapeUnitPath = func() string { return "/etc/systemd/system/flzx-tuning-qdisc.service" }
 
 func persistTuneShape(ctx context.Context, d *tuneDetection, rate int) error {
 	_, err := callTuneEngine(ctx, "shape", d, strconv.Itoa(rate))
@@ -434,7 +433,7 @@ func persistTuneShape(ctx context.Context, d *tuneDetection, rate int) error {
 	if _, err = tuneCommand(ctx, "systemctl", "daemon-reload"); err != nil {
 		return err
 	}
-	_, err = tuneCommand(ctx, "systemctl", "enable", "flyx-tuning-qdisc.service")
+	_, err = tuneCommand(ctx, "systemctl", "enable", "flzx-tuning-qdisc.service")
 	return err
 }
 
@@ -460,7 +459,7 @@ func restoreAutomaticTuning(ctx context.Context) error {
 		}
 		if !InContainer() {
 			if _, e := os.Stat(tuneShapeUnitPath()); e == nil {
-				if _, err = tuneCommand(ctx, "systemctl", "disable", "--now", "flyx-tuning-qdisc.service"); err != nil {
+				if _, err = tuneCommand(ctx, "systemctl", "disable", "--now", "flzx-tuning-qdisc.service"); err != nil {
 					return err
 				}
 				if err = os.Remove(tuneShapeUnitPath()); err != nil {

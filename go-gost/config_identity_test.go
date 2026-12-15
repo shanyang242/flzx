@@ -21,9 +21,6 @@ func TestAgentConfigRequiresPanelAddress(t *testing.T) {
 }
 
 func TestAgentEnvBootstrapsDockerConfig(t *testing.T) {
-	for _, name := range []string{"FLZX_AGENT_ADDR", "FLZX_AGENT_SECRET", "FLYX_AGENT_ADDR", "FLYX_AGENT_SECRET"} {
-		t.Setenv(name, "")
-	}
 	t.Setenv("FLZX_AGENT_ADDR", "panel.example.com:6365")
 	t.Setenv("FLZX_AGENT_SECRET", "node-secret")
 	path := filepath.Join(t.TempDir(), "config.json")
@@ -39,13 +36,11 @@ func TestAgentEnvBootstrapsDockerConfig(t *testing.T) {
 	}
 }
 
-func TestAgentIdentityEnvPreservesSavedConfiguration(t *testing.T) {
+func TestAgentEnvPreservesSavedConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(path, []byte(`{"addr":"saved","secret":"saved-secret","http":8080,"tls":443,"socks":1080}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("FLYX_AGENT_ADDR", "legacy")
-	t.Setenv("FLYX_AGENT_SECRET", "legacy-secret")
 	t.Setenv("FLZX_AGENT_ADDR", "canonical")
 	t.Setenv("FLZX_AGENT_SECRET", "canonical-secret")
 	if err := ApplyEnvConfig(path); err != nil {
@@ -64,8 +59,11 @@ func TestAgentIdentityEnvPreservesSavedConfiguration(t *testing.T) {
 	if err := ApplyEnvConfig(path); err != nil {
 		t.Fatal(err)
 	}
-	after, _ := os.ReadFile(path)
-	if string(after) != string(data) {
-		t.Fatal("explicitly empty new variables unexpectedly reused legacy values")
+	data, _ = os.ReadFile(path)
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Addr != "canonical" || cfg.Secret != "canonical-secret" {
+		t.Fatalf("empty env overwrote config: %+v", cfg)
 	}
 }

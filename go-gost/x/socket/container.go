@@ -5,8 +5,6 @@ import (
 	"os"
 	"syscall"
 	"time"
-
-	"github.com/go-gost/x/identity"
 )
 
 // InContainer reports whether the agent runs from the Docker image, which
@@ -14,7 +12,7 @@ import (
 // upgrade swaps the binary in the data volume and stops the agent, and the
 // restart policy brings the container back up on the new binary.
 func InContainer() bool {
-	return identity.Env("FLZX_AGENT_CONTAINER", "FLYX_AGENT_CONTAINER") == "1"
+	return os.Getenv("FLZX_AGENT_CONTAINER") == "1"
 }
 
 // installAndRestartInContainer moves src over the agent binary (rename

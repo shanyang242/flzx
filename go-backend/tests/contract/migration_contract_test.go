@@ -95,12 +95,12 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		assertCodeMsg(t, resp, -1, "验证码校验失败")
 	})
 
-	for _, client := range []string{"whmcs", "whmcs-module", " WHMCS ", "unknown-client"} {
+	for _, client := range []string{"api-client", "automation", "unknown-client"} {
 		t.Run("client header cannot bypass captcha/"+client, func(t *testing.T) {
 			body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":""}`)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
 			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-FLVX-API-Client", client)
+			req.Header.Set("X-FLZX-API-Client", client)
 			resp := httptest.NewRecorder()
 
 			router.ServeHTTP(resp, req)
@@ -117,7 +117,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		loginBody := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
 		loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", loginBody)
 		loginReq.Header.Set("Content-Type", "application/json")
-		loginReq.Header.Set("X-FLVX-API-Client", "whmcs")
+		loginReq.Header.Set("X-FLZX-API-Client", "api-client")
 		loginResp := httptest.NewRecorder()
 		router.ServeHTTP(loginResp, loginReq)
 		assertCode(t, loginResp, 0)
@@ -125,7 +125,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		replayBody := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
 		replayReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", replayBody)
 		replayReq.Header.Set("Content-Type", "application/json")
-		replayReq.Header.Set("X-FLVX-API-Client", "whmcs")
+		replayReq.Header.Set("X-FLZX-API-Client", "api-client")
 		replayResp := httptest.NewRecorder()
 		router.ServeHTTP(replayResp, replayReq)
 		assertCodeMsg(t, replayResp, -1, "验证码校验失败")

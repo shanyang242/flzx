@@ -15,10 +15,10 @@ func fakeInstall(t *testing.T, name string) (root, dir, binary string) {
 	root = t.TempDir()
 	dir = filepath.Join(root, name)
 	binary = filepath.Join(dir, name)
-	if err := os.MkdirAll(filepath.Join(dir, "xray", "bin"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "realm", "bin"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{binary, filepath.Join(dir, "config.json"), filepath.Join(dir, ".image_version"), filepath.Join(dir, "xray", "bin", "xray")} {
+	for _, f := range []string{binary, filepath.Join(dir, "config.json"), filepath.Join(dir, ".image_version"), filepath.Join(dir, "realm", "bin", "realm")} {
 		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}

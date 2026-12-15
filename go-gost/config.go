@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-
-	"github.com/go-gost/x/identity"
 )
 
 // Config 配置结构体
@@ -50,8 +48,8 @@ func LoadConfig(configPath string) (*Config, error) {
 // config file, creating it when missing. The Docker image is configured this
 // way; the ports the panel stored in the file are kept.
 func ApplyEnvConfig(configPath string) error {
-	addr := identity.Env("FLZX_AGENT_ADDR", "FLYX_AGENT_ADDR")
-	secret := identity.Env("FLZX_AGENT_SECRET", "FLYX_AGENT_SECRET")
+	addr := strings.TrimSpace(os.Getenv("FLZX_AGENT_ADDR"))
+	secret := strings.TrimSpace(os.Getenv("FLZX_AGENT_SECRET"))
 	if addr == "" && secret == "" {
 		return nil
 	}

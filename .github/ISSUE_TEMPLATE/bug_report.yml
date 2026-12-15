@@ -6,7 +6,7 @@ body:
     attributes:
       value: |
         提交前请先搜索已有的 issue，可能已经有答案。
-        **不要贴出** 面板地址、密码、节点密钥、订阅链接等敏感信息，截图里也请打码。
+        **不要贴出** 面板地址、密码、节点密钥等敏感信息，截图里也请打码。
   - type: input
     id: panel-version
     attributes:
@@ -26,28 +26,23 @@ body:
     attributes:
       label: 哪个部分
       options:
-        - 落地（入站 / 内核）
-        - 中转 / 转发 / 隧道
-        - 订阅
+        - 转发 / 隧道
         - 节点（安装、上线、调优）
-        - 延迟 / 回程 / 连通性检测
-        - 用户 / 权限
-        - 共享（面板对接）
-        - 通知
-        - 安装 / 升级 / 备份
+        - 诊断 / 连通性检测
+        - 用户 / 权限 / 限速
+        - 安装 / 升级
         - 其他
     validations:
       required: true
   - type: dropdown
-    id: kernel
+    id: engine
     attributes:
-      label: 内核
-      description: 和入站有关的问题请选择
+      label: 转发引擎
+      description: 和转发规则有关的问题请选择
       options:
         - 不涉及
-        - Xray
-        - sing-box
-        - Snell
+        - GOST（默认）
+        - realm
         - 其他
   - type: dropdown
     id: deploy

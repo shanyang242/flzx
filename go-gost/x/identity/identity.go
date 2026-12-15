@@ -1,4 +1,4 @@
-// Package identity holds the agent's installation names and environment helpers.
+// Package identity holds the agent's installation names and paths.
 package identity
 
 import (
@@ -7,16 +7,6 @@ import (
 )
 
 const AgentName = "flzx-agent"
-
-func Env(name, fallback string) string {
-	if value, ok := os.LookupEnv(name); ok {
-		return value
-	}
-	if fallback == "" {
-		return ""
-	}
-	return os.Getenv(fallback)
-}
 
 // Following the running executable preserves its service, kernels, spool and rollback file.
 func installation(executable string) (dir, binary, service string) {

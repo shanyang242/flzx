@@ -41,7 +41,7 @@ FLZX — traffic forwarding panel: Go admin API + SQLite + Vite/React UI + Go ag
 - **Auth**: raw JWT in `Authorization` header — **no `Bearer` prefix** (both frontend and backend).
 - **API envelope**: all responses `{code, msg, data, ts}` (code 0 = success).
 - **Frontend UI**: import from `src/shadcn-bridge/heroui/*`, never `@heroui/*` or `@nextui-org/*`.
-- **Identity**: use FLZX in new UI, logs, fixtures, documentation and configuration. Keep upstream attribution and deliberate legacy compatibility names (environment fallbacks, browser preference migration, installed system service/config names and nftables tables).
+- **Identity**: use FLZX everywhere (UI, logs, fixtures, documentation, configuration, env vars, system services, and nftables table `flzx_kernel`). Keep upstream attribution and license files (`README.md`, `NOTICE`, `LICENSE*`), without legacy FLYX/FLVX/flux-panel compatibility shims.
 - **Tailwind theme**: `globals.css` must import `tailwind-theme.pcss` or semantic classes break.
 - **Backend DB**: handlers use Repository methods, never `repo.DB()` directly.
 - **GORM models**: always define `TableName()` (GORM pluralizes by default).

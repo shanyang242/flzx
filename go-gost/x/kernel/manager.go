@@ -18,45 +18,37 @@ import (
 
 type instance struct {
 	req     ApplyRequest
-	binDir  string            // main binary directory
-	bins    map[string]string // "" = main binary, else extra name -> path
+	binDir  string
+	bin     string
 	version string
 	logs    *logRing
-	procs   []*process
+	proc    *process
 	err     string
 }
 
-// Manager owns every kernel instance on this agent. Apply/Control are
-// serialized by applyMu (downloads can take minutes); mu guards the maps so
-// Status stays responsive meanwhile.
+// Manager owns managed kernel instances (realm) on this agent. Apply/Control
+// are serialized by applyMu (downloads can take minutes); mu guards the maps
+// so Status stays responsive meanwhile.
 type Manager struct {
 	baseDir string
 
 	applyMu     sync.Mutex
 	mu          sync.Mutex
-	restoreOnce sync.Once
 	instances   map[string]*instance
 	nft         *nftCounters
-	onlineIPs   *onlineIPTracker
-	mux         *sniMux
-	// lastNftErr is the last nftables sync failure logged (guarded by mu).
-	lastNftErr string
+	lastNftErr  string
+	restoreOnce sync.Once
 }
 
 var (
-	defaultManager     *Manager
 	defaultManagerOnce sync.Once
+	defaultManager     *Manager
 )
 
-// Default uses FLZX_KERNEL_DIR (legacy environment names are accepted), or
-// the kernels directory alongside the running agent.
+// Default uses FLZX_KERNEL_DIR, or the kernels directory alongside the agent.
 func Default() *Manager {
 	defaultManagerOnce.Do(func() {
-		dir, ok := os.LookupEnv("FLZX_KERNEL_DIR")
-		if !ok {
-			dir = identity.Env("FLYX_KERNEL_DIR", "FLVX_KERNEL_DIR")
-		}
-		dir = strings.TrimSpace(dir)
+		dir := strings.TrimSpace(os.Getenv("FLZX_KERNEL_DIR"))
 		if dir == "" {
 			dir = filepath.Join(identity.DataDir(), "kernels")
 		}
@@ -70,13 +62,10 @@ func NewManager(baseDir string) *Manager {
 		baseDir:   baseDir,
 		instances: make(map[string]*instance),
 		nft:       newNftCounters(baseDir),
-		onlineIPs: newOnlineIPTracker(),
-		mux:       newSNIMux(),
 	}
 }
 
 func (m *Manager) statePath() string { return filepath.Join(m.baseDir, "state.json") }
-func (m *Manager) muxPath() string   { return filepath.Join(m.baseDir, "mux.json") }
 func (m *Manager) runDir(t string) string {
 	return filepath.Join(m.baseDir, t, "run")
 }
@@ -89,67 +78,24 @@ func (m *Manager) binDir(t, version string) string {
 func (m *Manager) Restore() {
 	m.restoreOnce.Do(func() {
 		m.restore()
-		m.startGeoUpdater()
 	})
 }
 
 func (m *Manager) restore() {
-	if b, err := os.ReadFile(m.statePath()); err == nil {
-		var reqs []ApplyRequest
-		if err := json.Unmarshal(b, &reqs); err != nil {
-			fmt.Printf("⚠️ 内核状态文件损坏: %v\n", err)
-		} else {
-			for _, req := range reqs {
-				if _, err := m.Apply(req); err != nil {
-					fmt.Printf("⚠️ 恢复内核 %s 失败: %v\n", req.Type, err)
-				}
-			}
+	b, err := os.ReadFile(m.statePath())
+	if err != nil {
+		return
+	}
+	var reqs []ApplyRequest
+	if err := json.Unmarshal(b, &reqs); err != nil {
+		fmt.Printf("⚠️ 内核状态文件损坏: %v\n", err)
+		return
+	}
+	for _, req := range reqs {
+		if _, err := m.Apply(req); err != nil {
+			fmt.Printf("⚠️ 恢复内核 %s 失败: %v\n", req.Type, err)
 		}
 	}
-	m.restoreMux()
-}
-
-func (m *Manager) restoreMux() {
-	b, err := os.ReadFile(m.muxPath())
-	if err != nil {
-		return
-	}
-	var cfg MuxConfig
-	if err := json.Unmarshal(b, &cfg); err != nil {
-		fmt.Printf("⚠️ 端口复用状态文件损坏: %v\n", err)
-		return
-	}
-	if !cfg.Enabled {
-		return
-	}
-	if _, err := m.mux.apply(cfg); err != nil {
-		fmt.Printf("⚠️ 恢复端口复用失败: %v\n", err)
-	}
-}
-
-func (m *Manager) persistMux(cfg MuxConfig) {
-	if !cfg.Enabled {
-		_ = os.Remove(m.muxPath())
-		return
-	}
-	b, err := json.Marshal(cfg)
-	if err != nil {
-		return
-	}
-	if err := os.MkdirAll(m.baseDir, 0o700); err != nil {
-		return
-	}
-	_ = writeFileAtomic(m.muxPath(), b, 0o600)
-}
-
-// ApplyMux starts, hot-reloads, or stops the node's TCP SNI multiplexer and
-// persists the configuration so it survives agent restarts.
-func (m *Manager) ApplyMux(cfg MuxConfig) (MuxState, error) {
-	st, err := m.mux.apply(cfg)
-	if err == nil {
-		m.persistMux(m.mux.config())
-	}
-	return st, err
 }
 
 func (m *Manager) persist() {
@@ -182,56 +128,25 @@ func (m *Manager) allPorts() []Port {
 	return ports
 }
 
-func (m *Manager) allUserMarks() []int64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var ids []int64
-	for _, inst := range m.instances {
-		ids = append(ids, inst.req.UserMarks...)
-	}
-	return ids
-}
-
-// syncNft installs access rules before any protected process starts. Counter
-// failures remain non-fatal for kernels without a whitelist.
-func (m *Manager) syncNft() error {
-	err := m.nft.sync(m.allPorts(), m.allUserMarks())
+// syncNft updates nftables traffic counters; counter failures are logged once
+// and reported via Status without blocking kernel startup.
+func (m *Manager) syncNft() {
+	err := m.nft.sync(m.allPorts())
 	if err == nil {
 		m.mu.Lock()
 		m.lastNftErr = ""
 		m.mu.Unlock()
-		return nil
+		return
 	}
 	m.mu.Lock()
-	// The same failure repeats on every apply (e.g. no permission in a
-	// container); log it once per kernel instead of on every change.
 	logIt := err.Error() != m.lastNftErr
 	m.lastNftErr = err.Error()
-	var guarded []*instance
-	for _, inst := range m.instances {
-		if logIt {
+	if logIt {
+		for _, inst := range m.instances {
 			inst.logs.add("[flzx] nftables 规则同步失败: " + err.Error())
-		}
-		if !inst.req.Enabled {
-			continue
-		}
-		for _, port := range inst.req.Ports {
-			if port.Allow != nil {
-				guarded = append(guarded, inst)
-				break
-			}
 		}
 	}
 	m.mu.Unlock()
-	if len(guarded) == 0 {
-		return nil
-	}
-	err = fmt.Errorf("入站白名单同步失败，已停止受保护内核: %w", err)
-	for _, inst := range guarded {
-		m.stopProcesses(inst)
-		m.setErr(inst, err)
-	}
-	return err
 }
 
 // ensureBinary installs a binary into dir unless a runnable copy is already
@@ -261,8 +176,8 @@ func (m *Manager) ensureBinary(inst *instance, label string, d *Download, dir st
 	return path, nil
 }
 
-// Apply installs (if needed), writes the configuration and makes the
-// processes match req.Enabled. Unchanged running kernels are left alone.
+// Apply installs (if needed), writes the configuration and makes the process
+// match req.Enabled. Unchanged running kernels are left alone.
 func (m *Manager) Apply(req ApplyRequest) (State, error) {
 	if err := req.validate(); err != nil {
 		return State{}, err
@@ -279,21 +194,10 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 	m.mu.Unlock()
 
 	binDir := m.binDir(req.Type, req.Version)
-	bins := map[string]string{}
 	mainBin, err := m.ensureBinary(inst, req.Type+" "+req.Version, req.Download, binDir)
 	if err != nil {
 		m.setErr(inst, err)
 		return m.state(req.Type, false), err
-	}
-	bins[""] = mainBin
-	for _, e := range req.Extras {
-		dir := filepath.Join(m.baseDir, req.Type, "bin", "extra-"+e.Name+"-"+e.Version)
-		path, err := m.ensureBinary(inst, e.Name+" "+e.Version, e.Download, dir)
-		if err != nil {
-			m.setErr(inst, err)
-			return m.state(req.Type, false), err
-		}
-		bins[e.Name] = path
 	}
 
 	runDir := m.runDir(req.Type)
@@ -315,17 +219,15 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 	}
 
 	m.mu.Lock()
-	changed := inst.req.Hash != req.Hash || inst.bins[""] != mainBin || len(inst.bins) != len(bins)
-	running := len(inst.procs) > 0
-	for _, p := range inst.procs {
-		if r, _, _, _, _ := p.snapshot(); !r {
-			running = false
-		}
+	changed := inst.req.Hash != req.Hash || inst.bin != mainBin
+	running := false
+	if inst.proc != nil {
+		running, _, _, _, _ = inst.proc.snapshot()
 	}
-	prev := prevApply{req: inst.req, binDir: inst.binDir, bins: inst.bins, version: inst.version, files: prevFiles}
+	prev := prevApply{req: inst.req, binDir: inst.binDir, bin: inst.bin, version: inst.version, files: prevFiles}
 	inst.req = req
 	inst.binDir = binDir
-	inst.bins = bins
+	inst.bin = mainBin
 	inst.err = ""
 	needVersion := inst.version == "" || changed
 	m.mu.Unlock()
@@ -337,14 +239,11 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 	}
 
 	if !req.Enabled || changed || !running {
-		m.stopProcesses(inst)
+		m.stopProcess(inst)
 	}
-	if err := m.syncNft(); err != nil {
-		m.persist()
-		return m.state(req.Type, false), err
-	}
+	m.syncNft()
 	if req.Enabled && (changed || !running) {
-		m.startProcesses(inst)
+		m.startProcess(inst)
 		time.Sleep(startupProbeIn)
 	}
 
@@ -353,8 +252,7 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 		failed := lastLines(inst.logs, 5)
 		failure = fmt.Errorf("内核启动失败: %s", failed)
 		if running && prev.req.Enabled {
-			// It ran before this change: keep the node serving on the
-			// previous config instead of leaving it down.
+			// Keep the node serving on the previous config instead of leaving it down.
 			if err := m.rollback(inst, runDir, prev); err != nil {
 				failure = fmt.Errorf("恢复上一次配置失败: %w", err)
 				m.setErr(inst, failure)
@@ -374,13 +272,13 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 type prevApply struct {
 	req     ApplyRequest
 	binDir  string
-	bins    map[string]string
+	bin     string
 	version string
 	files   map[string][]byte
 }
 
 func (m *Manager) rollback(inst *instance, runDir string, prev prevApply) error {
-	m.stopProcesses(inst)
+	m.stopProcess(inst)
 	for name, content := range prev.files {
 		path := filepath.Join(runDir, name)
 		if content == nil {
@@ -392,13 +290,11 @@ func (m *Manager) rollback(inst *instance, runDir string, prev prevApply) error 
 	m.mu.Lock()
 	inst.req = prev.req
 	inst.binDir = prev.binDir
-	inst.bins = prev.bins
+	inst.bin = prev.bin
 	inst.version = prev.version
 	m.mu.Unlock()
-	if err := m.syncNft(); err != nil {
-		return err
-	}
-	m.startProcesses(inst)
+	m.syncNft()
+	m.startProcess(inst)
 	time.Sleep(startupProbeIn)
 	return nil
 }
@@ -410,7 +306,8 @@ func readFiles(dir string, files []File) map[string][]byte {
 	for _, f := range files {
 		b, err := os.ReadFile(filepath.Join(dir, f.Name))
 		if err != nil {
-			b = nil
+			out[f.Name] = nil
+			continue
 		}
 		out[f.Name] = b
 	}
@@ -422,24 +319,6 @@ func expandArgs(args []string, runDir, binDir string) []string {
 	for i, a := range args {
 		a = strings.ReplaceAll(a, "{RUN_DIR}", runDir)
 		out[i] = strings.ReplaceAll(a, "{BIN_DIR}", binDir)
-	}
-	return out
-}
-
-func expandEnv(env map[string]string, runDir, binDir string) []string {
-	if len(env) == 0 {
-		return nil
-	}
-	keys := make([]string, 0, len(env))
-	for k := range env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		v := strings.ReplaceAll(env[k], "{RUN_DIR}", runDir)
-		v = strings.ReplaceAll(v, "{BIN_DIR}", binDir)
-		out = append(out, k+"="+v)
 	}
 	return out
 }
@@ -459,56 +338,29 @@ func (m *Manager) setErr(inst *instance, err error) {
 	inst.logs.add("[flzx] " + err.Error())
 }
 
-// startProcesses launches every process of the instance's current request.
-func (m *Manager) startProcesses(inst *instance) {
+func (m *Manager) startProcess(inst *instance) {
 	m.mu.Lock()
 	kernelType := inst.req.Type
-	specs := inst.req.processSpecs()
+	args := inst.req.Args
 	runDir := m.runDir(kernelType)
-	bins := inst.bins
+	bin := inst.bin
 	m.mu.Unlock()
 
-	procs := make([]*process, 0, len(specs))
-	for _, spec := range specs {
-		bin := bins[spec.Bin]
-		prefix := ""
-		if len(specs) > 1 {
-			prefix = "[" + spec.Name + "] "
-		}
-		binDir := filepath.Dir(bin)
-		p := newProcess(bin, expandArgs(spec.Args, runDir, binDir), runDir, inst.logs)
-		p.env = expandEnv(spec.Env, runDir, binDir)
-		p.prefix = prefix
-		if m.onlineIPs != nil && (kernelType == "xray" || kernelType == "singbox") {
-			kt := kernelType
-			p.onLine = func(line string) bool {
-				return m.onlineIPs.ObserveLine(kt, line, time.Now())
-			}
-		}
-		procs = append(procs, p)
-	}
+	p := newProcess(bin, expandArgs(args, runDir, filepath.Dir(bin)), runDir, inst.logs)
 	m.mu.Lock()
-	inst.procs = procs
+	inst.proc = p
 	m.mu.Unlock()
-	for _, p := range procs {
-		p.start()
-	}
+	p.start()
 }
 
-func (m *Manager) stopProcesses(inst *instance) {
+func (m *Manager) stopProcess(inst *instance) {
 	m.mu.Lock()
-	procs := inst.procs
-	inst.procs = nil
+	p := inst.proc
+	inst.proc = nil
 	m.mu.Unlock()
-	var wg sync.WaitGroup
-	for _, p := range procs {
-		wg.Add(1)
-		go func(p *process) {
-			defer wg.Done()
-			p.stop()
-		}(p)
+	if p != nil {
+		p.stop()
 	}
-	wg.Wait()
 }
 
 // Control handles start / stop / restart / remove for an applied kernel.
@@ -522,7 +374,7 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 
 	if action == "remove" {
 		if inst != nil {
-			m.stopProcesses(inst)
+			m.stopProcess(inst)
 			m.mu.Lock()
 			delete(m.instances, kernelType)
 			m.mu.Unlock()
@@ -531,9 +383,7 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 			_ = os.RemoveAll(filepath.Join(m.baseDir, kernelType))
 		}
 		m.persist()
-		if err := m.syncNft(); err != nil {
-			return State{Type: kernelType}, err
-		}
+		m.syncNft()
 		return State{Type: kernelType}, nil
 	}
 	if inst == nil {
@@ -542,21 +392,18 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 
 	switch action {
 	case "stop":
-		m.stopProcesses(inst)
+		m.stopProcess(inst)
 		m.mu.Lock()
 		inst.req.Enabled = false
 		m.mu.Unlock()
 	case "start", "restart":
-		m.stopProcesses(inst)
+		m.stopProcess(inst)
 		m.mu.Lock()
 		inst.req.Enabled = true
 		inst.err = ""
 		m.mu.Unlock()
-		if err := m.syncNft(); err != nil {
-			m.persist()
-			return m.state(kernelType, false), err
-		}
-		m.startProcesses(inst)
+		m.syncNft()
+		m.startProcess(inst)
 		time.Sleep(startupProbeIn)
 	default:
 		return State{}, fmt.Errorf("未知操作: %s", action)
@@ -577,20 +424,14 @@ func (m *Manager) state(kernelType string, withLogs bool) State {
 	st.ConfigHash = inst.req.Hash
 	st.Version = inst.version
 	st.Error = inst.err
-	if len(inst.procs) > 0 {
-		st.Running = true
-		for i, p := range inst.procs {
-			running, pid, restarts, lastErr, startedAt := p.snapshot()
-			if i == 0 {
-				st.Pid, st.StartedAt = pid, startedAt
-			}
-			st.Restarts += restarts
-			if !running {
-				st.Running = false
-				if st.Error == "" && lastErr != "" {
-					st.Error = p.prefix + lastErr + ": " + lastLines(inst.logs, 3)
-				}
-			}
+	if inst.proc != nil {
+		running, pid, restarts, lastErr, startedAt := inst.proc.snapshot()
+		st.Running = running
+		st.Pid = pid
+		st.StartedAt = startedAt
+		st.Restarts = restarts
+		if !running && st.Error == "" && lastErr != "" {
+			st.Error = lastErr + ": " + lastLines(inst.logs, 3)
 		}
 	}
 	if withLogs {
@@ -610,11 +451,8 @@ func (m *Manager) Status(logsFor string) Status {
 	m.mu.Unlock()
 	sort.Strings(types)
 
-	muxSt := m.mux.state()
 	out := Status{
 		Kernels: make([]State, 0, len(types)),
-		UserIPs: m.onlineIPs.Snapshot(time.Now()),
-		Mux:     &muxSt,
 	}
 	for _, t := range types {
 		out.Kernels = append(out.Kernels, m.state(t, t == logsFor))
@@ -627,31 +465,26 @@ func (m *Manager) Status(logsFor string) Status {
 		}
 		return out
 	}
-	counters, users, epoch, err := m.nft.read()
+	counters, epoch, err := m.nft.read()
 	if err != nil {
 		out.NftError = err.Error()
 		return out
 	}
 	out.NftAvailable = true
 	out.Counters = counters
-	out.Users = users
 	out.Epoch = epoch
 	return out
 }
 
-// Shutdown stops every kernel process; the persisted state is kept so the
-// next agent start restores them.
-// Uninstall stops every kernel and removes the agent's nftables tables, whose
-// counters, whitelists and port hopping would otherwise outlive the agent.
+// Uninstall stops every kernel and removes the agent's nftables table.
 func (m *Manager) Uninstall() error {
 	m.Shutdown()
 	return m.nft.removeTables()
 }
 
+// Shutdown stops every kernel process; persisted state is kept so the next
+// agent start restores them.
 func (m *Manager) Shutdown() {
-	if m.mux != nil {
-		m.mux.stop()
-	}
 	m.mu.Lock()
 	insts := make([]*instance, 0, len(m.instances))
 	for _, inst := range m.instances {
@@ -663,7 +496,7 @@ func (m *Manager) Shutdown() {
 		wg.Add(1)
 		go func(inst *instance) {
 			defer wg.Done()
-			m.stopProcesses(inst)
+			m.stopProcess(inst)
 		}(inst)
 	}
 	wg.Wait()

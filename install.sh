@@ -55,10 +55,6 @@ AGENT_NAME="flzx-agent"
 AGENT_SYSTEMD_SERVICE_FILE="/etc/systemd/system/flzx-agent.service"
 AGENT_OPENRC_SERVICE_FILE="/etc/init.d/flzx-agent"
 
-confirm_legacy_agent() {
-  return 0
-}
-
 resolve_agent_installation() {
   local etc_root="${AGENT_ETC_ROOT:-/etc}"
   AGENT_NAME="flzx-agent"
@@ -187,10 +183,6 @@ resolve_version() {
   fi
   if [[ -n "${FLZX_VERSION:-}" ]]; then
     echo "$FLZX_VERSION"
-    return 0
-  fi
-  if [[ -n "${FLUX_VERSION:-}" ]]; then
-    echo "$FLUX_VERSION"
     return 0
   fi
   if [[ -n "${PINNED_VERSION:-}" ]]; then
@@ -644,7 +636,6 @@ EOF
 # 更新功能
 update_agent() {
   echo "🔄 开始更新 FLZX agent..."
-  confirm_legacy_agent
   
   if [[ ! -d "$INSTALL_DIR" ]]; then
     echo "❌ FLZX agent 未安装，请先选择安装。"
@@ -693,7 +684,6 @@ update_agent() {
 uninstall_agent() {
   echo "🗑️ 开始卸载 FLZX agent..."
   ensure_service_manager || return 1
-  confirm_legacy_agent
   if [[ ! -d "$INSTALL_DIR" ]]; then
     echo "❌ FLZX agent 未安装。"
     return 1
@@ -744,7 +734,6 @@ main() {
     
     case $choice in
       1)
-        # The panel address decides whether an old flux_agent is ours.
         get_config_params
         resolve_agent_installation || exit 1
         install_agent

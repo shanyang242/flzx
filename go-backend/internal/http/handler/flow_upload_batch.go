@@ -18,8 +18,8 @@ type tunnelTrafficDelta struct {
 var maxInt64Big = big.NewInt(math.MaxInt64)
 
 // calculateBilledFlow applies the tunnel's billing mode (1 = single-direction 1x,
-// 2 = dual-direction 2x) and decimal traffic ratio, matching flux-panel's
-// floor(raw * trafficRatio) * flowType settlement with exact decimal arithmetic.
+// 2 = dual-direction 2x) and decimal traffic ratio using floor(raw * trafficRatio) * flowType
+// settlement with exact decimal arithmetic.
 func calculateBilledFlow(rawIn, rawOut int64, tunnelFlow int64, trafficRatio float64) (int64, int64) {
 	if rawIn < 0 {
 		rawIn = 0

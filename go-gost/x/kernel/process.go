@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -22,8 +21,6 @@ const (
 	startupProbeIn = 1500 * time.Millisecond
 )
 
-// ansiEscape matches terminal colour sequences; shadow-tls and sing-box
-// colour their output even when it is not a TTY.
 var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
 
 type logRing struct {
@@ -56,13 +53,10 @@ func (r *logRing) tail(n int) []string {
 // process supervises one kernel binary, restarting it with exponential
 // backoff until stop is called.
 type process struct {
-	bin    string
-	args   []string
-	env    []string
-	dir    string
-	logs   *logRing
-	prefix string            // prepended to output lines when a kernel runs several processes
-	onLine func(string) bool // optional line observer; returns true to omit line from logs
+	bin  string
+	args []string
+	dir  string
+	logs *logRing
 
 	mu        sync.Mutex
 	cmd       *exec.Cmd
@@ -111,7 +105,7 @@ func (p *process) supervise() {
 		p.lastErr = msg
 		p.restarts++
 		p.mu.Unlock()
-		p.logs.add(p.prefix + "[flzx] " + msg)
+		p.logs.add("[flzx] " + msg)
 
 		if time.Since(began) > stableAfter {
 			backoff = time.Second
@@ -136,9 +130,6 @@ func (p *process) runOnce() error {
 
 	cmd := exec.Command(p.bin, p.args...)
 	cmd.Dir = p.dir
-	if len(p.env) > 0 {
-		cmd.Env = append(os.Environ(), p.env...)
-	}
 	cmd.SysProcAttr = sysProcAttr()
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw
@@ -172,10 +163,7 @@ func (p *process) runOnce() error {
 		sc.Buffer(make([]byte, 64*1024), 1024*1024)
 		for sc.Scan() {
 			if line := strings.TrimRight(sc.Text(), "\r"); line != "" {
-				if p.onLine != nil && p.onLine(line) {
-					continue
-				}
-				p.logs.add(p.prefix + line)
+				p.logs.add(line)
 			}
 		}
 		_, _ = io.Copy(io.Discard, pr)

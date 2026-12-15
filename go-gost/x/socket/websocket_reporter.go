@@ -15,7 +15,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"runtime"
 	"runtime/debug"
 	"strconv"
@@ -1048,8 +1047,8 @@ func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage
 		response.Type = cmd.Type + "Response"
 		response.Data, err = handleTuneCommand(cmd.Type, cmd.Data)
 
-	// 代理内核（Xray / sing-box / Snell）及 443 端口复用相关命令，由 kernel.Manager 自行串行化
-	case "KernelApply", "KernelControl", "KernelStatus", "KernelMuxApply":
+	// realm 转发内核相关命令，由 kernel.Manager 自行串行化
+	case "KernelApply", "KernelControl", "KernelStatus":
 		response.Type = cmd.Type + "Response"
 		response.Data, err = handleKernelCommand(cmd.Type, cmd.Data)
 
@@ -1557,7 +1556,7 @@ func (w *WebSocketReporter) handleUpgradeAgent(data interface{}) error {
 
 	// 执行重启脚本
 	// 使用 systemd-run 在独立的 transient unit 中运行重启脚本，
-	// 避免 systemctl stop 杀死 flux_agent cgroup 内所有进程（包括此脚本自身）导致 mv 未执行。
+	// 避免 systemctl stop 杀死 flzx-agent cgroup 内所有进程（包括此脚本自身）导致 mv 未执行。
 	script := buildAgentRestartScript(tmpPath, binaryPath)
 	cmd := agentRestartCommand(script)
 	if err := cmd.Start(); err != nil {
@@ -1612,21 +1611,11 @@ func (w *WebSocketReporter) handleRollbackAgent(data interface{}) error {
 }
 
 func buildAgentRestartScript(tmpPath, binaryPath string) string {
-	return fmt.Sprintf(
-		"sleep 1 && %s && legacy_service='' && for service_file in /etc/systemd/system/gost.service /lib/systemd/system/gost.service /usr/lib/systemd/system/gost.service; do if [ -f \"$service_file\" ] && grep -Fq \"WorkingDirectory=/etc/gost\" \"$service_file\" && (grep -Fq \"ExecStart=/etc/gost/gost\" \"$service_file\" || (grep -Fq \"ExecStart=/usr/local/bin/gost\" \"$service_file\" && [ -f /etc/gost/config.json ] && [ -f /etc/gost/gost.json ])); then legacy_service=\"$service_file\"; break; fi; done && if [ -n \"$legacy_service\" ]; then (systemctl stop gost 2>/dev/null || true) && (systemctl disable gost 2>/dev/null || true) && rm -f /usr/local/bin/gost /etc/gost/gost \"$legacy_service\" && (systemctl daemon-reload 2>/dev/null || true); fi && mv %s %s && %s",
-		agentServiceCommand(binaryPath, "stop"),
-		tuneShellQuote(tmpPath),
-		tuneShellQuote(binaryPath),
-		agentServiceCommand(binaryPath, "start"),
-	)
+	return buildAgentServiceScript(binaryPath, "mv "+tuneShellQuote(tmpPath)+" "+tuneShellQuote(binaryPath))
 }
 
-// Both native service managers use the name of the installed executable.
-func agentServiceCommand(binaryPath, action string) string {
+func agentServiceCommand(_ string, action string) string {
 	name := identity.AgentName
-	if filepath.Base(binaryPath) == "flux_agent" {
-		name = "flux_agent"
-	}
 	return "(if command -v rc-service >/dev/null 2>&1 && [ -f /etc/alpine-release ]; then rc-service " + name + " " + action + "; else systemctl " + action + " " + name + "; fi)"
 }
 
