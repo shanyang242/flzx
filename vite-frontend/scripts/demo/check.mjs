@@ -15,7 +15,7 @@ import path from "node:path";
 
 const dir = path.resolve(process.argv[2] || "dist-demo");
 const BASE = "/flzx/demo/";
-const ADMIN_PAGES = ["dashboard", "node", "forward", "tunnel", "limit", "user", "config", "profile"];
+const ADMIN_PAGES = ["dashboard", "node", "forward", "tunnel", "user", "config", "profile"];
 const USER_PAGES = ["dashboard", "forward", "profile"];
 const SETTLE_MS = 2500;
 

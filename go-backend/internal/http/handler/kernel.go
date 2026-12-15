@@ -16,8 +16,7 @@ import (
 )
 
 const (
-	kernelApplyTimeout   = 5 * time.Minute
-	kernelCommandTimeout = 20 * time.Second
+	kernelApplyTimeout = 5 * time.Minute
 
 	kernelStatusPending = "pending"
 	kernelStatusRunning = "running"
@@ -25,7 +24,11 @@ const (
 	kernelStatusError   = "error"
 )
 
-var kernelStatusInterval = 60 * time.Second
+var (
+	kernelCommandTimeout      = 20 * time.Second
+	kernelStatusInterval      = 15 * time.Second
+	errKernelAlreadyConverged = errors.New("kernel already converged")
+)
 
 // kernelApplyLocks serializes renders and dispatches per kernel so two edits
 // in quick succession cannot reach the agent out of order.
@@ -39,14 +42,16 @@ func lockKernelApply(kernelID int64) func() {
 }
 
 type agentKernelState struct {
-	Type       string `json:"type"`
-	Version    string `json:"version"`
-	Running    bool   `json:"running"`
-	ConfigHash string `json:"configHash"`
-	Error      string `json:"error"`
-	Restarts   int    `json:"restarts"`
-	StartedAt  int64  `json:"startedAt"`
-	Logs       string `json:"logs,omitempty"`
+	Type            string               `json:"type"`
+	Version         string               `json:"version"`
+	Running         bool                 `json:"running"`
+	ConfigHash      string               `json:"configHash"`
+	Error           string               `json:"error"`
+	Restarts        int                  `json:"restarts"`
+	StartedAt       int64                `json:"startedAt"`
+	Logs            string               `json:"logs,omitempty"`
+	FlushedCounters []agentKernelCounter `json:"flushedCounters,omitempty"`
+	FlushedEpoch    string               `json:"flushedEpoch,omitempty"`
 }
 
 type agentKernelCounter struct {
@@ -54,6 +59,7 @@ type agentKernelCounter struct {
 	Proto     string `json:"proto"`
 	Dir       string `json:"dir"`
 	Bytes     int64  `json:"bytes"`
+	Epoch     string `json:"epoch,omitempty"`
 }
 
 type agentKernelStatus struct {
@@ -92,27 +98,56 @@ func kernelStateStatus(state agentKernelState, enabled bool) string {
 	}
 }
 
-// buildKernelApplyPayload renders the realm kernel's configuration into the
-// KernelApply command body.
-func (h *Handler) buildKernelApplyPayload(k *model.NodeKernel) (map[string]interface{}, string, error) {
-	return h.buildKernelApplyPayloadWith(k, nil)
-}
-
-// buildKernelApplyPayloadWith takes realm forwards to force on or off (realm.go).
-func (h *Handler) buildKernelApplyPayloadWith(k *model.NodeKernel, realmOverride map[int64]bool) (map[string]interface{}, string, error) {
+func (h *Handler) buildKernelApplyPayloadInternal(k *model.NodeKernel, opts realmRenderOptions) (map[string]interface{}, string, []int64, error) {
 	info, ok := kernel.Lookup(k.KernelType)
 	if !ok || !info.Implemented || !info.Relay {
-		return nil, "", fmt.Errorf("暂不支持内核 %s", k.KernelType)
+		return nil, "", nil, fmt.Errorf("暂不支持内核 %s", k.KernelType)
 	}
-	return h.buildRealmApplyPayload(k, info, realmOverride)
+	return h.buildRealmApplyPayload(k, info, opts)
 }
 
 // applyKernel pushes the current configuration of a realm kernel to its node.
 func (h *Handler) applyKernel(kernelID int64, install bool) error {
-	return h.applyKernelWith(kernelID, install, nil)
+	return h.applyKernelWith(kernelID, install, realmRenderOptions{})
 }
 
-func (h *Handler) applyKernelWith(kernelID int64, install bool, realmOverride map[int64]bool) error {
+func (h *Handler) applyKernelWith(kernelID int64, install bool, opts realmRenderOptions) error {
+	return h.applyKernelInternal(kernelID, install, func(k *model.NodeKernel) (map[string]interface{}, string, []int64, error) {
+		return h.buildKernelApplyPayloadInternal(k, opts)
+	})
+}
+
+// repairKernelDrift reconciles a node whose reported configHash no longer
+// matches the current DB render, skipping duplicate applies when a concurrent
+// operation has already converged the kernel after pollStartedAt.
+func (h *Handler) repairKernelDrift(kernelID int64, pollStartedAt int64) error {
+	return h.applyKernelInternal(kernelID, true, func(k *model.NodeKernel) (map[string]interface{}, string, []int64, error) {
+		payload, hash, activeForwardIDs, err := h.buildKernelApplyPayloadInternal(k, realmRenderOptions{})
+		if err != nil {
+			return nil, "", nil, err
+		}
+		if k.AppliedHash == hash && k.UpdatedTime >= pollStartedAt {
+			return nil, hash, activeForwardIDs, errKernelAlreadyConverged
+		}
+		return payload, hash, activeForwardIDs, nil
+	})
+}
+
+func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*model.NodeKernel) (map[string]interface{}, string, []int64, error)) error {
+	var (
+		enforceNodeID int64
+		enforceBatch  flowUploadBatch
+		shouldEnforce bool
+	)
+	// Registered before lockKernelApply so LIFO defer releases the kernel lock
+	// first and then dispatches quota enforcement asynchronously without
+	// re-entering lockKernelApply or the caller's quotaControlMu.
+	defer func() {
+		if shouldEnforce && enforceNodeID > 0 {
+			go h.enforceFlowUploadBatch(enforceNodeID, enforceBatch)
+		}
+	}()
+
 	unlock := lockKernelApply(kernelID)
 	defer unlock()
 
@@ -123,7 +158,10 @@ func (h *Handler) applyKernelWith(kernelID int64, install bool, realmOverride ma
 	if k == nil {
 		return errors.New("内核不存在")
 	}
-	payload, hash, err := h.buildKernelApplyPayloadWith(k, realmOverride)
+	payload, hash, activeForwardIDs, err := build(k)
+	if errors.Is(err, errKernelAlreadyConverged) {
+		return nil
+	}
 	now := time.Now().UnixMilli()
 	if err != nil {
 		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
@@ -137,11 +175,11 @@ func (h *Handler) applyKernelWith(kernelID int64, install bool, realmOverride ma
 	if install || k.InstalledVersion == "" || k.Version != "latest" && !strings.Contains(k.InstalledVersion, k.Version) {
 		timeout = kernelApplyTimeout
 	}
-	res, err := h.sendNodeCommandWithTimeout(k.NodeID, "KernelApply", payload, timeout, false, false)
+	res, err := h.sendNodeCommandWithTimeout(k.NodeID, "KernelApply", payload, timeout, false)
 	now = time.Now().UnixMilli()
 	if err != nil {
 		status := kernelStatusError
-		if strings.Contains(err.Error(), "不在线") {
+		if isNodeOfflineOrTimeoutError(err) {
 			status = kernelStatusPending
 		}
 		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
@@ -152,6 +190,15 @@ func (h *Handler) applyKernelWith(kernelID int64, install bool, realmOverride ma
 
 	var state agentKernelState
 	_ = remarshal(res.Data, &state)
+	if k.Enabled == 0 {
+		activeForwardIDs = nil
+	}
+	batch, applied := h.commitKernelApplyCounters(k.NodeID, activeForwardIDs, state.FlushedEpoch, state.FlushedCounters, time.UnixMilli(now))
+	if applied && (len(batch.flowDeltas) > 0 || len(batch.resets.Users) > 0 || len(batch.resets.UserTunnels) > 0) {
+		enforceNodeID = k.NodeID
+		enforceBatch = batch
+		shouldEnforce = true
+	}
 	fields := map[string]interface{}{
 		"applied_hash": hash,
 		"status":       kernelStateStatus(state, k.Enabled == 1),
@@ -166,23 +213,35 @@ func (h *Handler) applyKernelWith(kernelID int64, install bool, realmOverride ma
 
 // reconcileNodeKernels re-applies realm on a reconnecting node.
 func (h *Handler) reconcileNodeKernels(nodeID int64) {
-	if endpoints, _, err := h.realmNodeEndpoints(nodeID, nil); err == nil && len(endpoints) > 0 {
-		if _, err := h.ensureRealmKernel(nodeID, true); err != nil {
-			log.Printf("realm kernel ensure failed node_id=%d err=%v", nodeID, err)
-		}
-	}
 	kernels, err := h.repo.ListNodeKernels(nodeID)
 	if err != nil {
 		return
+	}
+	hasRealm := false
+	for _, k := range kernels {
+		if k.KernelType == kernel.TypeRealm {
+			hasRealm = true
+			break
+		}
+	}
+	if !hasRealm {
+		endpoints, _, epErr := h.realmNodeEndpoints(nodeID, realmRenderOptions{})
+		if epErr == nil && len(endpoints) > 0 {
+			if _, err := h.ensureRealmKernel(nodeID, true); err != nil {
+				log.Printf("realm kernel ensure failed node_id=%d err=%v", nodeID, err)
+			} else if updated, listErr := h.repo.ListNodeKernels(nodeID); listErr == nil {
+				kernels = updated
+			}
+		}
 	}
 	failed := make(map[int64]error)
 	for _, k := range kernels {
 		if k.KernelType != kernel.TypeRealm {
 			continue
 		}
-		if err := h.applyKernel(k.ID, true); err != nil {
-			log.Printf("realm reconcile failed node_id=%d err=%v", nodeID, err)
-			failed[k.ID] = err
+		if applyErr := h.applyKernel(k.ID, true); applyErr != nil {
+			log.Printf("realm reconcile failed node_id=%d err=%v", nodeID, applyErr)
+			failed[k.ID] = applyErr
 		}
 	}
 	h.pollNodeKernels(nodeID, true)
@@ -215,7 +274,8 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 		return
 	}
 
-	res, err := h.sendNodeCommandWithTimeout(nodeID, "KernelStatus", map[string]interface{}{}, kernelCommandTimeout, false, false)
+	pollStartedAt := time.Now().UnixMilli()
+	res, err := h.sendNodeCommandWithTimeout(nodeID, "KernelStatus", map[string]interface{}{}, kernelCommandTimeout, false)
 	if err != nil {
 		return // offline, or an agent without kernel support
 	}
@@ -247,7 +307,7 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 		if _, ok := byType[kernel.TypeRealm]; ok {
 			if _, err := h.sendNodeCommandWithTimeout(nodeID, "KernelControl", map[string]interface{}{
 				"type": kernel.TypeRealm, "action": "remove",
-			}, kernelCommandTimeout, false, true); err != nil {
+			}, kernelCommandTimeout, true); err != nil {
 				log.Printf("realm orphan removal failed node_id=%d err=%v", nodeID, err)
 			}
 		}
@@ -256,15 +316,25 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 		if k.KernelType != kernel.TypeRealm {
 			continue
 		}
+		// Compare against a fresh render from the database so a stale configHash
+		// left behind by a timed-out & rolled-back operation can never be falsely
+		// confirmed as applied.
+		_, targetHash, _, err := h.buildKernelApplyPayloadInternal(&k, realmRenderOptions{})
+		if err != nil || targetHash == "" {
+			// The last attempted hash may describe a rolled-back operation.
+			// Retry next poll and still process the counters below.
+			log.Printf("realm status render failed kernel_id=%d err=%v", k.ID, err)
+			continue
+		}
 		s, ok := byType[k.KernelType]
-		if !ok || s.ConfigHash != k.ConfigHash {
-			// The reconnect path owns its own retry. Only a subsequent status
-			// poll should repair drift for an acknowledged configuration.
-			if reconnecting || k.AppliedHash != k.ConfigHash || k.ConfigHash == "" {
+		if !ok || s.ConfigHash != targetHash {
+			// The reconnect path owns its own retry. On status polls, repair any
+			// drift between the agent's live configHash and the DB's desired hash.
+			if reconnecting {
 				continue
 			}
 			go func(id int64) {
-				if err := h.applyKernel(id, true); err != nil {
+				if err := h.repairKernelDrift(id, pollStartedAt); err != nil {
 					log.Printf("realm drift re-apply failed kernel_id=%d err=%v", id, err)
 				}
 			}(k.ID)
@@ -272,6 +342,7 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 		}
 		newStatus := kernelStateStatus(s, k.Enabled == 1)
 		fields := map[string]interface{}{
+			"config_hash":  targetHash,
 			"status":       newStatus,
 			"last_error":   s.Error,
 			"applied_hash": s.ConfigHash,

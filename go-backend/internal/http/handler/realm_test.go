@@ -18,8 +18,14 @@ import (
 	"go-backend/internal/auth"
 	"go-backend/internal/http/middleware"
 	"go-backend/internal/kernel"
+	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 )
+
+func (h *Handler) buildKernelApplyPayload(k *model.NodeKernel) (map[string]interface{}, string, error) {
+	payload, hash, _, err := h.buildKernelApplyPayloadInternal(k, realmRenderOptions{})
+	return payload, hash, err
+}
 
 func withAdminClaims(req *http.Request) *http.Request {
 	return req.WithContext(context.WithValue(req.Context(), middleware.ClaimsContextKey, auth.Claims{
@@ -39,14 +45,14 @@ func TestRealmForwardRenderAndTraffic(t *testing.T) {
 
 	nodeID := seedRelayTargetNode(t, r, "entry", "198.51.100.7")
 	tunnelID := seedTunnelForNftables(t, h, "realm-tunnel", nodeID)
-	if err := r.DB().Exec(`UPDATE tunnel SET engine = 'realm', flow = 1 WHERE id = ?`, tunnelID).Error; err != nil {
+	if err := r.DB().Exec(`UPDATE tunnel SET flow = 1 WHERE id = ?`, tunnelID).Error; err != nil {
 		t.Fatal(err)
 	}
 	forward := seedForwardForNftables(t, h, tunnelID, nodeID, "1.1.1.1:443,2.2.2.2:443")
 
 	tunnel, err := h.getTunnelRecord(tunnelID)
-	if err != nil || !tunnelIsRealm(tunnel) {
-		t.Fatalf("tunnel engine not loaded: %+v %v", tunnel, err)
+	if err != nil || tunnel == nil {
+		t.Fatalf("tunnel not loaded: %+v %v", tunnel, err)
 	}
 	k, err := h.ensureRealmKernel(nodeID, true)
 	if err != nil || k == nil || k.Version != kernel.RealmVersion {
@@ -71,13 +77,18 @@ func TestRealmForwardRenderAndTraffic(t *testing.T) {
 		t.Fatal("realm with a forward should run")
 	}
 
-	// Pausing renders before the status changes: the override drops it.
-	paused, _, err := h.buildKernelApplyPayloadWith(k, map[int64]bool{forward.ID: false})
+	if err := r.SetManualForwardStatus(forward.UserID, forward.ID, 0, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	paused, _, err := h.buildKernelApplyPayload(k)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if paused["enabled"] != false || len(paused["ports"].([]map[string]interface{})) != 0 {
 		t.Fatalf("paused payload still runs: %v", paused)
+	}
+	if err := r.SetManualForwardStatus(forward.UserID, forward.ID, 1, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
 	}
 
 	// Counters: the first sample sets the baseline, later ones are credited.
@@ -104,17 +115,6 @@ func TestRealmForwardRenderAndTraffic(t *testing.T) {
 	}
 }
 
-func TestNormalizeTunnelEngine(t *testing.T) {
-	for in, want := range map[string]string{"": "", "gost": "", "realm": "realm", " Realm ": "realm"} {
-		if got, err := normalizeTunnelEngine(in); err != nil || got != want {
-			t.Fatalf("%q -> %q %v", in, got, err)
-		}
-	}
-	if _, err := normalizeTunnelEngine("haproxy"); err == nil {
-		t.Fatal("unknown engine accepted")
-	}
-}
-
 func TestRealmForwardCreateConcurrentPortSerialization(t *testing.T) {
 	r, err := repo.Open(t.TempDir() + "/realm-concurrent.db")
 	if err != nil {
@@ -128,7 +128,7 @@ func TestRealmForwardCreateConcurrentPortSerialization(t *testing.T) {
 		t.Fatal(err)
 	}
 	tunnelID := seedTunnelForNftables(t, h, "realm-concurrent-tunnel", nodeID)
-	if err := r.DB().Exec(`UPDATE tunnel SET engine = 'realm', flow = 1 WHERE id = ?`, tunnelID).Error; err != nil {
+	if err := r.DB().Exec(`UPDATE tunnel SET flow = 1 WHERE id = ?`, tunnelID).Error; err != nil {
 		t.Fatal(err)
 	}
 

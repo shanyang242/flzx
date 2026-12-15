@@ -577,13 +577,6 @@ export function UserOverview() {
                           <span className="truncate">{perm.tunnelName}</span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
-                          {perm.speedLimitName && (
-                            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                              {perm.speed
-                                ? `${perm.speed} Mbps`
-                                : perm.speedLimitName}
-                            </span>
-                          )}
                           <span className="rounded bg-content1 px-1.5 py-0.5 text-[10px] text-default-500">
                             {perm.tunnelFlow === 2 ? t("双向") : t("单向")}
                           </span>

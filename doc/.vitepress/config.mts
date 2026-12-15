@@ -32,7 +32,6 @@ export default defineConfig({
           { text: "服务器设置", link: "/guide/servers" },
           { text: "隧道与转发", link: "/guide/forward" },
           { text: "用户与配额", link: "/guide/users" },
-          { text: "限速规则", link: "/guide/limits" },
         ],
       },
       {

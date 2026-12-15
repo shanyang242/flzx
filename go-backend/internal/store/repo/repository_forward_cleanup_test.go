@@ -45,10 +45,10 @@ func TestForwardCleanupSurvivesRestartAndRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows, err := r.PendingForwardCleanups(11)
-	if err != nil || len(rows) != 1 || rows[0].ForwardID != 20 || rows[0].UserID != 2 || rows[0].UserTunnelID != 10 {
+	if err != nil || len(rows) != 1 || rows[0].NodeID != 11 || rows[0].ForwardID != 20 {
 		t.Fatalf("pending cleanup after restart: %+v %v", rows, err)
 	}
-	next := model.PendingForwardCleanup{NodeID: 11, ForwardID: 21, UserID: 2, UserTunnelID: 10}
+	next := model.PendingForwardCleanup{NodeID: 11, ForwardID: 21}
 	if err := r.db.Create(&next).Error; err != nil {
 		t.Fatal(err)
 	}

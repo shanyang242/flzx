@@ -9,39 +9,34 @@ import (
 	"go-backend/internal/http/handler"
 )
 
-func TestFlowEndpointsStringResponses(t *testing.T) {
+func TestFlowEndpointsContract(t *testing.T) {
 	h := handler.New(nil, "secret")
 	mux := http.NewServeMux()
 	h.Register(mux)
 
-	tests := []struct {
-		name     string
-		method   string
-		path     string
-		expected string
-		status   int
-	}{
-		{name: "flow test", method: http.MethodGet, path: "/flow/test", expected: "test"},
-		{name: "flow config", method: http.MethodPost, path: "/flow/config?secret=abc", expected: "ok"},
-		{name: "flow upload", method: http.MethodPost, path: "/flow/upload?secret=abc", expected: "database unavailable\n", status: http.StatusServiceUnavailable},
-	}
+	t.Run("flow test healthcheck returns test", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/flow/test", nil)
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != http.StatusOK {
+			t.Fatalf("status=%d want=200", res.Code)
+		}
+		body, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatalf("read body: %v", err)
+		}
+		if string(body) != "test" {
+			t.Fatalf("expected %q, got %q", "test", string(body))
+		}
+	})
 
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			req := httptest.NewRequest(tc.method, tc.path, nil)
+	for _, path := range []string{"/flow/config?secret=abc", "/flow/upload?secret=abc", "/flow/upload/v2?secret=abc"} {
+		t.Run("legacy endpoint removed "+path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, path, nil)
 			res := httptest.NewRecorder()
 			mux.ServeHTTP(res, req)
-			if tc.status != 0 && res.Code != tc.status {
-				t.Fatalf("status=%d want=%d", res.Code, tc.status)
-			}
-
-			body, err := io.ReadAll(res.Body)
-			if err != nil {
-				t.Fatalf("read body: %v", err)
-			}
-
-			if string(body) != tc.expected {
-				t.Fatalf("expected %q, got %q", tc.expected, string(body))
+			if res.Code != http.StatusNotFound {
+				t.Fatalf("status=%d want=404 for %s", res.Code, path)
 			}
 		})
 	}

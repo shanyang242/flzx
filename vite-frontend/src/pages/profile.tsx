@@ -3,7 +3,6 @@ import { toast } from "react-hot-toast";
 import { useNavigate } from "react-router-dom";
 import {
   ChevronRight,
-  Gauge,
   KeyRound,
   LogOut,
   Settings,
@@ -151,13 +150,6 @@ export default function ProfilePage() {
 
   // On phones the sidebar is gone; these are its admin pages.
   const shortcuts: RowItem[] = [
-    {
-      key: "/limit",
-      label: t("限速规则"),
-      description: t("配置转发速率上限"),
-      icon: Gauge,
-      onPress: go("/limit"),
-    },
     {
       key: "/user",
       label: t("用户管理"),

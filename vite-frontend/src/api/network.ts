@@ -73,6 +73,21 @@ function isTokenExpired(response: ApiResponse<unknown>) {
   );
 }
 
+function isPasswordChangeRequired(response: ApiResponse<unknown>) {
+  return (
+    response &&
+    response.code === 403 &&
+    response.msg === "请先修改默认用户名和密码"
+  );
+}
+
+function handlePasswordChangeRequired() {
+  localStorage.setItem("require_password_change", "true");
+  if (window.location.pathname !== "/change-password") {
+    window.location.href = "/change-password";
+  }
+}
+
 const Network = {
   get: function <T = unknown>(
     path: string = "",
@@ -99,6 +114,8 @@ const Network = {
           // 检查是否token失效
           if (isTokenExpired(response.data)) {
             handleTokenExpired();
+          } else if (isPasswordChangeRequired(response.data)) {
+            handlePasswordChangeRequired();
           }
 
           resolve(response.data);
@@ -153,6 +170,8 @@ const Network = {
           // 检查是否token失效
           if (isTokenExpired(response.data)) {
             handleTokenExpired();
+          } else if (isPasswordChangeRequired(response.data)) {
+            handlePasswordChangeRequired();
           }
 
           resolve(response.data);

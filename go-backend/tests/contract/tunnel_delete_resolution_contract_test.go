@@ -182,16 +182,16 @@ func seedTunnelDeleteTunnelWithNode(t *testing.T, repo *storeRepo.Repository, no
 	t.Helper()
 
 	if err := repo.DB().Exec(`
-		INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, status, created_time, updated_time, in_ip, inx, ip_preference)
-		VALUES(?, 1.0, 1, 'tls', 1, 1, ?, ?, NULL, 0, '')
+		INSERT INTO tunnel(name, traffic_ratio, type, flow, status, created_time, updated_time, in_ip, inx, ip_preference)
+		VALUES(?, 1.0, 1, 1, 1, ?, ?, NULL, 0, '')
 	`, tunnelName, now, now).Error; err != nil {
 		t.Fatalf("insert tunnel %s: %v", tunnelName, err)
 	}
 	tunnelID := mustLastInsertID(t, repo, tunnelName)
 
 	if err := repo.DB().Exec(`
-		INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, http, tls, socks, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
-		VALUES(?, ?, '10.0.0.1', '10.0.0.1', '', ?, '', 'v1', 1, 1, 1, ?, ?, 1, '[::]', '[::]', 0)
+		INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
+		VALUES(?, ?, '10.0.0.1', '10.0.0.1', '', ?, '', 'v1', ?, ?, 1, '[::]', '[::]', 0)
 	`, nodeName, nodeName+"-secret", portRange, now, now).Error; err != nil {
 		t.Fatalf("insert node %s: %v", nodeName, err)
 	}

@@ -24,7 +24,6 @@ export interface DiagnosisResult {
 
 export interface DiagnosisFallbackInput {
   tunnelName: string;
-  tunnelType: number;
   description: string;
   message: string;
   targetIp?: string;
@@ -33,7 +32,6 @@ export interface DiagnosisFallbackInput {
 
 export const buildDiagnosisFallbackResult = ({
   tunnelName,
-  tunnelType,
   description,
   message,
   targetIp = "-",
@@ -41,7 +39,7 @@ export const buildDiagnosisFallbackResult = ({
 }: DiagnosisFallbackInput): DiagnosisResult => {
   return {
     tunnelName,
-    tunnelType: tunnelType === 1 ? "端口转发" : "隧道转发",
+    tunnelType: "端口转发",
     timestamp: Date.now(),
     results: [
       {

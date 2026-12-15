@@ -41,6 +41,7 @@ function bytesShort(v: number): string {
 
 export function nodeNeedsAttention(node: Node): boolean {
   if (node.connectionStatus !== "online") return true;
+  if (node.nftError?.trim()) return true;
   const expiry = getNodeExpiryMeta(node.expiryTime, node.renewalCycle);
 
   if (
@@ -246,12 +247,22 @@ const NodeCardBody = memo(function NodeCardBody({
               {t("{count} 隧道", { count: tunnelCount })}
             </button>
           )}
+          {node.nftError?.trim() && (
+            <Chip
+              color="warning"
+              size="sm"
+              title={node.nftError.trim()}
+              variant="flat"
+            >
+              {t("统计异常")}
+            </Chip>
+          )}
           {showExpiry && (
             <Chip color={expiryMeta.tone} size="sm" variant="flat">
               {expiryMeta.label}
             </Chip>
           )}
-          {tunnelCount === 0 && !showExpiry && (
+          {tunnelCount === 0 && !showExpiry && !node.nftError?.trim() && (
             <span className="text-[11px] text-default-400">
               {node.expiryTime && node.renewalCycle
                 ? expiryMeta.label
@@ -365,6 +376,16 @@ export function NodeTable({
                     <span className="truncate font-medium text-foreground">
                       {node.name}
                     </span>
+                    {node.nftError?.trim() && (
+                      <Chip
+                        color="warning"
+                        size="sm"
+                        title={node.nftError.trim()}
+                        variant="flat"
+                      >
+                        {t("统计异常")}
+                      </Chip>
+                    )}
                     {showExpiry && (
                       <Chip color={expiryMeta.tone} size="sm" variant="flat">
                         {expiryMeta.label}

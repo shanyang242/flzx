@@ -285,8 +285,8 @@ func seedKernelNode(t *testing.T, r *repo.Repository, name string) int64 {
 	t.Helper()
 	now := time.Now().UnixMilli()
 	if err := r.DB().Exec(`
-		INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, http, tls, socks, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
-		VALUES(?, ?, '203.0.113.10', '203.0.113.10', '', '30000-30010', '', 'v1', 0, 0, 0, ?, ?, 0, '[::]', '[::]', 0)
+		INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
+		VALUES(?, ?, '203.0.113.10', '203.0.113.10', '', '30000-30010', '', 'v1', ?, ?, 0, '[::]', '[::]', 0)
 	`, name, name+"-secret", now, now).Error; err != nil {
 		t.Fatalf("seed node: %v", err)
 	}

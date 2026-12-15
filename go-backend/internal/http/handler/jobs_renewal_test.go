@@ -23,18 +23,18 @@ func TestRunNodeRenewalCycleJob_AdvancesOverdueAnchorTimes(t *testing.T) {
 
 	nodeID := int64(101)
 	err = r.DB().Exec(`
-		INSERT INTO node (id, name, secret, server_ip, port, http, tls, socks, created_time, status, renewal_cycle, expiry_time)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, nodeID, "no-cycle-node", "test-secret", "192.168.1.1", "1000-65535", 1, 1, 1, nowMs, 1, "", nil).Error
+		INSERT INTO node (id, name, secret, server_ip, port, created_time, status, renewal_cycle, expiry_time)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, nodeID, "no-cycle-node", "test-secret", "192.168.1.1", "1000-65535", nowMs, 1, "", nil).Error
 	if err != nil {
 		t.Fatalf("insert test node: %v", err)
 	}
 
 	quarterNodeID := int64(102)
 	err = r.DB().Exec(`
-		INSERT INTO node (id, name, secret, server_ip, port, http, tls, socks, created_time, status, renewal_cycle, expiry_time)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, quarterNodeID, "quarter-node", "test-secret", "192.168.1.1", "1000-65535", 1, 1, 1, nowMs, 1, "quarter", now.AddDate(0, -4, 0).UnixMilli()).Error
+		INSERT INTO node (id, name, secret, server_ip, port, created_time, status, renewal_cycle, expiry_time)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, quarterNodeID, "quarter-node", "test-secret", "192.168.1.1", "1000-65535", nowMs, 1, "quarter", now.AddDate(0, -4, 0).UnixMilli()).Error
 	if err != nil {
 		t.Fatalf("insert test node: %v", err)
 	}

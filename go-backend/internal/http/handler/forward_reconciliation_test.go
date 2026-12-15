@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"go-backend/internal/kernel"
 	"go-backend/internal/store/model"
 	"go-backend/internal/ws"
 
@@ -19,6 +20,7 @@ func setupPartialForward(t *testing.T, offlineFirst bool) (*cleanupAgent, time.T
 	now := time.Date(2026, 12, 1, 0, 0, 5, 0, time.Local)
 	for _, row := range []any{
 		&model.Node{ID: 2, Name: "offline", Secret: "second-test-node", ServerIP: "192.0.2.2", Port: "30000-30010"},
+		&model.NodeKernel{NodeID: 2, KernelType: kernel.TypeRealm, Version: kernel.RealmVersion, Status: kernelStatusRunning, Enabled: 1},
 		&model.ChainTunnel{TunnelID: 10, ChainType: "1", NodeID: 2},
 	} {
 		if err := r.DB().Create(row).Error; err != nil {
@@ -55,13 +57,14 @@ func TestForwardPausedRedeployOfflineEntryFirst(t *testing.T) {
 			if err := a.h.redeployTunnelAndForwards(10); err != nil && !isNodeOfflineOrTimeoutError(err) {
 				t.Fatal(err)
 			}
-			if len(a.commandsOfType("UpdateService")) != 1 || len(a.commandsOfType("PauseService")) == 0 {
-				t.Fatal("online entry not paused immediately after its update")
+			cmds := a.commandsOfType("KernelApply")
+			if len(cmds) != 1 || strings.Contains(string(cmds[0].Data), ":30001") {
+				t.Fatalf("online entry should render without paused forward: %+v", cmds)
 			}
 			if reason == model.ForwardPauseReasonQuota {
-				count := len(a.commandsOfType("PauseService"))
+				count := len(cmds)
 				a.h.retryPendingPauseForwards()
-				if len(a.commandsOfType("PauseService")) == count {
+				if len(a.commandsOfType("KernelApply")) == count {
 					t.Fatal("offline first entry blocked pause retry")
 				}
 			}
@@ -81,22 +84,28 @@ func TestForwardPartialPauseAndResumeReverseDirection(t *testing.T) {
 	}
 	h.enforceUserForwardFlowLimit(2)
 	assertPending(1, 0)
-	pauses := len(a.commandsOfType("PauseService"))
-	if pauses == 0 {
-		t.Fatal("online entry not paused")
+	cmds := a.commandsOfType("KernelApply")
+	if len(cmds) == 0 || strings.Contains(string(cmds[len(cmds)-1].Data), ":30001") {
+		t.Fatalf("online entry not paused: %+v", cmds)
 	}
+	pauses := len(cmds)
+
 	h.runResetAndExpiryJob(now)
 	assertPending(0, 1)
-	if len(a.commandsOfType("ResumeService")) == 0 {
-		t.Fatal("online entry not resumed after reset")
+	cmds = a.commandsOfType("KernelApply")
+	if len(cmds) <= pauses || !strings.Contains(string(cmds[len(cmds)-1].Data), ":30001") {
+		t.Fatalf("online entry not resumed after reset: %+v", cmds)
 	}
+	resumedCount := len(cmds)
+
 	if err := h.repo.DB().Model(&model.User{}).Where("id=2").Update("in_flow", 1048576).Error; err != nil {
 		t.Fatal(err)
 	}
 	h.enforceUserForwardFlowLimit(2)
 	assertPending(1, 0)
-	if len(a.commandsOfType("PauseService")) <= pauses {
-		t.Fatal("entry still active after exceeding quota again")
+	cmds = a.commandsOfType("KernelApply")
+	if len(cmds) <= resumedCount || strings.Contains(string(cmds[len(cmds)-1].Data), ":30001") {
+		t.Fatalf("entry still active after exceeding quota again: %+v", cmds)
 	}
 	// The offline entry is removed. The remaining entry can now confirm the pause.
 	if err := h.repo.ReplaceForwardPorts(31, []forwardPortReplaceEntry{{NodeID: 1, Port: 30001}}); err != nil {
@@ -109,44 +118,9 @@ func TestForwardPartialPauseAndResumeReverseDirection(t *testing.T) {
 	}
 }
 
-func TestForwardRetryReadsCurrentState(t *testing.T) {
-	a, _, _ := setupForwardReconciliation(t, nil)
-	r := a.h.repo
-	// A standalone entry has a port on this node but no chain to redeploy.
-	if err := r.DB().Where("tunnel_id = ?", 10).Delete(&model.ChainTunnel{}).Error; err != nil {
-		t.Fatal(err)
-	}
-	entries, err := r.ListStandaloneGostForwards(1)
-	if err != nil || len(entries) != 1 || entries[0].Status != 1 {
-		t.Fatalf("invalid initial state: %+v %v", entries, err)
-	}
-	if err := r.UpdateForwardStatusWithReason(31, 0, model.ForwardPauseReasonManual, time.Now().UnixMilli()); err != nil {
-		t.Fatal(err)
-	}
-	if !a.h.retryFailedRedeploys(1, nil, []int64{31}) {
-		t.Fatal("standalone deploy retry failed")
-	}
-	var paused strings.Builder
-	for _, cmd := range a.commandsOfType("PauseService") {
-		paused.Write(cmd.Data)
-	}
-	if !strings.Contains(paused.String(), "31_2_51_tcp") || !strings.Contains(paused.String(), "31_2_51_udp") {
-		t.Fatalf("missing pause after retry: %s", paused.String())
-	}
-	if err := r.DB().Model(&model.Tunnel{}).Where("id = ?", 10).Update("status", 0).Error; err != nil {
-		t.Fatal(err)
-	}
-	if entries, err := r.ListStandaloneGostForwards(1, 31); err != nil || len(entries) != 0 {
-		t.Fatalf("disabled tunnel included in retry: %+v %v", entries, err)
-	}
-}
-
 func TestForwardRealmOfflineResetKeepsPending(t *testing.T) {
 	a, now := setupPartialForward(t, false)
 	r := a.h.repo
-	if err := r.DB().Model(&model.Tunnel{}).Where("id=10").Update("engine", "realm").Error; err != nil {
-		t.Fatal(err)
-	}
 	if err := r.UpdateForwardStatusWithReason(31, 0, model.ForwardPauseReasonQuota, now.Add(-time.Hour).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
@@ -174,11 +148,8 @@ func TestForwardRealmReconnectAppliesOnce(t *testing.T) {
 		return ws.CommandResult{Success: true, Data: state}
 	})
 	db := a.h.repo.DB()
-	if err := db.Model(&model.Tunnel{}).Where("id=10").Update("engine", "realm").Error; err != nil {
-		t.Fatal(err)
-	}
 	for _, row := range []any{
-		&model.Forward{ID: 32, UserID: 2, UserName: "review", Name: "second", TunnelID: 10, RemoteAddr: "192.0.2.2:81", Strategy: "fifo", Status: 1},
+		&model.Forward{ID: 32, UserID: 2, UserName: "review", Name: "second", TunnelID: 10, RemoteAddr: "192.0.2.2:81", Strategy: "round", Status: 1},
 		&model.ForwardPort{ForwardID: 32, NodeID: 1, Port: 30002},
 	} {
 		if err := db.Create(row).Error; err != nil {
@@ -201,9 +172,6 @@ func TestForwardRealmReconnectRetriesRejectedApply(t *testing.T) {
 		}
 		return ws.CommandResult{Success: true}
 	})
-	if err := a.h.repo.DB().Model(&model.Tunnel{}).Where("id=10").Update("engine", "realm").Error; err != nil {
-		t.Fatal(err)
-	}
 	a.h.onNodeOnline(1)
 	if cmds := a.commandsOfType("KernelApply"); len(cmds) != 2 || !strings.Contains(string(cmds[1].Data), "30001") {
 		t.Fatalf("expected a single retry of the rejected configuration: %v", cmds)
@@ -232,7 +200,7 @@ func TestForwardListDuringRollbackDoesNotConfirmSave(t *testing.T) {
 	// Finish a failed update between the first list SELECT and the flag check.
 	rolledBack := false
 	if err := db.Callback().Query().After("gorm:query").Register("test:finish-rollback", func(tx *gorm.DB) {
-		if rolledBack || !strings.Contains(tx.Statement.SQL.String(), "AS ip_speed_limit_name") {
+		if rolledBack || !strings.Contains(tx.Statement.SQL.String(), "AS tunnel_name") {
 			return
 		}
 		rolledBack = true

@@ -3,72 +3,53 @@ package handler
 import (
 	"errors"
 	"fmt"
-	"go-backend/internal/store/repo"
 	"log"
 	"strings"
 	"time"
 
 	"go-backend/internal/kernel"
 	"go-backend/internal/store/model"
-	"gorm.io/gorm"
+	"go-backend/internal/store/repo"
 )
 
-// Tunnels whose engine is realm run their forwards with realm on the entry
-// nodes instead of the agent's forwarder. realm is installed and supervised
-// like a kernel (one per node, config = every realm forward on the node), so
-// a forward change re-renders its nodes' realm config.
+// Every forward runs via realm on its tunnel's entry nodes. realm is managed as
+// one kernel instance per node (config = every active forward on that node), so
+// any forward change re-renders its entry nodes' realm config.
 
-const tunnelEngineRealm = kernel.TypeRealm
-
-func tunnelIsRealm(t *tunnelRecord) bool { return t != nil && t.Engine == tunnelEngineRealm }
-
-// normalizeTunnelEngine checks a requested engine: "" or "realm".
-func normalizeTunnelEngine(raw string) (string, error) {
-	switch e := strings.ToLower(strings.TrimSpace(raw)); e {
-	case "", "gost":
-		return "", nil
-	case tunnelEngineRealm:
-		return e, nil
-	default:
-		return "", fmt.Errorf("不支持的转发引擎 %s", raw)
-	}
-}
-
-// validateRealmTunnelTx: realm runs port forwards on the panel's own agents.
-func (h *Handler) validateRealmTunnelTx(tx *gorm.DB, typeVal int, entryNodeIDs []int64) error {
-	if typeVal != 1 {
-		return errors.New("realm 引擎仅支持端口转发隧道")
-	}
-	for _, nodeID := range entryNodeIDs {
-		node, err := h.repo.GetNodeRecordTx(tx, nodeID)
-		if err != nil {
-			return err
-		}
-		if node == nil {
-			return errors.New("服务器不存在")
-		}
-		if node.IsRemote == 1 {
-			return fmt.Errorf("服务器 %s 是远程服务器，不能使用 realm 引擎", node.Name)
-		}
-	}
-	return nil
+type realmRenderOptions struct {
+	// Return validation errors only for the caller's own target. Other
+	// rules on this node may belong to different users.
+	requiredForwardID int64
 }
 
 // realmIPHash maps the forward strategy: realm only balances by round robin
 // or IP hash.
 func realmIPHash(strategy string) bool { return strings.TrimSpace(strategy) == "hash" }
 
-func realmListenAddr(node *nodeRecord, port int, bindIP string) string {
+func realmListenAddrs(node *nodeRecord, port int, bindIP string) (tcpListen, udpListen string) {
 	if bindIP = strings.TrimSpace(bindIP); bindIP != "" {
-		return forwardListenAddr(bindIP, port)
+		addr := forwardListenAddr(bindIP, port)
+		return addr, addr
 	}
-	return forwardListenAddr(node.TCPListenAddr, port)
+	tcpHost := "[::]"
+	udpHost := ""
+	if node != nil {
+		if v := strings.TrimSpace(node.TCPListenAddr); v != "" {
+			tcpHost = v
+		}
+		udpHost = strings.TrimSpace(node.UDPListenAddr)
+	}
+	if udpHost == "" {
+		udpHost = tcpHost
+	}
+	return forwardListenAddr(tcpHost, port), forwardListenAddr(udpHost, port)
 }
 
-// realmNodeEndpoints lists the realm forwards to run on a node. override
-// forces a forward on or off: pause, resume and delete re-render before the
-// forward's status changes in the database.
-func (h *Handler) realmNodeEndpoints(nodeID int64, override map[int64]bool) ([]kernel.RealmEndpoint, []map[string]interface{}, error) {
+func boolPtr(v bool) *bool { return &v }
+
+// realmNodeEndpoints lists the realm forwards to run on a node in a single
+// batched pass (tunnels, owners, ports, and per-render DNS cache).
+func (h *Handler) realmNodeEndpoints(nodeID int64, opts realmRenderOptions) ([]kernel.RealmEndpoint, []map[string]interface{}, error) {
 	node, err := h.getNodeRecord(nodeID)
 	if err != nil {
 		return nil, nil, err
@@ -77,63 +58,137 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, override map[int64]bool) ([]k
 	if err != nil {
 		return nil, nil, err
 	}
-	var endpoints []kernel.RealmEndpoint
-	var ports []map[string]interface{}
-	tunnels := map[int64]*tunnelRecord{}
+	if len(forwards) == 0 {
+		return nil, nil, nil
+	}
+
+	tunnelIDSet := make(map[int64]struct{}, len(forwards))
+	tunnelIDs := make([]int64, 0, len(forwards))
+	for i := range forwards {
+		tid := forwards[i].TunnelID
+		if _, ok := tunnelIDSet[tid]; !ok {
+			tunnelIDSet[tid] = struct{}{}
+			tunnelIDs = append(tunnelIDs, tid)
+		}
+	}
+	tunnels, err := h.repo.GetTunnelsByIDs(tunnelIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	activeIndices := make([]int, 0, len(forwards))
+	activeForwardIDs := make([]int64, 0, len(forwards))
+	userIDSet := make(map[int64]struct{}, len(forwards))
+	userIDs := make([]int64, 0, len(forwards))
+	nowMs := time.Now().UnixMilli()
 	for i := range forwards {
 		f := &forwards[i]
-		tunnel, ok := tunnels[f.TunnelID]
-		if !ok {
-			tunnel, _ = h.repo.GetTunnelRecord(f.TunnelID)
-			tunnels[f.TunnelID] = tunnel
-		}
-		run := f.Status == 1 && f.PausePending == 0 && tunnel != nil && tunnel.Status == 1
-		if v, ok := override[f.ID]; ok {
-			run = v
+		tunnel := tunnels[f.TunnelID]
+		tunnelActive := tunnel != nil && tunnel.Status == 1
+		run := f.Status == 1 && f.PausePending == 0 && tunnelActive
+		if !run && f.ResumePending != 0 && f.PausePending == 0 && f.PauseReason != model.ForwardPauseReasonManual && tunnelActive {
+			if reason, eligErr := h.currentAutoPauseReasonForForward(f, nowMs); eligErr == nil && reason == model.ForwardPauseReasonNone {
+				run = true
+			}
 		}
 		if !run {
 			continue
 		}
-		f, err = h.prepareForwardForRuntime(f)
-		if err != nil {
-			return nil, nil, err
+		activeIndices = append(activeIndices, i)
+		activeForwardIDs = append(activeForwardIDs, f.ID)
+		if _, ok := userIDSet[f.UserID]; !ok {
+			userIDSet[f.UserID] = struct{}{}
+			userIDs = append(userIDs, f.UserID)
 		}
-		fps, err := h.listForwardPorts(f.ID)
-		if err != nil {
-			return nil, nil, err
+	}
+	if len(activeIndices) == 0 {
+		return nil, nil, nil
+	}
+
+	users, err := h.repo.GetUsersByIDs(userIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	portsByForward, err := h.repo.ListForwardPortsByForwardIDs(activeForwardIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	dns := h.realmDNS.forRender(lookupForwardIPs)
+	var endpoints []kernel.RealmEndpoint
+	var ports []map[string]interface{}
+	for _, idx := range activeIndices {
+		f := &forwards[idx]
+		lookup := dns.lookup
+		if f.ID == opts.requiredForwardID || f.ResumePending != 0 {
+			lookup = dns.fresh
 		}
-		receive, send := normalizeForwardProxyProtocol(f.ProxyProtocol, f.ProxyProtocolReceive, f.ProxyProtocolSend)
+		prepared, prepErr := prepareForwardForRuntimeWithOwner(f, users[f.UserID], lookup)
+		if prepErr != nil {
+			if f.ID == opts.requiredForwardID {
+				return nil, nil, prepErr
+			}
+			log.Printf("realm render skipped invalid forward node_id=%d forward_id=%d", nodeID, f.ID)
+			continue
+		}
+		fps := portsByForward[prepared.ID]
+		receive, send := normalizeForwardProxyProtocol(prepared.ProxyProtocol, prepared.ProxyProtocolReceive, prepared.ProxyProtocolSend)
+		remotes := splitRemoteTargets(prepared.RemoteAddr)
+		ipHash := realmIPHash(prepared.Strategy)
+		iface := strings.TrimSpace(node.InterfaceName)
+
 		for _, fp := range fps {
 			if fp.NodeID != nodeID || fp.Port <= 0 {
 				continue
 			}
-			e := kernel.RealmEndpoint{
-				ForwardID:   f.ID,
-				Listen:      realmListenAddr(node, fp.Port, fp.InIP),
-				Remotes:     splitRemoteTargets(f.RemoteAddr),
-				IPHash:      realmIPHash(f.Strategy),
-				Interface:   strings.TrimSpace(node.InterfaceName),
-				AcceptProxy: receive > 0,
-				SendProxy:   send,
+			tcpListen, udpListen := realmListenAddrs(node, fp.Port, fp.InIP)
+			if tcpListen == udpListen {
+				endpoints = append(endpoints, kernel.RealmEndpoint{
+					ForwardID:   prepared.ID,
+					Listen:      tcpListen,
+					Remotes:     remotes,
+					IPHash:      ipHash,
+					Interface:   iface,
+					AcceptProxy: receive > 0,
+					SendProxy:   send,
+				})
+			} else {
+				endpoints = append(endpoints,
+					kernel.RealmEndpoint{
+						ForwardID:   prepared.ID,
+						Listen:      tcpListen,
+						Remotes:     remotes,
+						IPHash:      ipHash,
+						Interface:   iface,
+						UseUDP:      boolPtr(false),
+						AcceptProxy: receive > 0,
+						SendProxy:   send,
+					},
+					kernel.RealmEndpoint{
+						ForwardID: prepared.ID,
+						Listen:    udpListen,
+						Remotes:   remotes,
+						IPHash:    ipHash,
+						Interface: iface,
+						NoTCP:     true,
+						UseUDP:    boolPtr(true),
+					},
+				)
 			}
-			endpoints = append(endpoints, e)
 			ports = append(ports, map[string]interface{}{
-				"inboundId": kernel.RealmCounterID(f.ID), "port": fp.Port, "network": "tcp,udp",
+				"inboundId": kernel.RealmCounterID(prepared.ID), "port": fp.Port, "network": "tcp,udp",
 			})
 		}
 	}
 	return endpoints, ports, nil
 }
 
-// buildRealmApplyPayload renders a node's realm kernel.
-func (h *Handler) buildRealmApplyPayload(k *model.NodeKernel, info kernel.Info, override map[int64]bool) (map[string]interface{}, string, error) {
-	endpoints, ports, err := h.realmNodeEndpoints(k.NodeID, override)
-	if err != nil {
-		return nil, "", err
-	}
+// buildRealmApplyPayloadFromEndpoints renders a node's realm kernel from
+// precomputed endpoints and ports without re-querying the database.
+func (h *Handler) buildRealmApplyPayloadFromEndpoints(k *model.NodeKernel, info kernel.Info, endpoints []kernel.RealmEndpoint, ports []map[string]interface{}) (map[string]interface{}, string, []int64, error) {
 	rendered, err := kernel.RenderRealm(endpoints)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	proxy := ""
 	if enabled, proxyURL := h.getGithubProxyConfig(); enabled {
@@ -141,10 +196,26 @@ func (h *Handler) buildRealmApplyPayload(k *model.NodeKernel, info kernel.Info, 
 	}
 	download, err := kernel.ResolveDownload(info, k.Version, proxy)
 	if err != nil {
-		return nil, "", err
+		return nil, "", nil, err
 	}
 	if ports == nil {
 		ports = []map[string]interface{}{}
+	}
+	enabled := k.Enabled == 1 && !rendered.Idle
+	var activeForwardIDs []int64
+	if enabled && len(endpoints) > 0 {
+		seen := make(map[int64]struct{}, len(endpoints))
+		activeForwardIDs = make([]int64, 0, len(endpoints))
+		for _, ep := range endpoints {
+			if ep.ForwardID <= 0 {
+				continue
+			}
+			if _, ok := seen[ep.ForwardID]; ok {
+				continue
+			}
+			seen[ep.ForwardID] = struct{}{}
+			activeForwardIDs = append(activeForwardIDs, ep.ForwardID)
+		}
 	}
 	return map[string]interface{}{
 		"type":     k.KernelType,
@@ -153,9 +224,18 @@ func (h *Handler) buildRealmApplyPayload(k *model.NodeKernel, info kernel.Info, 
 		"files":    rendered.Files,
 		"args":     rendered.Args,
 		"hash":     rendered.Hash,
-		"enabled":  k.Enabled == 1 && !rendered.Idle,
+		"enabled":  enabled,
 		"ports":    ports,
-	}, rendered.Hash, nil
+	}, rendered.Hash, activeForwardIDs, nil
+}
+
+// buildRealmApplyPayload renders a node's realm kernel.
+func (h *Handler) buildRealmApplyPayload(k *model.NodeKernel, info kernel.Info, opts realmRenderOptions) (map[string]interface{}, string, []int64, error) {
+	endpoints, ports, err := h.realmNodeEndpoints(k.NodeID, opts)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return h.buildRealmApplyPayloadFromEndpoints(k, info, endpoints, ports)
 }
 
 // ensureRealmKernel returns the node's realm kernel, registering it when the
@@ -191,117 +271,125 @@ func (h *Handler) ensureRealmKernel(nodeID int64, create bool) (*model.NodeKerne
 	return k, nil
 }
 
+func (h *Handler) syncSingleRealmNode(nodeID int64, opts realmRenderOptions) (warning string, maybeApplied bool, err error) {
+	if nodeID <= 0 {
+		return "", false, nil
+	}
+	k, err := h.ensureRealmKernel(nodeID, false)
+	if err != nil {
+		return "", false, err
+	}
+	if k == nil {
+		// Node has no realm kernel row yet; check whether it needs one.
+		endpoints, _, epErr := h.realmNodeEndpoints(nodeID, opts)
+		if epErr != nil {
+			return "", false, epErr
+		}
+		if len(endpoints) == 0 {
+			return "", false, nil
+		}
+		k, err = h.ensureRealmKernel(nodeID, true)
+		if err != nil {
+			return "", false, err
+		}
+	}
+	install := k.InstalledVersion == ""
+	if err := h.applyKernelWith(k.ID, install, opts); err != nil {
+		if isNodeOfflineError(err) {
+			return fmt.Sprintf("服务器 %s 不在线，realm 配置待服务器上线后下发", h.nodeLabel(nodeID)), false, nil
+		}
+		if isNodeTimeoutError(err) {
+			// Command was already dispatched to an online node and may have
+			// taken effect after the deadline; treat it as uncertain so callers
+			// include this node in rollback compensation.
+			return "", true, fmt.Errorf("服务器 %s realm 下发超时，执行结果未知: %w", h.nodeLabel(nodeID), err)
+		}
+		if strings.Contains(err.Error(), "不支持的内核类型") {
+			return "", false, fmt.Errorf("服务器 %s 的 agent 版本过旧，不支持 realm，请先升级服务器", h.nodeLabel(nodeID))
+		}
+		return "", false, fmt.Errorf("服务器 %s realm 下发失败: %w", h.nodeLabel(nodeID), err)
+	}
+	return "", true, nil
+}
+
 // syncRealmNodes re-renders realm on the nodes. Offline nodes are skipped
 // with a warning; they catch up when the agent reconnects.
-func (h *Handler) syncRealmNodes(nodeIDs []int64, override map[int64]bool) ([]string, error) {
+func (h *Handler) syncRealmNodes(nodeIDs []int64, opts realmRenderOptions) ([]string, error) {
 	var warnings []string
 	for _, nodeID := range uniqueInt64s(nodeIDs) {
-		if nodeID <= 0 {
-			continue
-		}
-		endpoints, _, err := h.realmNodeEndpoints(nodeID, override)
+		warning, _, err := h.syncSingleRealmNode(nodeID, opts)
 		if err != nil {
 			return warnings, err
 		}
-		k, err := h.ensureRealmKernel(nodeID, len(endpoints) > 0)
-		if err != nil {
-			return warnings, err
-		}
-		if k == nil {
-			continue
-		}
-		install := k.InstalledVersion == ""
-		if err := h.applyKernelWith(k.ID, install, override); err != nil {
-			if isNodeOfflineOrTimeoutError(err) {
-				warnings = append(warnings, fmt.Sprintf("服务器 %s 不在线，realm 配置待服务器上线后下发", h.nodeLabel(nodeID)))
-				continue
-			}
-			if strings.Contains(err.Error(), "不支持的内核类型") {
-				return warnings, fmt.Errorf("服务器 %s 的 agent 版本过旧，不支持 realm，请先升级服务器", h.nodeLabel(nodeID))
-			}
-			return warnings, fmt.Errorf("服务器 %s realm 下发失败: %w", h.nodeLabel(nodeID), err)
+		if warning != "" {
+			warnings = append(warnings, warning)
 		}
 	}
 	return warnings, nil
 }
 
-// syncRealmForward re-renders the realm nodes of one forward.
-func (h *Handler) syncRealmForward(forward *forwardRecord, override map[int64]bool) ([]string, error) {
-	ports, err := h.listForwardPorts(forward.ID)
-	if err != nil {
-		return nil, err
-	}
-	warnings, err := h.syncRealmNodes(forwardPortNodeIDs(ports), override)
-	if err != nil {
-		return warnings, err
-	}
-	if forward.SpeedID.Valid || forward.IPSpeedID.Valid || forward.MaxConn > 0 || forward.IPMaxConn > 0 {
-		warnings = append(warnings, "realm 引擎不支持限速和连接数限制，这些设置不生效")
-	}
-	return warnings, nil
-}
-
-// controlRealmForward pauses, resumes or removes a realm forward.
-func (h *Handler) controlRealmForward(forward *forwardRecord, commandType string) error {
-	run := strings.EqualFold(strings.TrimSpace(commandType), "ResumeService")
-	ports, err := h.listForwardPorts(forward.ID)
-	if err != nil {
-		return err
-	}
-	// Offline is a warning for editing configuration, but not an acknowledgement
-	// of a pause or resume. Process all nodes even if one rejects its payload.
+// syncRealmNodesBestEffort attempts every node without stopping on the first
+// error (used when rolling back multi-entry changes so one failing node never
+// leaves another applied node out of sync with the database).
+func (h *Handler) syncRealmNodesBestEffort(nodeIDs []int64, opts realmRenderOptions) error {
 	var failures []error
-	for _, id := range forwardPortNodeIDs(ports) {
-		warnings, err := h.syncRealmNodes([]int64{id}, map[int64]bool{forward.ID: run})
-		if err != nil {
+	for _, nodeID := range uniqueInt64s(nodeIDs) {
+		if _, _, err := h.syncSingleRealmNode(nodeID, opts); err != nil {
 			failures = append(failures, err)
-		} else if len(warnings) > 0 && !strings.EqualFold(commandType, "DeleteService") {
-			failures = append(failures, errors.New(warnings[0]))
 		}
 	}
 	return errors.Join(failures...)
 }
 
-// switchTunnelEngine moves a tunnel's forwards between realm and the agent's
-// forwarder on its old and new entry nodes.
-func (h *Handler) switchTunnelEngine(tunnelID int64, fromRealm bool, oldEntryNodeIDs, newEntryNodeIDs []int64) {
-	forwards, err := h.listForwardsByTunnel(tunnelID)
+// syncRealmForward re-renders the realm nodes of one forward.
+func (h *Handler) syncRealmForward(forward *forwardRecord, opts realmRenderOptions) ([]string, error) {
+	ports, err := h.listForwardPorts(forward.ID)
 	if err != nil {
-		return
+		return nil, err
 	}
-	nodes := append(append([]int64{}, oldEntryNodeIDs...), newEntryNodeIDs...)
-	if fromRealm {
-		// Free the ports first, then start the agent's services.
-		if _, err := h.syncRealmNodes(nodes, nil); err != nil {
-			log.Printf("realm engine switch tunnel_id=%d err=%v", tunnelID, err)
-		}
-		if len(forwards) > 0 {
-			time.Sleep(tunnelServiceBindRetryDelay)
-		}
-		for i := range forwards {
-			_ = h.syncForwardServices(&forwards[i], "UpdateService", true)
-		}
-		return
+	if opts.requiredForwardID == 0 {
+		opts.requiredForwardID = forward.ID
 	}
-	for i := range forwards {
-		for _, nodeID := range uniqueInt64s(nodes) {
-			_ = h.deleteForwardServicesOnNode(&forwards[i], nodeID)
-		}
-	}
-	if len(forwards) > 0 {
-		time.Sleep(tunnelServiceBindRetryDelay)
-	}
-	if _, err := h.syncRealmNodes(nodes, nil); err != nil {
-		log.Printf("realm engine switch tunnel_id=%d err=%v", tunnelID, err)
-	}
+	return h.syncRealmNodes(forwardPortNodeIDs(ports), opts)
 }
 
-// applyRealmCounters credits realm forwards with the traffic the agent
-// counted on their ports, the same way nftables forwards are accounted.
-func (h *Handler) applyRealmCounters(nodeID int64, epoch string, counters []agentKernelCounter, now time.Time) {
+func (h *Handler) syncRealmForwardControlNodes(forward *forwardRecord, action forwardControlAction, opts realmRenderOptions) ([]int64, error) {
+	ports, err := h.listForwardPorts(forward.ID)
+	if err != nil {
+		return nil, err
+	}
+	if opts.requiredForwardID == 0 {
+		opts.requiredForwardID = forward.ID
+	}
+	var (
+		rollbackNodes []int64
+		failures      []error
+	)
+	for _, id := range forwardPortNodeIDs(ports) {
+		warning, maybeApplied, err := h.syncSingleRealmNode(id, opts)
+		if maybeApplied {
+			rollbackNodes = append(rollbackNodes, id)
+		}
+		if err != nil {
+			failures = append(failures, err)
+			continue
+		}
+		if warning != "" {
+			if action != forwardActionDelete {
+				failures = append(failures, errors.New(warning))
+			}
+			continue
+		}
+	}
+	return rollbackNodes, errors.Join(failures...)
+}
+
+// accountRealmCounters commits counter deltas to the database without running
+// quota enforcement (safe when called under quotaControlMu or kernel apply locks).
+func (h *Handler) accountRealmCounters(nodeID int64, epoch string, counters []agentKernelCounter, now time.Time) (flowUploadBatch, bool) {
 	sequence, err := h.repo.NextCounterSnapshot(nodeID, "kernel")
 	if err != nil {
-		return
+		return flowUploadBatch{}, false
 	}
 	var batch flowUploadBatch
 	applied, err := h.repo.ApplyCounterSnapshot(nodeID, "kernel", sequence, epoch, func(tx *repo.Repository) error {
@@ -311,9 +399,42 @@ func (h *Handler) applyRealmCounters(nodeID int64, epoch string, counters []agen
 	})
 	if err != nil {
 		log.Printf("realm accounting failed: %v", err)
-		return
+		return flowUploadBatch{}, false
 	}
-	if applied {
+	return batch, applied
+}
+
+// commitKernelApplyCounters atomically accounts any flushed pre-rebuild counters
+// and resets baseline rows for forwards removed from the node's active port set.
+func (h *Handler) commitKernelApplyCounters(nodeID int64, activeForwardIDs []int64, flushedEpoch string, flushedCounters []agentKernelCounter, now time.Time) (flowUploadBatch, bool) {
+	sequence, err := h.repo.NextCounterSnapshot(nodeID, "kernel")
+	if err != nil {
+		log.Printf("realm counter sequence failed node_id=%d err=%v", nodeID, err)
+		return flowUploadBatch{}, false
+	}
+	var batch flowUploadBatch
+	epoch := strings.TrimSpace(flushedEpoch)
+	applied, err := h.repo.ApplyCounterSnapshot(nodeID, "kernel", sequence, epoch, func(tx *repo.Repository) error {
+		if len(flushedCounters) > 0 && epoch != "" {
+			var err error
+			batch, err = (&Handler{repo: tx}).applyRealmCountersTx(nodeID, epoch, flushedCounters, now)
+			if err != nil {
+				return err
+			}
+		}
+		return tx.ResetRemovedNftCounterStates(nodeID, activeForwardIDs, now.UnixMilli())
+	})
+	if err != nil {
+		log.Printf("realm post-apply counter commit failed node_id=%d err=%v", nodeID, err)
+		return flowUploadBatch{}, false
+	}
+	return batch, applied
+}
+
+// applyRealmCounters credits realm forwards with the traffic the agent
+// counted on their ports, the same way nftables forwards are accounted.
+func (h *Handler) applyRealmCounters(nodeID int64, epoch string, counters []agentKernelCounter, now time.Time) {
+	if batch, applied := h.accountRealmCounters(nodeID, epoch, counters, now); applied {
 		h.enforceFlowUploadBatch(nodeID, batch)
 	}
 }
@@ -332,8 +453,13 @@ func (h *Handler) applyRealmCountersTx(nodeID int64, epoch string, counters []ag
 			continue
 		}
 		samples = append(samples, forwardCounterSample{ForwardID: fid, Direction: dir, Protocol: c.Proto, Bytes: uint64(c.Bytes)})
-		// The agent's counters restart with its epoch.
-		hashes[fid] = "realm:" + epoch
+		// Prefer per-rule counter epoch when provided by the agent so a
+		// re-added rule restarts cleanly without disturbing sibling rules.
+		counterEpoch := strings.TrimSpace(c.Epoch)
+		if counterEpoch == "" {
+			counterEpoch = epoch
+		}
+		hashes[fid] = "realm:" + counterEpoch
 	}
 	if len(samples) == 0 {
 		return flowUploadBatch{}, nil

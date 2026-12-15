@@ -10,6 +10,7 @@ import (
 
 	"go-backend/internal/auth"
 	"go-backend/internal/http/middleware"
+	"go-backend/internal/kernel"
 	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 	"go-backend/internal/ws"
@@ -26,16 +27,20 @@ func setupForwardReconciliation(t *testing.T, reply func(cleanupAgentCommand) ws
 		t.Fatal(err)
 	}
 	for _, row := range []any{
-		&model.Tunnel{ID: 10, Name: "line", Type: 1, Protocol: "tls", TrafficRatio: 1, Flow: 1, Status: 1},
+		&model.NodeKernel{NodeID: 1, KernelType: kernel.TypeRealm, Version: kernel.RealmVersion, Status: kernelStatusRunning, Enabled: 1},
+		&model.Tunnel{ID: 10, Name: "line", Type: 1, TrafficRatio: 1, Flow: 1, Status: 1},
 		&model.ChainTunnel{TunnelID: 10, ChainType: "1", NodeID: 1},
 		&model.User{ID: 2, User: "review", Pwd: "unused", RoleID: 1, Status: 1},
 		&model.UserTunnel{ID: 51, UserID: 2, TunnelID: 10, Status: 1},
-		&model.Forward{ID: 31, UserID: 2, UserName: "review", Name: "rule", TunnelID: 10, RemoteAddr: "192.0.2.1:80", Strategy: "fifo", Status: 1},
+		&model.Forward{ID: 31, UserID: 2, UserName: "review", Name: "rule", TunnelID: 10, RemoteAddr: "192.0.2.1:80", Strategy: "round", Status: 1},
 		&model.ForwardPort{ForwardID: 31, NodeID: 1, Port: 30001},
 	} {
 		if err := r.DB().Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := r.SetUserMustChangePassword(1, false); err != nil {
+		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
 	h.Register(mux)
@@ -49,14 +54,8 @@ func setupForwardReconciliation(t *testing.T, reply func(cleanupAgentCommand) ws
 
 func TestForwardRegressionFailedUpdate(t *testing.T) {
 	a, router, token := setupForwardReconciliation(t, func(cmd cleanupAgentCommand) ws.CommandResult {
-		if !strings.Contains(string(cmd.Data), ":30002") {
-			return ws.CommandResult{Success: true}
-		}
-		switch cmd.Type {
-		case "UpdateService":
-			return ws.CommandResult{Message: "create service 31_2_51_tcp failed: listen tcp :30002: bind: address already in use"}
-		case "AddService":
-			return ws.CommandResult{Message: "service 31_2_51_tcp already exists"}
+		if cmd.Type == "KernelApply" && strings.Contains(string(cmd.Data), ":30002") {
+			return ws.CommandResult{Message: "realm apply failed: listen tcp :30002: bind: address already in use"}
 		}
 		return ws.CommandResult{Success: true}
 	})
@@ -65,47 +64,13 @@ func TestForwardRegressionFailedUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("updates=%d adds=%d API code=%d port before=30001 after=%d", len(a.commandsOfType("UpdateService")), len(a.commandsOfType("AddService")), res.Code, ports[0].Port)
+	cmds := a.commandsOfType("KernelApply")
+	t.Logf("applies=%d API code=%d port before=30001 after=%d", len(cmds), res.Code, ports[0].Port)
 	if res.Code == 0 || ports[0].Port != 30001 {
 		t.Error("unsuccessful update was saved")
 	}
-	if len(a.commandsOfType("AddService")) != 0 || len(a.commandsOfType("DeleteService")) != 0 {
-		t.Fatal("a conflict on a new port must not tear down the existing listener")
-	}
-}
-
-func TestForwardRegressionMissingServiceFallback(t *testing.T) {
-	for _, tc := range []struct {
-		name        string
-		updateError string
-		addError    string
-		wantAdds    int
-		wantSuccess bool
-	}{
-		{"missing", "service 31_2_51_tcp not found", "", 1, true},
-		{"already exists", "service 31_2_51_tcp not found", "service 31_2_51_tcp already exists", 1, false},
-		{"missing dependency", "create service 31_2_51_tcp failed: chain not found", "", 0, false},
-		{"agent timeout", "create service 31_2_51_tcp failed: dependency timeout", "", 0, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			a, _, _ := setupForwardReconciliation(t, func(cmd cleanupAgentCommand) ws.CommandResult {
-				if cmd.Type == "UpdateService" {
-					return ws.CommandResult{Message: tc.updateError}
-				}
-				if cmd.Type == "AddService" && tc.addError != "" {
-					return ws.CommandResult{Message: tc.addError}
-				}
-				return ws.CommandResult{Success: true}
-			})
-			f, err := a.h.getForwardRecord(31)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = a.h.syncForwardServices(f, "UpdateService", true)
-			if (err == nil) != tc.wantSuccess || len(a.commandsOfType("AddService")) != tc.wantAdds {
-				t.Fatalf("err=%v adds=%d", err, len(a.commandsOfType("AddService")))
-			}
-		})
+	if len(cmds) < 2 || !strings.Contains(string(cmds[len(cmds)-1].Data), ":30001") {
+		t.Fatalf("expected rollback apply restoring port 30001, got %+v", cmds)
 	}
 }
 
@@ -116,19 +81,20 @@ func TestForwardRegressionPortGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := postJSON(t, router, token, "/api/v1/forward/create", map[string]any{"name": "gap", "tunnelId": 10, "inPort": 30500, "remoteAddr": "192.0.2.3:443"})
-	t.Logf("API code=%d updates=%d", res.Code, len(a.commandsOfType("UpdateService")))
+	t.Logf("API code=%d applies=%d", res.Code, len(a.commandsOfType("KernelApply")))
 	if res.Code == 0 {
 		t.Error("accepted port not in either range")
+	}
+	if len(a.commandsOfType("KernelApply")) != 0 {
+		t.Error("invalid port triggered KernelApply")
 	}
 }
 
 func TestForwardRegressionReconnect(t *testing.T) {
 	a, _, _ := setupForwardReconciliation(t, nil)
-	if !a.h.redeployLocalNodeRuntime(1) {
-		t.Fatal("unexpected deploy error")
-	}
-	cmds := a.commandsOfType("UpdateService")
-	t.Logf("one tunnel, one forward, UpdateService calls=%d", len(cmds))
+	a.h.onNodeOnline(1)
+	cmds := a.commandsOfType("KernelApply")
+	t.Logf("one tunnel, one forward, KernelApply calls=%d", len(cmds))
 	if len(cmds) != 1 {
 		t.Errorf("expected exactly one deployment, got %d", len(cmds))
 	}
@@ -145,10 +111,9 @@ func TestForwardRegressionPending(t *testing.T) {
 	if err := a.h.redeployTunnelAndForwards(10); err != nil {
 		t.Fatal(err)
 	}
-	cmds := a.commandsOfType("PauseService")
-	t.Logf("updates=%d pauses=%d", len(a.commandsOfType("UpdateService")), len(cmds))
-	if len(cmds) == 0 {
-		t.Error("pending pause lost during tunnel deploy")
+	cmds := a.commandsOfType("KernelApply")
+	if len(cmds) == 0 || strings.Contains(string(cmds[len(cmds)-1].Data), ":30001") {
+		t.Errorf("pending pause lost during tunnel deploy: %+v", cmds)
 	}
 }
 
@@ -178,32 +143,28 @@ func TestForwardRegressionCycle(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Logf("upload first=%t used=%d status=%d reason=%q resume=%d", early, u.InFlow, f.Status, f.PauseReason, len(a.commandsOfType("ResumeService")))
+		cmds := a.commandsOfType("KernelApply")
+		t.Logf("upload first=%t used=%d status=%d reason=%q applies=%d", early, u.InFlow, f.Status, f.PauseReason, len(cmds))
 		if f.Status != 1 || f.PauseReason != "" || (early && u.InFlow != 25) || (!early && u.InFlow != 0) {
 			t.Error("wrong counter or state after cycle reset")
+		}
+		if len(cmds) == 0 || !strings.Contains(string(cmds[len(cmds)-1].Data), ":30001") {
+			t.Errorf("resumed forward not pushed via realm: %+v", cmds)
 		}
 	}
 }
 
 func TestForwardRegressionRevoke(t *testing.T) {
-	a, router, token := setupForwardReconciliation(t, func(cmd cleanupAgentCommand) ws.CommandResult {
-		if cmd.Type == "PauseService" && !strings.Contains(string(cmd.Data), "31_2_51_") {
-			return ws.CommandResult{Message: "service not found"}
-		}
-		if (cmd.Type == "UpdateService" || cmd.Type == "AddService") && !strings.Contains(string(cmd.Data), "31_2_51_") {
-			return ws.CommandResult{Message: "listen tcp :30001: bind: address already in use"}
-		}
-		return ws.CommandResult{Success: true}
-	})
+	a, router, token := setupForwardReconciliation(t, nil)
 	initial, err := a.h.getForwardRecord(31)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = a.h.syncForwardServices(initial, "UpdateService", true); err != nil {
+	if err = a.h.syncForwardServices(initial); err != nil {
 		t.Fatal(err)
 	}
-	sent := a.commandsOfType("UpdateService")
-	if len(sent) != 1 || !strings.Contains(string(sent[0].Data), "31_2_51_tcp") {
+	sent := a.commandsOfType("KernelApply")
+	if len(sent) != 1 || !strings.Contains(string(sent[0].Data), ":30001") {
 		t.Fatal("initial service was not deployed")
 	}
 	res := postJSON(t, router, token, "/api/v1/user/update", map[string]any{"id": 2, "user": "review", "tunnelIds": []int64{}})
@@ -214,51 +175,19 @@ func TestForwardRegressionRevoke(t *testing.T) {
 	if res.Code != 0 || f.Status != 0 || f.PausePending != 0 || f.PauseReason != model.ForwardPauseReasonDisabled {
 		t.Fatalf("revoke failed: %+v %+v", res, f)
 	}
-	commands := a.commandsOfType("DeleteService")
-	if len(commands) != 1 || !strings.Contains(string(commands[0].Data), "31_2_51_tcp") {
-		t.Fatalf("old deployment never targeted: %+v", commands)
+	commands := a.commandsOfType("KernelApply")
+	if len(commands) < 2 || strings.Contains(string(commands[len(commands)-1].Data), ":30001") {
+		t.Fatalf("old deployment never removed on revoke: %+v", commands)
 	}
 	if err := a.h.redeployTunnelAndForwards(10); err != nil {
 		t.Fatal(err)
 	}
-	if len(a.commandsOfType("UpdateService")) != 1 || len(a.commandsOfType("AddService")) != 0 {
+	commands = a.commandsOfType("KernelApply")
+	if strings.Contains(string(commands[len(commands)-1].Data), ":30001") {
 		t.Fatal("recreated listener after revocation")
 	}
 	if res := postJSON(t, router, token, "/api/v1/forward/resume", map[string]any{"id": 31}); res.Code == 0 {
 		t.Fatal("resumed without restoring the grant")
-	}
-}
-
-func TestForwardCleanupRecoversLegacyRevocationOnlyWhenGrantIsGone(t *testing.T) {
-	a, _, _ := setupForwardReconciliation(t, nil)
-	if err := a.h.repo.MarkForwardPausePending(31, model.ForwardPauseReasonDisabled, time.Now().UnixMilli()); err != nil {
-		t.Fatal(err)
-	}
-	services := []namedConfigItem{{Name: "31_2_51_tcp"}, {Name: "31_2_51_udp"}}
-	a.h.cleanOrphanedServices(1, services)
-	if len(a.commandsOfType("DeleteService")) != 0 {
-		t.Fatal("grant still exists")
-	}
-	// Reproduce the old state after a non-transactional grant removal.
-	if err := a.h.repo.DB().Delete(&model.UserTunnel{}, 51).Error; err != nil {
-		t.Fatal(err)
-	}
-	a.h.cleanOrphanedServices(1, []namedConfigItem{{Name: "31_3_51_tcp"}})
-	a.h.cleanOrphanedServices(99, services)
-	if rows, err := a.h.repo.PendingForwardCleanups(1); err != nil || len(rows) > 0 {
-		t.Fatalf("invalid report queued: %+v %v", rows, err)
-	}
-	if len(a.commandsOfType("DeleteService")) != 0 {
-		t.Fatal("accepted a report from a different user or node")
-	}
-	a.h.cleanOrphanedServices(1, services)
-	f, err := a.h.getForwardRecord(31)
-	if err != nil || f.Status != 0 || f.PausePending != 0 || f.PauseReason != model.ForwardPauseReasonDisabled {
-		t.Fatalf("legacy pause still pending: %+v %v", f, err)
-	}
-	cmds := a.commandsOfType("DeleteService")
-	if len(cmds) != 1 || !strings.Contains(string(cmds[0].Data), "31_2_51_tcp") {
-		t.Fatalf("wrong deletion: %+v", cmds)
 	}
 }
 
@@ -280,9 +209,9 @@ func TestForwardRegressionTunnelDeletion(t *testing.T) {
 			if err != nil || res.Code != 0 || exists {
 				t.Fatalf("delete failed: %+v exists=%t err=%v", res, exists, err)
 			}
-			cmds := a.commandsOfType("DeleteService")
-			if len(cmds) != 1 || !strings.Contains(string(cmds[0].Data), "31_2_51_tcp") || !strings.Contains(string(cmds[0].Data), "31_2_51_udp") {
-				t.Fatalf("missing cleanup: %+v", cmds)
+			cmds := a.commandsOfType("KernelApply")
+			if len(cmds) != 1 || strings.Contains(string(cmds[0].Data), ":30001") || !strings.Contains(string(cmds[0].Data), `"enabled":false`) {
+				t.Fatalf("missing realm cleanup: %+v", cmds)
 			}
 		})
 	}
@@ -291,7 +220,7 @@ func TestForwardRegressionTunnelDeletion(t *testing.T) {
 func TestForwardCleanupRetriesRejectedRevocation(t *testing.T) {
 	var attempts atomic.Int32
 	a, router, token := setupForwardReconciliation(t, func(cmd cleanupAgentCommand) ws.CommandResult {
-		if cmd.Type == "DeleteService" && attempts.Add(1) == 1 {
+		if cmd.Type == "KernelApply" && attempts.Add(1) == 1 {
 			return ws.CommandResult{Message: "transient failure"}
 		}
 		return ws.CommandResult{Success: true}
@@ -310,8 +239,8 @@ func TestForwardCleanupRetriesRejectedRevocation(t *testing.T) {
 		t.Fatal(res)
 	}
 	rows, err := a.h.repo.PendingForwardCleanups(1)
-	if err != nil || len(rows) != 1 || rows[0].UserTunnelID != 51 || rows[0].ForwardID != 31 {
-		t.Fatalf("lost identity after rejection: %+v %v", rows, err)
+	if err != nil || len(rows) != 1 || rows[0].NodeID != 1 || rows[0].ForwardID != 31 {
+		t.Fatalf("lost pending cleanup after rejection: %+v %v", rows, err)
 	}
 	if exists, err := a.h.repo.ForwardExists(32); err != nil || !exists {
 		t.Fatal("other user's forward was removed")
@@ -321,8 +250,8 @@ func TestForwardCleanupRetriesRejectedRevocation(t *testing.T) {
 	}
 	a.h.cleanupNodeForwards(1)
 	a.h.retryForwardCleanups()
-	cmds := a.commandsOfType("DeleteService")
-	if len(cmds) != 2 || string(cmds[0].Data) != string(cmds[1].Data) || strings.Contains(string(cmds[0].Data), "32_1_") {
+	cmds := a.commandsOfType("KernelApply")
+	if len(cmds) != 2 || strings.Contains(string(cmds[1].Data), ":30001") || !strings.Contains(string(cmds[1].Data), ":30002") {
 		t.Fatalf("unexpected retry: %+v", cmds)
 	}
 	if rows, err := a.h.repo.PendingForwardCleanups(1); err != nil || len(rows) != 0 {
@@ -338,28 +267,28 @@ func TestForwardCleanupSurvivesOfflineTunnelDeletion(t *testing.T) {
 	if err := offline.deleteTunnelByID(10); err != nil {
 		t.Fatal(err)
 	}
-	if cmds := a.commandsOfType("DeleteService"); len(cmds) != 0 {
+	if cmds := a.commandsOfType("KernelApply"); len(cmds) != 0 {
 		t.Fatal("sent to offline node")
 	}
 	a.h.onNodeOnline(1)
-	cmds := a.commandsOfType("DeleteService")
-	if len(cmds) != 1 || !strings.Contains(string(cmds[0].Data), "31_2_51_tcp") {
+	cmds := a.commandsOfType("KernelApply")
+	if len(cmds) == 0 || strings.Contains(string(cmds[len(cmds)-1].Data), ":30001") || !strings.Contains(string(cmds[len(cmds)-1].Data), `"enabled":false`) {
 		t.Fatalf("did not reconcile after reconnect: %+v", cmds)
+	}
+	if rows, err := a.h.repo.PendingForwardCleanups(1); err != nil || len(rows) != 0 {
+		t.Fatalf("pending cleanup not cleared after reconnect: %+v %v", rows, err)
 	}
 }
 
 func TestForwardPendingRealmEndpointIsExcluded(t *testing.T) {
 	a, _, _ := setupForwardReconciliation(t, nil)
-	if err := a.h.repo.DB().Model(&model.Tunnel{}).Where("id = 10").Update("engine", "realm").Error; err != nil {
-		t.Fatal(err)
-	}
-	if endpoints, _, err := a.h.realmNodeEndpoints(1, nil); err != nil || len(endpoints) != 1 {
+	if endpoints, _, err := a.h.realmNodeEndpoints(1, realmRenderOptions{}); err != nil || len(endpoints) != 1 {
 		t.Fatalf("initial endpoints: %+v %v", endpoints, err)
 	}
 	if err := a.h.repo.MarkForwardPausePending(31, model.ForwardPauseReasonQuota, time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
-	if endpoints, _, err := a.h.realmNodeEndpoints(1, nil); err != nil || len(endpoints) != 0 {
+	if endpoints, _, err := a.h.realmNodeEndpoints(1, realmRenderOptions{}); err != nil || len(endpoints) != 0 {
 		t.Fatalf("pending endpoint rendered: %+v %v", endpoints, err)
 	}
 }
@@ -477,7 +406,7 @@ func TestForwardRegressionListQueries(t *testing.T) {
 
 func TestForwardRegressionRejectedUpdateRollsBack(t *testing.T) {
 	a, router, token := setupForwardReconciliation(t, func(cmd cleanupAgentCommand) ws.CommandResult {
-		if (cmd.Type == "UpdateService" || cmd.Type == "AddService") && strings.Contains(string(cmd.Data), "192.0.2.2:443") {
+		if cmd.Type == "KernelApply" && strings.Contains(string(cmd.Data), "192.0.2.2:443") {
 			return ws.CommandResult{Message: "simulated update failure"}
 		}
 		return ws.CommandResult{Success: true}
@@ -495,9 +424,6 @@ func TestForwardRegressionRejectedUpdateRollsBack(t *testing.T) {
 	t.Logf("code=%d before=%s after=%s updatedTime changed=%v", res.Code, before.RemoteAddr, after.RemoteAddr, before.UpdatedTime != after.UpdatedTime)
 	if res.Code == 0 || before.RemoteAddr != after.RemoteAddr {
 		t.Fatal("expected failed update followed by rollback")
-	}
-	if len(a.commandsOfType("AddService")) != 0 {
-		t.Error("a rejected update must not fall back to AddService")
 	}
 }
 
@@ -518,7 +444,7 @@ func TestForwardMonthlyResetRetriesOfflineResume(t *testing.T) {
 	}
 	if err := r.DB().Create(&model.Forward{
 		ID: 32, UserID: 2, UserName: "review", Name: "manual", TunnelID: 10,
-		RemoteAddr: "192.0.2.1:81", Strategy: "fifo", Status: 0, PauseReason: model.ForwardPauseReasonManual,
+		RemoteAddr: "192.0.2.1:81", Strategy: "round", Status: 0, PauseReason: model.ForwardPauseReasonManual,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -556,7 +482,7 @@ func TestForwardUpdateSwitchTunnelEmptyPortAutoAllocates(t *testing.T) {
 	db := a.h.repo.DB()
 	for _, row := range []any{
 		&model.Node{ID: 2, Name: "other", Secret: "other-test-node", ServerIP: "192.0.2.2", Port: "32000-32005", Status: 0},
-		&model.Tunnel{ID: 11, Name: "target", Type: 1, Protocol: "tls", TrafficRatio: 1, Flow: 1, Status: 1},
+		&model.Tunnel{ID: 11, Name: "target", Type: 1, TrafficRatio: 1, Flow: 1, Status: 1},
 		&model.ChainTunnel{TunnelID: 11, ChainType: "1", NodeID: 2},
 		&model.UserTunnel{ID: 52, UserID: 2, TunnelID: 11, Status: 1},
 	} {

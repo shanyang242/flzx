@@ -200,7 +200,7 @@ export function ForwardFormModal({
                     description="多个目标地址的负载均衡策略"
                     label="负载策略"
                     placeholder="请选择负载均衡策略"
-                    selectedKeys={[form.strategy]}
+                    selectedKeys={[form.strategy === "hash" ? "hash" : "round"]}
                     variant="bordered"
                     onSelectionChange={(keys) => {
                       const selectedKey = Array.from(keys)[0] as string;
@@ -208,10 +208,8 @@ export function ForwardFormModal({
                       setForm((prev) => ({ ...prev, strategy: selectedKey }));
                     }}
                   >
-                    <SelectItem key="fifo">主备模式 - 自上而下</SelectItem>
                     <SelectItem key="round">轮询模式 - 依次轮换</SelectItem>
-                    <SelectItem key="rand">随机模式 - 随机选择</SelectItem>
-                    <SelectItem key="hash">哈希模式 - IP哈希</SelectItem>
+                    <SelectItem key="hash">哈希模式 - IP 哈希</SelectItem>
                   </Select>
                 )}
                 <Accordion className="px-0" variant="light">

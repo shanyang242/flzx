@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"go-backend/internal/store/model"
 )
 
 // DisableSafeRemoteAddrCheckForTesting allows bypassing the safety check during integration tests.
@@ -62,6 +65,7 @@ func resolveSafeRemoteAddr(addr string, lookup func(string) ([]net.IP, error)) (
 				return "", fmt.Errorf("无法解析目标地址 %q", host)
 			}
 		}
+		start := len(targets)
 		for _, ip := range ips {
 			if !isPublicForwardIP(ip) {
 				return "", fmt.Errorf("普通用户的目标地址 %q 不允许指向本机、内网或特殊用途地址", part)
@@ -72,6 +76,9 @@ func resolveSafeRemoteAddr(addr string, lookup func(string) ([]net.IP, error)) (
 				seen[target] = true
 			}
 		}
+		// DNS answer order is unstable. Keep the caller's target order and
+		// sort only the addresses contributed by this particular target.
+		slices.Sort(targets[start:])
 	}
 	return strings.Join(targets, ","), nil
 }
@@ -93,13 +100,20 @@ func (h *Handler) prepareForwardForRuntime(forward *forwardRecord) (*forwardReco
 	if err != nil {
 		return nil, err
 	}
-	if user == nil {
+	return prepareForwardForRuntimeWithOwner(forward, user, lookupForwardIPs)
+}
+
+func prepareForwardForRuntimeWithOwner(forward *forwardRecord, owner *model.User, lookup func(string) ([]net.IP, error)) (*forwardRecord, error) {
+	if owner == nil {
 		return nil, fmt.Errorf("转发所属用户不存在")
 	}
-	if user.RoleID == 0 {
+	if owner.RoleID == 0 {
 		return forward, nil
 	}
-	remote, err := resolveSafeRemoteAddr(forward.RemoteAddr, lookupForwardIPs)
+	if lookup == nil {
+		lookup = lookupForwardIPs
+	}
+	remote, err := resolveSafeRemoteAddr(forward.RemoteAddr, lookup)
 	if err != nil {
 		return nil, err
 	}

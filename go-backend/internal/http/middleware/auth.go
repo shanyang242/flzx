@@ -71,6 +71,10 @@ func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 					response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
 					return
 				}
+				if state.MustChangePassword && !allowsDuringPasswordChange(r.URL.Path) {
+					response.WriteJSON(w, response.Err(403, "请先修改默认用户名和密码"))
+					return
+				}
 			}
 
 			if claims.RoleID != 0 && !allowsNonAdmin(r.URL.Path) {
@@ -111,13 +115,17 @@ func allowsNonAdmin(path string) bool {
 	}
 }
 
+func allowsDuringPasswordChange(path string) bool {
+	return path == "/api/v1/user/updatePassword"
+}
+
 func allowsOptionalAuth(path string) bool {
 	return path == "/api/v1/config/get"
 }
 
 func shouldSkip(path string) bool {
 	switch {
-	case strings.HasPrefix(path, "/flow/"):
+	case path == "/flow/test":
 		return true
 	case strings.HasPrefix(path, "/api/v1/open_api/"):
 		return true

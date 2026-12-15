@@ -24,6 +24,9 @@ func setupUsersTestRouter(t *testing.T) (http.Handler, *Handler, *repo.Repositor
 		t.Fatalf("open sqlite: %v", err)
 	}
 	t.Cleanup(func() { _ = r.Close() })
+	if err := r.SetUserMustChangePassword(1, false); err != nil {
+		t.Fatalf("clear must_change_password: %v", err)
+	}
 	secret := "users-test-secret"
 	h := New(r, secret)
 	mux := http.NewServeMux()
@@ -66,7 +69,7 @@ func TestMultiUserCRUDAndAccessControl(t *testing.T) {
 
 	// Seed a tunnel.
 	now := time.Now().UnixMilli()
-	if err := r.DB().Exec(`INSERT INTO tunnel(name, type, protocol, flow, status, created_time, updated_time, inx) VALUES('T1', 1, 'tls', 1, 1, ?, ?, 1)`, now, now).Error; err != nil {
+	if err := r.DB().Exec(`INSERT INTO tunnel(name, type, flow, status, created_time, updated_time, inx) VALUES('T1', 1, 1, 1, ?, ?, 1)`, now, now).Error; err != nil {
 		t.Fatalf("seed tunnel: %v", err)
 	}
 	tunnelID := mustLastInsertID(t, r, "tunnel")
@@ -144,7 +147,7 @@ func TestUserQuotaExpiryAndAutoResumeOnReset(t *testing.T) {
 	adminToken, _ := auth.GenerateToken(1, "admin_user", 0, secret)
 
 	now := time.Now().UnixMilli()
-	if err := r.DB().Exec(`INSERT INTO tunnel(name, type, protocol, flow, status, created_time, updated_time, inx) VALUES('T1', 1, 'tls', 1, 1, ?, ?, 1)`, now, now).Error; err != nil {
+	if err := r.DB().Exec(`INSERT INTO tunnel(name, type, flow, status, created_time, updated_time, inx) VALUES('T1', 1, 1, 1, ?, ?, 1)`, now, now).Error; err != nil {
 		t.Fatalf("seed tunnel: %v", err)
 	}
 	tunnelID := mustLastInsertID(t, r, "tunnel")

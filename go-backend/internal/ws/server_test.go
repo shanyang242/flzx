@@ -28,13 +28,38 @@ func TestServeHTTPRejectsDisabledAdminToken(t *testing.T) {
 		return &auth.UserAuthState{ID: userID, RoleID: 0, Status: 0, PasswordChangedAt: 0}, nil
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/system-info?type=0&secret="+url.QueryEscape(token), nil)
+	req := httptest.NewRequest(http.MethodGet, "/system-info?type=0", nil)
+	req.Header.Set("Authorization", token)
 	rec := httptest.NewRecorder()
 
 	server.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("expected forbidden for disabled admin token, got %d", rec.Code)
+	}
+}
+
+func TestServeHTTPRejectsQuerySecret(t *testing.T) {
+	secret := "unit-test-secret"
+	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	if err != nil {
+		t.Fatalf("generate token: %v", err)
+	}
+	server := NewServer(nil, secret)
+	server.SetUserAuthStateLookup(func(userID int64) (*auth.UserAuthState, error) {
+		return &auth.UserAuthState{ID: userID, RoleID: 0, Status: 1, PasswordChangedAt: 0}, nil
+	})
+
+	for _, target := range []string{
+		"/system-info?type=0&secret=" + url.QueryEscape(token),
+		"/system-info?type=1&secret=node-secret",
+	} {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 for query secret %s, got %d", target, rec.Code)
+		}
 	}
 }
 
@@ -50,7 +75,8 @@ func TestServeHTTPRejectsNonAdminToken(t *testing.T) {
 		return &auth.UserAuthState{ID: userID, RoleID: 1, Status: 1, PasswordChangedAt: 0}, nil
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/system-info?type=0&secret="+url.QueryEscape(token), nil)
+	req := httptest.NewRequest(http.MethodGet, "/system-info?type=0", nil)
+	req.Header.Set("Authorization", token)
 	rec := httptest.NewRecorder()
 
 	server.ServeHTTP(rec, req)
@@ -78,6 +104,7 @@ func TestValidateAdminSessionRejectsAuthStateChanges(t *testing.T) {
 		{name: "disabled", state: &auth.UserAuthState{ID: 1, RoleID: 0, Status: 0, PasswordChangedAt: 0}},
 		{name: "role changed", state: &auth.UserAuthState{ID: 1, RoleID: 1, Status: 1, PasswordChangedAt: 0}},
 		{name: "password changed", state: &auth.UserAuthState{ID: 1, RoleID: 0, Status: 1, PasswordChangedAt: claims.IatMs + 1}},
+		{name: "must change password", state: &auth.UserAuthState{ID: 1, RoleID: 0, Status: 1, PasswordChangedAt: 0, MustChangePassword: true}},
 	}
 
 	for _, tt := range tests {
@@ -242,9 +269,12 @@ func TestRealtimeSessionGetsLatestNodeMetricOnConnect(t *testing.T) {
 
 	dialAdmin := func() *websocket.Conn {
 		t.Helper()
-		conn, _, err := websocket.DefaultDialer.Dial(wsURL+"?type=0&secret="+url.QueryEscape(token), nil)
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL+"?type=0", nil)
 		if err != nil {
 			t.Fatalf("dial admin websocket: %v", err)
+		}
+		if err := conn.WriteJSON(map[string]string{"type": "auth", "token": token}); err != nil {
+			t.Fatalf("send admin auth frame: %v", err)
 		}
 		return conn
 	}
@@ -265,7 +295,7 @@ func TestRealtimeSessionGetsLatestNodeMetricOnConnect(t *testing.T) {
 		}
 	}
 
-	node, _, err := websocket.DefaultDialer.Dial(wsURL+"?type=1&secret=metric-node-secret&version=v1", nil)
+	node, _, err := websocket.DefaultDialer.Dial(wsURL+"?type=1&version=v1", http.Header{"X-Node-Secret": {"metric-node-secret"}})
 	if err != nil {
 		t.Fatalf("dial node websocket: %v", err)
 	}

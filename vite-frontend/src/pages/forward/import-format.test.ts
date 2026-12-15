@@ -85,7 +85,7 @@ test("convertNyItemToForwardInput maps ny fields correctly", () => {
     name: "Forward Name",
     inPort: 3333,
     remoteAddr: "1.1.1.1:1111,2.2.2.2:2222",
-    strategy: "fifo",
+    strategy: "round",
   });
 });
 
@@ -100,7 +100,7 @@ test("convertNyItemToForwardInput keeps null inPort for auto assignment", () => 
     name: "No Port",
     inPort: null,
     remoteAddr: "1.1.1.1:1111",
-    strategy: "fifo",
+    strategy: "round",
   });
 });
 

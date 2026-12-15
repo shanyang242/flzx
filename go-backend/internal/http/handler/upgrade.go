@@ -1,9 +1,7 @@
 package handler
 
 import (
-	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"go-backend/internal/store/repo"
@@ -13,6 +11,14 @@ import (
 // from. Release builds set it to the repository that built them via
 // -ldflags "-X go-backend/internal/http/handler.githubRepo=owner/repo".
 var githubRepo = "shanyang242/flzx"
+
+// pinnedReleaseVersion and pinnedInstallScriptSHA256 are injected at release
+// build time via -ldflags so the panel verifies install.sh against a trusted
+// digest independent of any download proxy.
+var (
+	pinnedReleaseVersion      = ""
+	pinnedInstallScriptSHA256 = ""
+)
 
 const (
 	defaultGithubProxyEnabled = true
@@ -60,74 +66,8 @@ func (h *Handler) onNodeOnline(nodeID int64) {
 	}
 	defer h.finishNodeOnlineRedeploy(nodeID)
 
-	// Render both runtimes in parallel. A pending resume must be the final
-	// write, after the initial Realm configuration from the database.
-	var kernels sync.WaitGroup
-	kernels.Go(func() { h.reconcileNodeKernels(nodeID) })
-	if !h.redeployLocalNodeRuntime(nodeID) {
-		h.scheduleNodeLocalRuntimeRetry(nodeID)
-	} else {
-		h.clearNodeLocalRuntimeRetry(nodeID)
-	}
-	kernels.Wait()
-	h.retryPendingPauseForwards()
-	h.retryPendingResumeForwards()
-}
-
-// Local retries are separate from reconnect reconciliation: a failed local
-// forward must not cause every shared listener to be replayed every 30 seconds.
-func (h *Handler) scheduleNodeLocalRuntimeRetry(nodeID int64) {
-	h.upgradeMu.Lock()
-	defer h.upgradeMu.Unlock()
-	if h.nodeLocalRuntimeRetryQueued == nil {
-		h.nodeLocalRuntimeRetryQueued = make(map[int64]struct{})
-	}
-	if _, queued := h.nodeLocalRuntimeRetryQueued[nodeID]; queued {
-		return
-	}
-	h.nodeLocalRuntimeRetryQueued[nodeID] = struct{}{}
-	time.AfterFunc(nodeOnlineRedeployCooldown, func() {
-		h.upgradeMu.Lock()
-		_, queued := h.nodeLocalRuntimeRetryQueued[nodeID]
-		delete(h.nodeLocalRuntimeRetryQueued, nodeID)
-		h.upgradeMu.Unlock()
-		if !queued {
-			return
-		}
-		h.retryNodeLocalRuntime(nodeID)
-	})
-}
-
-func (h *Handler) clearNodeLocalRuntimeRetry(nodeID int64) {
-	h.upgradeMu.Lock()
-	delete(h.nodeLocalRuntimeRetryQueued, nodeID)
-	h.upgradeMu.Unlock()
-}
-
-func (h *Handler) retryNodeLocalRuntime(nodeID int64) {
-	if h == nil || h.repo == nil || h.wsServer == nil {
-		return
-	}
-	if node, err := h.getNodeRecord(nodeID); err == nil && (node == nil || node.Status != 1) {
-		return
-	}
-	h.upgradeMu.Lock()
-	if _, inFlight := h.nodeOnlineRedeploying[nodeID]; inFlight {
-		h.upgradeMu.Unlock()
-		h.scheduleNodeLocalRuntimeRetry(nodeID)
-		return
-	}
-	if h.nodeOnlineRedeploying == nil {
-		h.nodeOnlineRedeploying = make(map[int64]struct{})
-	}
-	h.nodeOnlineRedeploying[nodeID] = struct{}{}
-	h.upgradeMu.Unlock()
-	defer h.finishNodeOnlineRedeploy(nodeID)
-	if !h.redeployLocalNodeRuntime(nodeID) {
-		h.scheduleNodeLocalRuntimeRetry(nodeID)
-	} else {
-		h.clearNodeLocalRuntimeRetry(nodeID)
-	}
+	// Reconcile realm first, then settle any pending pause/resume overrides.
+	h.reconcileNodeKernels(nodeID)
 	h.retryPendingPauseForwards()
 	h.retryPendingResumeForwards()
 }
@@ -219,116 +159,17 @@ func (h *Handler) finishNodeOnlineRedeploy(nodeID int64) {
 	h.upgradeMu.Unlock()
 }
 
-func (h *Handler) redeployLocalNodeRuntime(nodeID int64) bool {
-	tunnelIDs, err := h.repo.ListActiveGostTunnelIDsByNode(nodeID)
-	if err != nil {
-		fmt.Printf("post-upgrade redeploy: list tunnels for node %d failed: %v\n", nodeID, err)
-		return false
-	}
-	forwards, err := h.repo.ListStandaloneGostForwards(nodeID)
-	if err != nil {
-		fmt.Printf("post-upgrade redeploy: list forwards for node %d failed: %v\n", nodeID, err)
-		return false
-	}
-
-	tunnelFailed := make(map[int64]struct{})
-	for _, tunnelID := range tunnelIDs {
-		if err := h.redeployTunnelAndForwards(tunnelID); err != nil {
-			tunnelFailed[tunnelID] = struct{}{}
-			fmt.Printf("post-upgrade redeploy: tunnel %d failed on node %d: %v\n", tunnelID, nodeID, err)
-		}
-	}
-
-	var failedForwards []int64
-	for i := range forwards {
-		f := &forwards[i]
-		if err := h.syncForwardServices(f, "UpdateService", true); err != nil {
-			failedForwards = append(failedForwards, f.ID)
-			fmt.Printf("post-upgrade redeploy: forward %d failed on node %d: %v\n", f.ID, nodeID, err)
-		}
-	}
-
-	// Retry failed items with exponential backoff (max 3 attempts)
-	return h.retryFailedRedeploys(nodeID, tunnelFailed, failedForwards)
-}
-
 // isRetryableError returns true if the error looks transient and worth retrying.
 func isRetryableError(err error) bool {
 	if err == nil {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	// Skip non-retryable errors: not-found, already-exists, validation errors
 	if strings.Contains(msg, "not found") || strings.Contains(msg, "不存在") {
 		return false
 	}
 	if strings.Contains(msg, "already exists") || strings.Contains(msg, "已存在") {
 		return false
 	}
-	// Everything else (timeout, connection lost, port in use, etc.) is retryable
 	return true
-}
-
-// retryFailedRedeploys retries failed tunnels and forwards with exponential backoff.
-func (h *Handler) retryFailedRedeploys(nodeID int64, tunnelFailed map[int64]struct{}, failedForwards []int64) bool {
-	if len(tunnelFailed) == 0 && len(failedForwards) == 0 {
-		return true
-	}
-
-	permanentFailure := false
-	const maxRetries = 3
-	baseDelay := time.Second
-
-	for attempt := 1; attempt <= maxRetries; attempt++ {
-		delay := baseDelay * time.Duration(1<<uint(attempt-1)) // 1s, 2s, 4s
-		time.Sleep(delay)
-
-		// Retry failed tunnels
-		for tunnelID := range tunnelFailed {
-			if err := h.redeployTunnelAndForwards(tunnelID); err == nil {
-				delete(tunnelFailed, tunnelID)
-				fmt.Printf("post-upgrade redeploy retry: tunnel %d succeeded on node %d (attempt %d)\n", tunnelID, nodeID, attempt)
-			} else if !isRetryableError(err) {
-				permanentFailure = true
-				delete(tunnelFailed, tunnelID) // Preserve failure while avoiding immediate retries.
-			} else {
-				fmt.Printf("post-upgrade redeploy retry: tunnel %d still failing on node %d (attempt %d): %v\n", tunnelID, nodeID, attempt, err)
-			}
-		}
-
-		// Re-read failed IDs after the delay. A rule may have been paused,
-		// moved to another tunnel or removed since the previous attempt.
-		if len(failedForwards) > 0 {
-			forwards, err := h.repo.ListStandaloneGostForwards(nodeID, failedForwards...)
-			if err != nil {
-				fmt.Printf("post-upgrade redeploy retry: list forwards on node %d: %v\n", nodeID, err)
-				continue
-			}
-			failedForwards = failedForwards[:0]
-			for i := range forwards {
-				f := &forwards[i]
-				if err := h.syncForwardServices(f, "UpdateService", true); err == nil {
-					fmt.Printf("post-upgrade redeploy retry: forward %d succeeded on node %d (attempt %d)\n", f.ID, nodeID, attempt)
-				} else if !isRetryableError(err) {
-					permanentFailure = true
-				} else {
-					failedForwards = append(failedForwards, f.ID)
-					fmt.Printf("post-upgrade redeploy retry: forward %d still failing on node %d (attempt %d): %v\n", f.ID, nodeID, attempt, err)
-				}
-			}
-		}
-
-		if len(tunnelFailed) == 0 && len(failedForwards) == 0 {
-			return !permanentFailure
-		}
-	}
-
-	// Final summary
-	for tunnelID := range tunnelFailed {
-		fmt.Printf("post-upgrade redeploy: tunnel %d permanently failed on node %d after retries\n", tunnelID, nodeID)
-	}
-	for _, id := range failedForwards {
-		fmt.Printf("post-upgrade redeploy: forward %d permanently failed on node %d after retries\n", id, nodeID)
-	}
-	return false
 }

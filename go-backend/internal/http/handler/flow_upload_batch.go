@@ -4,8 +4,6 @@ import (
 	"math"
 	"math/big"
 	"strconv"
-	"strings"
-	"time"
 
 	"go-backend/internal/store/repo"
 )
@@ -61,88 +59,9 @@ func calculateBilledFlow(rawIn, rawOut int64, tunnelFlow int64, trafficRatio flo
 	return scale(rawIn), scale(rawOut)
 }
 
-func collectFlowUploadForwardIDs(items []flowItem) []int64 {
-	ids := make([]int64, 0, len(items))
-	seen := make(map[int64]struct{}, len(items))
-	for _, item := range items {
-		forwardID, _, _, ok := parseFlowServiceIDs(strings.TrimSpace(item.N))
-		if !ok || forwardID <= 0 {
-			continue
-		}
-		if _, exists := seen[forwardID]; exists {
-			continue
-		}
-		seen[forwardID] = struct{}{}
-		ids = append(ids, forwardID)
-	}
-	return ids
-}
-
 type flowUploadBatch struct {
 	resets         repo.FlowResetTargets
 	err            error
 	flowDeltas     []repo.FlowUploadCounterDelta
 	forwardTraffic map[int64]tunnelTrafficDelta
-	orphanServices map[string]struct{}
-}
-
-func (h *Handler) buildFlowUploadBatch(items []flowItem, metas map[int64]repo.FlowUploadForwardMeta) flowUploadBatch {
-	batch := flowUploadBatch{
-		forwardTraffic: make(map[int64]tunnelTrafficDelta),
-		orphanServices: make(map[string]struct{}),
-	}
-	orderedForwardIDs := make([]int64, 0, len(items))
-	seenForward := make(map[int64]struct{}, len(items))
-
-	for _, item := range items {
-		serviceName := strings.TrimSpace(item.N)
-		if serviceName == "" || serviceName == "web_api" {
-			continue
-		}
-		forwardID, _, _, ok := parseFlowServiceIDs(serviceName)
-		if !ok {
-			continue
-		}
-
-		if _, exists := metas[forwardID]; !exists {
-			batch.orphanServices[serviceName] = struct{}{}
-			continue
-		}
-		// Local accounting uses database ownership, not foreign IDs embedded in
-		// a service name.
-		raw := batch.forwardTraffic[forwardID]
-		raw.bytesIn += item.D
-		raw.bytesOut += item.U
-		batch.forwardTraffic[forwardID] = raw
-		if _, ok := seenForward[forwardID]; !ok {
-			seenForward[forwardID] = struct{}{}
-			orderedForwardIDs = append(orderedForwardIDs, forwardID)
-		}
-	}
-
-	batch.flowDeltas = make([]repo.FlowUploadCounterDelta, 0, len(orderedForwardIDs))
-	for _, forwardID := range orderedForwardIDs {
-		meta := metas[forwardID]
-		raw := batch.forwardTraffic[forwardID]
-		billedIn, billedOut := calculateBilledFlow(raw.bytesIn, raw.bytesOut, meta.TunnelFlow, meta.TrafficRatio)
-		batch.flowDeltas = append(batch.flowDeltas, repo.FlowUploadCounterDelta{
-			ForwardID:    forwardID,
-			UserID:       meta.UserID,
-			UserTunnelID: meta.UserTunnelID,
-			InFlow:       billedIn,
-			OutFlow:      billedOut,
-		})
-	}
-
-	return batch
-}
-
-// commitFlowUploadBatch must run inside the caller's accounting transaction.
-func (h *Handler) commitFlowUploadBatch(batch *flowUploadBatch, now time.Time) error {
-	if batch.err != nil {
-		return batch.err
-	}
-	var err error
-	batch.resets, err = h.repo.ApplyTrafficAccounting(batch.flowDeltas, nil, now)
-	return err
 }

@@ -21,26 +21,17 @@
 
 ## 线路结构
 
-- `type: 1`：端口转发，至少一个入口服务器。
-- `type: 2`：隧道转发，至少一个入口和出口；可在 `chainNodes` 配置中间跳。
-- `engine` 默认为 `gost`；`realm` 只用于受支持的端口转发。不要把 realm 用于 `type: 2` 或限速功能。
-- `inNodeId`、`outNodeId` 都是节点对象数组，不是单个数字。`chainNodes` 是“每一跳的节点数组”组成的数组。
-- 节点对象支持 `nodeId`、`protocol`、`strategy`、`connectIp`；出口和中间节点的服务端口由后端分配并校验。
-- 创建/重部署前检查所需节点是否在线，所选节点的端口范围是否可用。修改线路可能重下发关联转发。
+- 仅支持单跳端口转发（`type: 1`），由节点侧 `realm` 内核承载，至少配置一个入口服务器。`type: 2`（多跳加密隧道）已移除，提交会被拒绝。
+- `inNodeId` 是入口节点对象数组，不是单个数字；每个节点对象传入 `nodeId`（可选 `strategy`，默认 `"round"`）。
+- 创建/重部署前检查所需节点是否在线，所选节点的端口范围是否可用。修改入口节点可能重下发关联转发并清理移除节点上的旧配置。
 
 端口转发示例：
 
 ```json
-{"name":"入口端口转发","type":1,"engine":"gost","flow":1,"trafficRatio":1,"inNodeId":[{"nodeId":1,"protocol":"tls","strategy":"round"}]}
+{"name":"入口端口转发","type":1,"flow":1,"trafficRatio":1,"inNodeId":[{"nodeId":1}]}
 ```
 
-两端隧道示例：
-
-```json
-{"name":"入口到出口","type":2,"engine":"gost","flow":1,"trafficRatio":1,"inNodeId":[{"nodeId":1,"protocol":"tls","strategy":"round"}],"outNodeId":[{"nodeId":2,"protocol":"tls","strategy":"round"}],"chainNodes":[]}
-```
-
-更新时先 `/get`，保留未变更的入口、出口、中间跳、引擎、状态、IP 偏好和计费配置。不要只发送 `id` 和名称。
+更新时先 `/get`，保留未变更的入口节点、状态、IP 偏好和计费配置。不要只发送 `id` 和名称。
 
 ## 计费与删除
 

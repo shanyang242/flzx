@@ -113,7 +113,7 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
             location.pathname === item.path ||
             (admin &&
               item.path === "/profile" &&
-              ["/config", "/user", "/limit"].includes(location.pathname));
+              ["/config", "/user"].includes(location.pathname));
 
           return (
             <button

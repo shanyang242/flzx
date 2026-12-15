@@ -22,12 +22,8 @@ export interface TunnelApiItem {
   trafficRatio?: number;
   inIp?: string;
   ipPreference?: string;
-  engine?: string;
   inNodeId?: TunnelChainNodePayload[];
-  outNodeId?: TunnelChainNodePayload[];
-  chainNodes?: TunnelChainNodePayload[][];
   entryNodeId: number;
-  exitNodeId: number;
   inx?: number;
   [key: string]: unknown;
 }
@@ -48,11 +44,6 @@ export interface ForwardApiItem {
   outFlow?: number;
   userId?: number;
   tunnelId?: number;
-  speedId?: number | null;
-  ipMaxConn?: number;
-  ipSpeedId?: number | null;
-  ipSpeedLimitName?: string;
-  maxConn?: number;
   proxyProtocol?: number;
   proxyProtocolReceive?: number;
   proxyProtocolSend?: number;
@@ -76,26 +67,7 @@ export interface UserTunnelApiItem {
   tunnelName?: string;
   inNodePortSta?: number;
   inNodePortEnd?: number;
-  speedId?: number | null;
   [key: string]: unknown;
-}
-
-export interface SpeedLimitApiItem {
-  id: number;
-  name: string;
-  speed: number;
-  status: number;
-  usageCount?: number;
-  createdTime?: number;
-  updatedTime?: number;
-  [key: string]: unknown;
-}
-
-export interface SpeedLimitMutationPayload {
-  id?: number;
-  name: string;
-  speed: number;
-  status?: number;
 }
 
 export interface UserTunnelPermissionApiItem {
@@ -111,9 +83,6 @@ export interface UserTunnelPermissionApiItem {
   forwardCount?: number;
   expTime: number;
   flowResetTime: number;
-  speedId?: number | null;
-  speedLimitName?: string | null;
-  speed?: number | null;
   inFlow: number;
   outFlow: number;
   tunnelFlow?: number;
@@ -130,7 +99,6 @@ export interface UserTunnelAssignPayload {
   num: number;
   expTime: number;
   flowResetTime: number;
-  speedId?: number | null;
   status?: number;
 }
 
@@ -141,7 +109,6 @@ export interface UserTunnelUpdatePayload {
   num: number;
   expTime: number;
   flowResetTime: number;
-  speedId?: number | null;
   status?: number;
 }
 
@@ -260,16 +227,11 @@ export interface NodeMutationPayload {
   tcpListenAddr?: string;
   udpListenAddr?: string;
   interfaceName?: string;
-  http?: number;
-  tls?: number;
-  socks?: number;
 }
 
 export interface TunnelChainNodePayload {
   nodeId: number;
-  protocol?: string;
   strategy?: string;
-  connectIp?: string;
   chainType?: number;
   inx?: number;
 }
@@ -283,10 +245,7 @@ export interface TunnelMutationPayload {
   trafficRatio?: number;
   inIp?: string;
   ipPreference?: string;
-  engine?: string;
   inNodeId?: TunnelChainNodePayload[];
-  outNodeId?: TunnelChainNodePayload[];
-  chainNodes?: TunnelChainNodePayload[][];
 }
 
 export interface ForwardMutationPayload {
@@ -298,10 +257,6 @@ export interface ForwardMutationPayload {
   inPort?: number | null;
   remoteAddr?: string;
   strategy?: string;
-  speedId?: number | null;
-  ipMaxConn?: number;
-  ipSpeedId?: number | null;
-  maxConn?: number;
   proxyProtocol?: number;
   proxyProtocolReceive?: number;
   proxyProtocolSend?: number;

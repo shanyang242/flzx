@@ -62,9 +62,10 @@ type pendingRequest struct {
 }
 
 const (
-	wsPingPeriod = 15 * time.Second
-	wsPongWait   = 45 * time.Second
-	wsWriteWait  = 5 * time.Second
+	wsPingPeriod  = 15 * time.Second
+	wsPongWait    = 45 * time.Second
+	wsWriteWait   = 5 * time.Second
+	wsAuthTimeout = 5 * time.Second
 )
 
 type CommandResult struct {
@@ -186,9 +187,20 @@ func (s *Server) SetUserAuthStateLookup(fn func(userID int64) (*auth.UserAuthSta
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	typeVal := query.Get("type")
-	secret := query.Get("secret")
+	if query.Has("secret") {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 
 	if typeVal == "1" {
+		secret := strings.TrimSpace(r.Header.Get("X-Node-Secret"))
+		if secret == "" {
+			secret = strings.TrimSpace(r.Header.Get("Authorization"))
+		}
+		if secret == "" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		node, err := s.repo.GetNodeBySecret(secret)
 		if err != nil || node == nil {
 			if err == nil && s.serveUninstalledNode(w, r, secret) {
@@ -202,26 +214,36 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if typeVal == "0" {
-		claims, ok := auth.ValidateToken(secret, s.jwtSecret)
-		if !ok {
-			http.Error(w, "forbidden", http.StatusForbidden)
+		if token := strings.TrimSpace(r.Header.Get("Authorization")); token != "" {
+			userID, claims, ok := s.authenticateAdminToken(token)
+			if !ok {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
+			s.handleAdmin(w, r, userID, claims)
 			return
 		}
-		userID, err := strconv.ParseInt(claims.Sub, 10, 64)
-		if err != nil {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		// Only the admin can log in, so only the admin gets live updates.
-		if claims.RoleID != 0 || !s.validateAdminSession(userID, claims) {
-			http.Error(w, "forbidden", http.StatusForbidden)
-			return
-		}
-		s.handleAdmin(w, r, userID, claims)
+		s.handleAdminWithMessageAuth(w, r)
 		return
 	}
 
 	http.Error(w, "bad request", http.StatusBadRequest)
+}
+
+func (s *Server) authenticateAdminToken(token string) (int64, auth.Claims, bool) {
+	claims, ok := auth.ValidateToken(token, s.jwtSecret)
+	if !ok {
+		return 0, auth.Claims{}, false
+	}
+	userID, err := strconv.ParseInt(claims.Sub, 10, 64)
+	if err != nil {
+		return 0, auth.Claims{}, false
+	}
+	// Only the admin can log in, so only the admin gets live updates.
+	if claims.RoleID != 0 || !s.validateAdminSession(userID, claims) {
+		return 0, auth.Claims{}, false
+	}
+	return userID, claims, true
 }
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, userID int64, claims auth.Claims) {
@@ -229,6 +251,41 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, userID int6
 	if err != nil {
 		return
 	}
+	s.serveAdminConn(conn, userID, claims)
+}
+
+func (s *Server) handleAdminWithMessageAuth(w http.ResponseWriter, r *http.Request) {
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	conn.SetReadLimit(16 * 1024)
+	_ = conn.SetReadDeadline(time.Now().Add(wsAuthTimeout))
+	msgType, payload, err := conn.ReadMessage()
+	if err != nil || msgType != websocket.TextMessage {
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "forbidden"), time.Now().Add(wsWriteWait))
+		_ = conn.Close()
+		return
+	}
+	var authMsg struct {
+		Type  string `json:"type"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(payload, &authMsg); err != nil || authMsg.Type != "auth" {
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "forbidden"), time.Now().Add(wsWriteWait))
+		_ = conn.Close()
+		return
+	}
+	userID, claims, ok := s.authenticateAdminToken(strings.TrimSpace(authMsg.Token))
+	if !ok {
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "forbidden"), time.Now().Add(wsWriteWait))
+		_ = conn.Close()
+		return
+	}
+	s.serveAdminConn(conn, userID, claims)
+}
+
+func (s *Server) serveAdminConn(conn *websocket.Conn, userID int64, claims auth.Claims) {
 	cw := &connWrap{conn: conn}
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
@@ -271,9 +328,6 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	go startKeepalive(cw, done, nil)
 
 	version := r.URL.Query().Get("version")
-	httpVal := parseIntDefault(r.URL.Query().Get("http"), 0)
-	tlsVal := parseIntDefault(r.URL.Query().Get("tls"), 0)
-	socksVal := parseIntDefault(r.URL.Query().Get("socks"), 0)
 
 	s.mu.Lock()
 	if old, ok := s.nodes[nodeID]; ok {
@@ -290,7 +344,7 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	s.byConn[conn] = ns
 	s.mu.Unlock()
 
-	_ = s.repo.UpdateNodeOnline(nodeID, 1, version, httpVal, tlsVal, socksVal)
+	_ = s.repo.UpdateNodeOnline(nodeID, 1, version)
 	s.broadcastStatus(nodeID, 1)
 
 	s.mu.RLock()
@@ -356,9 +410,6 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 					// 广播内层 data 给前端（保持平坦结构兼容性）
 					s.broadcastTyped(nodeID, "metric", string(envelope.Data))
 				}
-				continue
-			case "UpgradeProgress":
-				s.broadcastTyped(nodeID, "upgrade_progress", msg)
 				continue
 			default:
 				// Unknown typed messages still get broadcast so future
@@ -698,14 +749,6 @@ func decryptIfNeeded(payload []byte, crypto *security.AESCrypto, secret string) 
 	return string(plain)
 }
 
-func parseIntDefault(v string, fallback int) int {
-	x, err := strconv.Atoi(v)
-	if err != nil {
-		return fallback
-	}
-	return x
-}
-
 func (s *Server) validateAdminSession(userID int64, claims auth.Claims) bool {
 	if s == nil {
 		return false
@@ -717,7 +760,7 @@ func (s *Server) validateAdminSession(userID int64, claims auth.Claims) bool {
 		return true
 	}
 	state, err := s.getUserAuthState(userID)
-	if err != nil || state == nil || state.Status != 1 || state.RoleID != claims.RoleID || claims.IatMs <= state.PasswordChangedAt {
+	if err != nil || state == nil || state.Status != 1 || state.RoleID != claims.RoleID || claims.IatMs <= state.PasswordChangedAt || state.MustChangePassword {
 		return false
 	}
 	return true

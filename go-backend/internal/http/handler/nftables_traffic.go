@@ -289,7 +289,6 @@ func buildNftCounterDeltas(nodeID int64, samples []forwardCounterSample, oldStat
 func buildNftFlowUploadBatch(deltas []nftTrafficDelta, metas map[int64]repo.FlowUploadForwardMeta) flowUploadBatch {
 	batch := flowUploadBatch{
 		forwardTraffic: make(map[int64]tunnelTrafficDelta),
-		orphanServices: make(map[string]struct{}),
 	}
 	orderedForwardIDs := make([]int64, 0, len(deltas))
 	seenForward := make(map[int64]struct{}, len(deltas))

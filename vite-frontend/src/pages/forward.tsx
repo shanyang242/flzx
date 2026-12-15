@@ -366,7 +366,7 @@ export default function ForwardPage({
     inIp: "",
     remoteAddr: "",
     interfaceName: "",
-    strategy: "fifo",
+    strategy: "round",
     proxyProtocol: 0,
     proxyProtocolReceive: 0,
     proxyProtocolSend: 0,
@@ -875,7 +875,7 @@ export default function ForwardPage({
       inIp: "",
       remoteAddr: "",
       interfaceName: "",
-      strategy: "fifo",
+      strategy: "round",
       proxyProtocol: 0,
       proxyProtocolReceive: 0,
       proxyProtocolSend: 0,
@@ -897,7 +897,7 @@ export default function ForwardPage({
       inIp: forward.listenIp ?? "",
       remoteAddr: forward.remoteAddr.split(",").join("\n"),
       interfaceName: forward.interfaceName || "",
-      strategy: forward.strategy || "fifo",
+      strategy: forward.strategy === "hash" ? "hash" : "round",
       proxyProtocol: forward.proxyProtocol ?? 0,
       proxyProtocolReceive: forward.proxyProtocolReceive ?? 0,
       proxyProtocolSend:
@@ -1077,7 +1077,7 @@ export default function ForwardPage({
             : {}
           : { inIp: form.inIp || undefined }),
         remoteAddr: processedRemoteAddr,
-        strategy: addressCount > 1 ? form.strategy : "fifo",
+        strategy: addressCount > 1 ? form.strategy : "round",
         proxyProtocol: form.proxyProtocolSend,
         proxyProtocolReceive: form.proxyProtocolReceive,
         proxyProtocolSend: form.proxyProtocolSend,
@@ -1667,7 +1667,7 @@ export default function ForwardPage({
               tunnelId: selectedTunnelForImport,
               inPort: portNumber,
               remoteAddr: addresses.join(","),
-              strategy: "fifo",
+              strategy: "round",
             });
 
             if (response.code === 0) {
@@ -1730,14 +1730,11 @@ export default function ForwardPage({
   // 获取策略显示
   const getStrategyDisplay = (strategy: string) => {
     switch (strategy) {
-      case "fifo":
-        return { color: "primary", text: "主备" };
+      case "hash":
+        return { color: "primary", text: "IP 哈希" };
       case "round":
-        return { color: "success", text: "轮询" };
-      case "rand":
-        return { color: "warning", text: "随机" };
       default:
-        return { color: "default", text: "未知" };
+        return { color: "success", text: "轮询" };
     }
   };
 

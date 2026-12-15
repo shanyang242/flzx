@@ -50,16 +50,16 @@ if [ -n "$prev" ]; then
 fi
 
 cat <<EOF
-## 📦 Docker Images
+## Docker 镜像
 
 \`\`\`bash
-# Backend
+# 面板后端
 docker pull $IMAGE_PREFIX/flzx-panel-backend:$VERSION
 
-# Frontend
+# 面板前端
 docker pull $IMAGE_PREFIX/flzx-panel-frontend:$VERSION
 
-# Agent
+# 节点程序
 docker pull $IMAGE_PREFIX/flzx-agent:$VERSION
 \`\`\`
 EOF

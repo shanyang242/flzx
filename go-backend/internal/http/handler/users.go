@@ -125,9 +125,7 @@ func (h *Handler) pauseUserForwardsOnTunnelWithReason(userID, tunnelID int64, re
 		log.Printf("list active forwards user=%d tunnel=%d: %v", userID, tunnelID, err)
 		return
 	}
-	for i := range forwards {
-		h.applyAutoForwardStateLocked(&forwards[i], reason, time.Now().UnixMilli())
-	}
+	h.reconcileAutoForwardsLocked(forwards, &reason, false, false)
 }
 
 func (h *Handler) currentAutoPauseReasonForForward(f *forwardRecord, now int64) (string, error) {
@@ -163,50 +161,136 @@ func (h *Handler) currentAutoPauseReasonForForward(f *forwardRecord, now int64) 
 	return model.ForwardPauseReasonNone, nil
 }
 
-// Persist intent before RPCs. A failed command may already have changed some
-// entries. If eligibility reverses, send the opposite command to every entry
-// and clear the pending marker only after all of them have acknowledged it.
-func (h *Handler) applyAutoForwardStateLocked(f *forwardRecord, reason string, now int64) {
-	if f.PauseReason == model.ForwardPauseReasonManual {
-		return
-	}
-	command, status := "PauseService", 0
-	var err error
-	if reason == model.ForwardPauseReasonNone {
-		if f.PauseReason != model.ForwardPauseReasonQuota && f.PausePending == 0 {
-			return
-		}
-		command, status = "ResumeService", 1
-		if f.ResumePending == 0 {
-			err = h.repo.MarkForwardResumePending(f.ID, now)
-		}
-	} else {
-		if f.Status == 0 && f.PausePending == 0 && f.ResumePending == 0 {
-			return
-		}
-		if f.PausePending == 0 || reason != f.PauseReason {
-			err = h.repo.MarkForwardPausePending(f.ID, reason, now)
-		}
-	}
-	if err == nil {
-		err = h.controlForwardServices(f, command, false)
-	}
-	if err == nil {
-		err = h.repo.UpdateForwardStatusWithReason(f.ID, status, reason, now)
-	}
-	if err != nil {
-		log.Printf("apply %s forward=%d user=%d: %v", command, f.ID, f.UserID, err)
-	}
+type autoForwardReconcilePlan struct {
+	forward *forwardRecord
+	action  forwardControlAction
+	status  int
+	reason  string
+	nodeIDs []int64
+	prepErr error
 }
 
-func (h *Handler) reconcileAutoForwardLocked(f *forwardRecord) {
-	now := time.Now().UnixMilli()
-	reason, err := h.currentAutoPauseReasonForForward(f, now)
-	if err != nil {
-		log.Printf("check forward eligibility id=%d: %v", f.ID, err)
+// Persist intent for every candidate before issuing whole-node KernelApply RPCs,
+// sync each affected node once with the combined desired state, and confirm each
+// forward independently once all of its entry nodes have acknowledged the change.
+// All callers hold quotaControlMu.
+func (h *Handler) reconcileAutoForwardsLocked(forwards []forwardRecord, forcedReason *string, requireResumePending, requirePausePending bool) {
+	if len(forwards) == 0 {
 		return
 	}
-	h.applyAutoForwardStateLocked(f, reason, now)
+	now := time.Now().UnixMilli()
+	plans := make([]autoForwardReconcilePlan, 0, len(forwards))
+	allNodeIDs := make([]int64, 0, len(forwards))
+	seenNodes := make(map[int64]struct{})
+
+	for i := range forwards {
+		cur, err := h.getForwardRecord(forwards[i].ID)
+		if err != nil || cur == nil {
+			continue
+		}
+		if requireResumePending && cur.ResumePending == 0 {
+			continue
+		}
+		if requirePausePending && cur.PausePending == 0 {
+			continue
+		}
+		if cur.PauseReason == model.ForwardPauseReasonManual {
+			continue
+		}
+
+		var reason string
+		if forcedReason != nil {
+			reason = *forcedReason
+		} else {
+			reason, err = h.currentAutoPauseReasonForForward(cur, now)
+			if err != nil {
+				log.Printf("check forward eligibility id=%d: %v", cur.ID, err)
+				continue
+			}
+		}
+
+		action, status := forwardActionPause, 0
+		var prepErr error
+		if reason == model.ForwardPauseReasonNone {
+			if cur.PauseReason != model.ForwardPauseReasonQuota && cur.PausePending == 0 && cur.ResumePending == 0 {
+				continue
+			}
+			action, status = forwardActionResume, 1
+			if cur.ResumePending == 0 {
+				if err := h.repo.MarkForwardResumePending(cur.ID, now); err != nil {
+					log.Printf("apply %s forward=%d user=%d: %v", action, cur.ID, cur.UserID, err)
+					continue
+				}
+			}
+			if _, err := h.prepareForwardForRuntime(cur); err != nil {
+				prepErr = err
+			}
+		} else {
+			if cur.Status == 0 && cur.PausePending == 0 && cur.ResumePending == 0 {
+				continue
+			}
+			if cur.PausePending == 0 || reason != cur.PauseReason {
+				if err := h.repo.MarkForwardPausePending(cur.ID, reason, now); err != nil {
+					log.Printf("apply %s forward=%d user=%d: %v", action, cur.ID, cur.UserID, err)
+					continue
+				}
+			}
+		}
+
+		ports, err := h.listForwardPorts(cur.ID)
+		if err != nil {
+			log.Printf("apply %s forward=%d user=%d: %v", action, cur.ID, cur.UserID, err)
+			continue
+		}
+		nodeIDs := forwardPortNodeIDs(ports)
+		for _, nid := range nodeIDs {
+			if _, ok := seenNodes[nid]; !ok {
+				seenNodes[nid] = struct{}{}
+				allNodeIDs = append(allNodeIDs, nid)
+			}
+		}
+		plans = append(plans, autoForwardReconcilePlan{
+			forward: cur,
+			action:  action,
+			status:  status,
+			reason:  reason,
+			nodeIDs: nodeIDs,
+			prepErr: prepErr,
+		})
+	}
+	if len(plans) == 0 {
+		return
+	}
+
+	nodeErrors := make(map[int64]error, len(allNodeIDs))
+	for _, nodeID := range allNodeIDs {
+		warning, _, err := h.syncSingleRealmNode(nodeID, realmRenderOptions{})
+		if err != nil {
+			nodeErrors[nodeID] = err
+		} else if warning != "" {
+			nodeErrors[nodeID] = errors.New(warning)
+		}
+	}
+
+	for _, plan := range plans {
+		if plan.prepErr != nil {
+			log.Printf("apply %s forward=%d user=%d: %v", plan.action, plan.forward.ID, plan.forward.UserID, plan.prepErr)
+			continue
+		}
+		var failures []error
+		for _, nid := range plan.nodeIDs {
+			if err := nodeErrors[nid]; err != nil {
+				failures = append(failures, err)
+			}
+		}
+		if len(failures) > 0 {
+			log.Printf("apply %s forward=%d user=%d: %v", plan.action, plan.forward.ID, plan.forward.UserID, errors.Join(failures...))
+			continue
+		}
+		if err := h.repo.UpdateForwardStatusWithReason(plan.forward.ID, plan.status, plan.reason, now); err != nil {
+			log.Printf("apply %s forward=%d user=%d: %v", plan.action, plan.forward.ID, plan.forward.UserID, err)
+		}
+	}
 }
 
 func (h *Handler) retryPendingPauseForwards() {
@@ -232,14 +316,12 @@ func (h *Handler) retryPendingForwards(resume bool) {
 		log.Printf("list pending forwards: %v", err)
 		return
 	}
-	for _, f := range pending {
-		h.quotaControlMu.Lock()
-		cur, err := h.getForwardRecord(f.ID)
-		if err == nil && cur != nil && ((resume && cur.ResumePending != 0) || (!resume && cur.PausePending != 0)) {
-			h.reconcileAutoForwardLocked(cur)
-		}
-		h.quotaControlMu.Unlock()
+	if len(pending) == 0 {
+		return
 	}
+	h.quotaControlMu.Lock()
+	defer h.quotaControlMu.Unlock()
+	h.reconcileAutoForwardsLocked(pending, nil, resume, !resume)
 }
 
 func userPauseReason(u *model.User, nowMs int64) string {
@@ -310,19 +392,49 @@ func (h *Handler) pauseExpiredUsersForwards(nowMs int64) {
 	}
 }
 
-func (h *Handler) deleteUserForwards(userID int64) {
-	if h == nil || h.repo == nil || userID <= 0 {
-		return
-	}
-	forwards, err := h.repo.ListForwardsByUser(userID)
+func (h *Handler) deleteUserAndForwards(userID int64) ([]int64, error) {
+	h.quotaControlMu.Lock()
+	defer h.quotaControlMu.Unlock()
+	h.forwardPortMu.Lock()
+	defer h.forwardPortMu.Unlock()
+
+	// Block creation between the quota check and insert. Reserve existing
+	// rules so a concurrent edit cannot put ports back after the deletion.
+	ids, err := h.repo.ListForwardIDsByUser(userID)
 	if err != nil {
-		log.Printf("list user forwards for delete failed user_id=%d err=%v", userID, err)
-		return
+		return nil, err
 	}
-	for i := range forwards {
-		f := &forwards[i]
-		_ = h.controlForwardServices(f, "DeleteService", true)
-		_ = h.deleteForwardByID(f.ID)
+	for _, id := range ids {
+		if !h.beginForwardSave(id) {
+			return nil, errForwardSaveBusy
+		}
+		defer h.finishForwardSave(id)
+	}
+	return h.repo.DeleteUserCascade(userID)
+}
+
+// Cleanup is durable at this point. Give healthy nodes a chance to ACK now
+// without making the HTTP response wait through multiple agent timeouts.
+func (h *Handler) flushDeletedUserNodes(nodeIDs []int64) bool {
+	if len(nodeIDs) == 0 {
+		return true
+	}
+	done := make(chan bool, 1)
+	go func() {
+		complete := true
+		for _, nodeID := range nodeIDs {
+			if err := h.flushForwardCleanups(nodeID); err != nil {
+				complete = false
+				log.Printf("user deletion cleanup pending node=%d err=%v", nodeID, err)
+			}
+		}
+		done <- complete
+	}()
+	select {
+	case complete := <-done:
+		return complete
+	case <-time.After(5 * time.Second):
+		return false
 	}
 }
 
@@ -483,7 +595,7 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	flow, flowMiB := normalizeUserFlowQuota(req.Flow, req.FlowMiB)
 	now := time.Now().UnixMilli()
-	userID, err := h.repo.CreateUser(username, pwdHash, 1, req.ExpTime, flow, req.FlowResetTime, req.Num, status, 0, now, flowMiB)
+	userID, err := h.repo.CreateUser(username, pwdHash, 1, req.ExpTime, flow, req.FlowResetTime, req.Num, status, now, flowMiB)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -619,11 +731,15 @@ func (h *Handler) userDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("不能删除管理员账号"))
 		return
 	}
-	h.quotaControlMu.Lock()
-	h.deleteUserForwards(id)
-	h.quotaControlMu.Unlock()
-	if err := h.repo.DeleteUserCascade(id); err != nil {
+	nodeIDs, err := h.deleteUserAndForwards(id)
+	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
+	}
+	if !h.flushDeletedUserNodes(nodeIDs) {
+		response.WriteJSON(w, response.OK(map[string]any{
+			"warnings": []string{"用户已删除，部分服务器的转发监听尚未清理，系统将自动重试。"},
+		}))
 		return
 	}
 	response.WriteJSON(w, response.OKEmpty())

@@ -271,9 +271,6 @@ async function answer(config: InternalAxiosRequestConfig) {
           forwardCount: idx === 0 ? 1 : 0,
           flowResetTime: userInfo.flowResetTime ?? 1,
           expTime: userInfo.expTime ?? 0,
-          speedId: idx === 0 ? 1 : null,
-          speedLimitName: idx === 0 ? "100 Mbps" : null,
-          speed: idx === 0 ? 100 : null,
           overQuota: false,
           expired: false,
         }));

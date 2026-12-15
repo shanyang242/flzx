@@ -163,14 +163,14 @@ func TestDeletedAgentIsUninstalledWhenItReconnects(t *testing.T) {
 				server.ServeHTTP(w, req)
 			}))
 			t.Cleanup(ts.Close)
-			url := "ws" + strings.TrimPrefix(ts.URL, "http") + "?type=1&secret="
-			if _, resp, err := websocket.DefaultDialer.Dial(url+"unknown-secret", nil); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+			wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "?type=1"
+			if _, resp, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"X-Node-Secret": {"unknown-secret"}}); err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
 				t.Fatalf("unknown secrets must still be refused: %v", err)
 			}
 			<-done
 			done = make(chan struct{})
 
-			conn, _, err := websocket.DefaultDialer.Dial(url+secret, nil)
+			conn, _, err := websocket.DefaultDialer.Dial(wsURL, http.Header{"X-Node-Secret": {secret}})
 			if err != nil {
 				t.Fatal(err)
 			}

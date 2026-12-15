@@ -4,7 +4,7 @@ layout: home
 hero:
   name: FLZX
   text: 轻量多用户流量转发面板
-  tagline: 0.0.2。使用 Go、SQLite 和 React 管理服务器、隧道、转发规则、用户配额与限速。
+  tagline: FLZX 0.0.3 使用 Realm 管理 TCP 与 UDP 转发，支持多入口、流量统计和用户配额。
   actions:
     - theme: brand
       text: 快速上手
@@ -17,12 +17,12 @@ hero:
       link: https://github.com/shanyang242/flzx
 
 features:
-  - title: 端口与隧道转发
-    details: 管理 TCP / UDP 转发、入口与出口、多跳线路；默认使用 GOST，端口转发可选择 realm。
+  - title: 纯净 realm 端口转发
+    details: 全面采用 realm 内核承载 TCP / UDP 单跳端口转发，支持多入口、多目标轮询/IP 哈希负载均衡与 PROXY Protocol。
   - title: 多用户与独立配额
     details: 为普通用户分配可用隧道、流量、到期时间、规则数和每月重置日，并为单条隧道设置独立权限。
-  - title: 限速与流量统计
-    details: 管理 Mbps 限速规则和隧道授权绑定，设置计费方式、流量倍率并查看用量。
+  - title: nftables 流量统计
+    details: 通过节点侧 nftables（inet flzx_kernel）按端口统计流量，支持单/双向计费模式、流量倍率与超额自动停用/重置恢复。
   - title: 两个面板容器
-    details: Go 后端使用 SQLite，前端由 Nginx 提供服务；面板和节点镜像支持 Linux AMD64 / ARM64。
+    details: Go 后端使用 SQLite，前端由 Nginx 提供服务；面板和节点镜像支持 Linux AMD64 / ARM64，节点预装校验版 realm。
 ---

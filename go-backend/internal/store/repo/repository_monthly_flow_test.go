@@ -14,7 +14,7 @@ func TestMonthlyFlowCatchUpIsIdempotentAndPreservesLegacyUsage(t *testing.T) {
 	}
 	defer r.Close()
 	joined := time.Date(2026, 1, 15, 12, 0, 0, 0, time.UTC)
-	id, err := r.CreateUser("cycle-user", "x", 1, 0, 100, 31, 100, 1, 0, joined.UnixMilli())
+	id, err := r.CreateUser("cycle-user", "x", 1, 0, 100, 31, 100, 1, joined.UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestMonthlyFlowRollsBeforeNewUsage(t *testing.T) {
 	defer r.Close()
 	now := time.Now()
 	day := int64(now.Day())
-	id, err := r.CreateUser("missed-job", "x", 1, 0, 100, day, 10, 1, 0, now.AddDate(0, -2, 0).UnixMilli())
+	id, err := r.CreateUser("missed-job", "x", 1, 0, 100, day, 10, 1, now.AddDate(0, -2, 0).UnixMilli())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestMonthlyFlowRollMarksOnlyQuotaPausedForwardsResumePending(t *testing.T) 
 	defer r.Close()
 	now := time.Date(2026, 12, 1, 0, 0, 5, 0, time.UTC)
 	prev := now.AddDate(0, -1, 0).UnixMilli()
-	uid, err := r.CreateUser("reset-user", "x", 1, 0, 100, 1, 10, 1, 0, prev)
+	uid, err := r.CreateUser("reset-user", "x", 1, 0, 100, 1, 10, 1, prev)
 	if err != nil {
 		t.Fatal(err)
 	}

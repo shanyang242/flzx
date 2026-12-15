@@ -25,9 +25,7 @@ export interface Node {
   hostArch?: string;
   hostCpuName?: string;
   hostVirtualization?: string;
-  http?: number; // 0 关 1 开
-  tls?: number; // 0 关 1 开
-  socks?: number; // 0 关 1 开
+  nftError?: string;
   status: number;
   connectionStatus: "online" | "offline";
   systemInfo?: NodeSystemInfo | null;
@@ -48,9 +46,6 @@ export interface NodeForm {
   udpListenAddr: string;
   interfaceName: string;
   extraIPs: string;
-  http: number; // 0 关 1 开
-  tls: number; // 0 关 1 开
-  socks: number; // 0 关 1 开
 }
 
 export type NodeExpiryState =

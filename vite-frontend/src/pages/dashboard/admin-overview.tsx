@@ -266,26 +266,14 @@ export function AdminOverview() {
   const online = nodes.filter((n) => n.status === 1).length;
   const activeForwards = forwards.filter((f) => f.status === 1);
   const pausedForwards = forwards.length - activeForwards.length;
-  const realmTunnelCount = tunnels.filter(
-    (tun) => tun.engine === "realm",
-  ).length;
   const tunnelCountByNode = new Map<number, number>();
 
   for (const tun of tunnels) {
     const seen = new Set<number>();
 
     if (tun.entryNodeId) seen.add(tun.entryNodeId);
-    if (tun.exitNodeId) seen.add(tun.exitNodeId);
     for (const item of tun.inNodeId ?? []) {
       if (item.nodeId) seen.add(item.nodeId);
-    }
-    for (const item of tun.outNodeId ?? []) {
-      if (item.nodeId) seen.add(item.nodeId);
-    }
-    for (const hop of tun.chainNodes ?? []) {
-      for (const item of hop) {
-        if (item.nodeId) seen.add(item.nodeId);
-      }
     }
     for (const nodeId of seen) {
       tunnelCountByNode.set(nodeId, (tunnelCountByNode.get(nodeId) ?? 0) + 1);
@@ -520,13 +508,7 @@ export function AdminOverview() {
           onPress={() => navigate("/node")}
         />
         <MetricCell
-          foot={
-            tunnels.length === 0
-              ? t("还没有隧道")
-              : realmTunnelCount > 0
-                ? `gost ${tunnels.length - realmTunnelCount} · realm ${realmTunnelCount}`
-                : t("全部运行中")
-          }
+          foot={tunnels.length === 0 ? t("还没有隧道") : t("全部运行中")}
           footTone={tunnels.length > 0 ? "success" : undefined}
           icon={<GitBranch className="h-3.5 w-3.5" />}
           label={t("隧道")}

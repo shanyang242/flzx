@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -193,32 +192,27 @@ func (h *Handler) resumeUserPausedForwardsOnTunnel(userID, tunnelID int64) {
 		log.Printf("list quota-paused forwards user=%d tunnel=%d: %v", userID, tunnelID, err)
 		return
 	}
-	for i := range forwards {
-		h.reconcileAutoForwardLocked(&forwards[i])
-	}
+	h.reconcileAutoForwardsLocked(forwards, nil, false, false)
 }
 
 type userTunnelPermissionView struct {
-	ID             int64   `json:"id"`
-	UserID         int64   `json:"userId"`
-	TunnelID       int64   `json:"tunnelId"`
-	TunnelName     string  `json:"tunnelName"`
-	Status         int     `json:"status"`
-	TunnelFlow     int     `json:"tunnelFlow"`
-	Flow           int64   `json:"flow"`
-	FlowMiB        int64   `json:"flowMiB"`
-	FlowLimitBytes int64   `json:"flowLimitBytes"`
-	InFlow         int64   `json:"inFlow"`
-	OutFlow        int64   `json:"outFlow"`
-	Num            int     `json:"num"`
-	ForwardCount   int64   `json:"forwardCount"`
-	FlowResetTime  int64   `json:"flowResetTime"`
-	ExpTime        int64   `json:"expTime"`
-	SpeedID        *int64  `json:"speedId"`
-	SpeedLimitName *string `json:"speedLimitName"`
-	Speed          *int64  `json:"speed"`
-	OverQuota      bool    `json:"overQuota"`
-	Expired        bool    `json:"expired"`
+	ID             int64  `json:"id"`
+	UserID         int64  `json:"userId"`
+	TunnelID       int64  `json:"tunnelId"`
+	TunnelName     string `json:"tunnelName"`
+	Status         int    `json:"status"`
+	TunnelFlow     int    `json:"tunnelFlow"`
+	Flow           int64  `json:"flow"`
+	FlowMiB        int64  `json:"flowMiB"`
+	FlowLimitBytes int64  `json:"flowLimitBytes"`
+	InFlow         int64  `json:"inFlow"`
+	OutFlow        int64  `json:"outFlow"`
+	Num            int    `json:"num"`
+	ForwardCount   int64  `json:"forwardCount"`
+	FlowResetTime  int64  `json:"flowResetTime"`
+	ExpTime        int64  `json:"expTime"`
+	OverQuota      bool   `json:"overQuota"`
+	Expired        bool   `json:"expired"`
 }
 
 func buildUserTunnelPermissionViews(rows []model.UserTunnelDetail, fwdCounts map[int64]int64, nowMs int64) []userTunnelPermissionView {
@@ -227,21 +221,6 @@ func buildUserTunnelPermissionViews(rows []model.UserTunnelDetail, fwdCounts map
 		row := &rows[i]
 		limitBytes := userTunnelDetailFlowLimitBytes(row)
 		used := row.InFlow + row.OutFlow
-		var speedID *int64
-		if row.SpeedID.Valid && row.SpeedID.Int64 > 0 {
-			v := row.SpeedID.Int64
-			speedID = &v
-		}
-		var speedLimitName *string
-		if row.SpeedLimit.Valid && row.SpeedLimit.String != "" {
-			s := row.SpeedLimit.String
-			speedLimitName = &s
-		}
-		var speedVal *int64
-		if row.Speed.Valid && row.Speed.Int64 > 0 {
-			s := row.Speed.Int64
-			speedVal = &s
-		}
 		items = append(items, userTunnelPermissionView{
 			ID:             row.ID,
 			UserID:         row.UserID,
@@ -258,9 +237,6 @@ func buildUserTunnelPermissionViews(rows []model.UserTunnelDetail, fwdCounts map
 			ForwardCount:   fwdCounts[row.TunnelID],
 			FlowResetTime:  row.FlowResetTime,
 			ExpTime:        row.ExpTime,
-			SpeedID:        speedID,
-			SpeedLimitName: speedLimitName,
-			Speed:          speedVal,
 			OverQuota:      limitBytes > 0 && used >= limitBytes,
 			Expired:        row.ExpTime > 0 && row.ExpTime <= nowMs,
 		})
@@ -273,26 +249,24 @@ type userTunnelListRequest struct {
 }
 
 type userTunnelAssignRequest struct {
-	UserID        int64  `json:"userId"`
-	TunnelID      int64  `json:"tunnelId"`
-	Flow          int64  `json:"flow"`
-	FlowMiB       int64  `json:"flowMiB"`
-	Num           int    `json:"num"`
-	ExpTime       int64  `json:"expTime"`
-	FlowResetTime int64  `json:"flowResetTime"`
-	SpeedID       *int64 `json:"speedId"`
-	Status        *int   `json:"status"`
+	UserID        int64 `json:"userId"`
+	TunnelID      int64 `json:"tunnelId"`
+	Flow          int64 `json:"flow"`
+	FlowMiB       int64 `json:"flowMiB"`
+	Num           int   `json:"num"`
+	ExpTime       int64 `json:"expTime"`
+	FlowResetTime int64 `json:"flowResetTime"`
+	Status        *int  `json:"status"`
 }
 
 type userTunnelUpdateRequest struct {
-	ID            int64  `json:"id"`
-	Flow          int64  `json:"flow"`
-	FlowMiB       int64  `json:"flowMiB"`
-	Num           int    `json:"num"`
-	ExpTime       int64  `json:"expTime"`
-	FlowResetTime int64  `json:"flowResetTime"`
-	SpeedID       *int64 `json:"speedId"`
-	Status        *int   `json:"status"`
+	ID            int64 `json:"id"`
+	Flow          int64 `json:"flow"`
+	FlowMiB       int64 `json:"flowMiB"`
+	Num           int   `json:"num"`
+	ExpTime       int64 `json:"expTime"`
+	FlowResetTime int64 `json:"flowResetTime"`
+	Status        *int  `json:"status"`
 }
 
 type userTunnelRemoveRequest struct {
@@ -379,19 +353,6 @@ func (h *Handler) userTunnelAssign(w http.ResponseWriter, r *http.Request) {
 	if req.ExpTime < 0 {
 		req.ExpTime = 0
 	}
-	var speedID sql.NullInt64
-	if req.SpeedID != nil && *req.SpeedID > 0 {
-		exists, slErr := h.repo.SpeedLimitExists(*req.SpeedID)
-		if slErr != nil {
-			response.WriteJSON(w, response.Err(-2, slErr.Error()))
-			return
-		}
-		if !exists {
-			response.WriteJSON(w, response.ErrDefault("指定的限速规则不存在"))
-			return
-		}
-		speedID = sql.NullInt64{Int64: *req.SpeedID, Valid: true}
-	}
 	status := 1
 	if req.Status != nil && *req.Status == 0 {
 		status = 0
@@ -401,7 +362,6 @@ func (h *Handler) userTunnelAssign(w http.ResponseWriter, r *http.Request) {
 	ut := &model.UserTunnel{
 		UserID:        req.UserID,
 		TunnelID:      req.TunnelID,
-		SpeedID:       speedID,
 		Num:           req.Num,
 		Flow:          flow,
 		FlowMiB:       flowMiB,
@@ -453,19 +413,6 @@ func (h *Handler) userTunnelUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.ExpTime < 0 {
 		req.ExpTime = 0
 	}
-	var speedID sql.NullInt64
-	if req.SpeedID != nil && *req.SpeedID > 0 {
-		exists, slErr := h.repo.SpeedLimitExists(*req.SpeedID)
-		if slErr != nil {
-			response.WriteJSON(w, response.Err(-2, slErr.Error()))
-			return
-		}
-		if !exists {
-			response.WriteJSON(w, response.ErrDefault("指定的限速规则不存在"))
-			return
-		}
-		speedID = sql.NullInt64{Int64: *req.SpeedID, Valid: true}
-	}
 	status := existing.Status
 	if req.Status != nil {
 		if *req.Status == 0 {
@@ -475,7 +422,7 @@ func (h *Handler) userTunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	flow, flowMiB := normalizeUserFlowQuota(req.Flow, req.FlowMiB)
-	if err := h.repo.UpdateUserTunnel(existing.ID, flow, flowMiB, req.FlowResetTime, req.ExpTime, req.Num, status, speedID); err != nil {
+	if err := h.repo.UpdateUserTunnel(existing.ID, flow, flowMiB, req.FlowResetTime, req.ExpTime, req.Num, status); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
@@ -486,7 +433,6 @@ func (h *Handler) userTunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UnixMilli()
-	speedChanged := existing.SpeedID.Valid != updated.SpeedID.Valid || existing.SpeedID.Int64 != updated.SpeedID.Int64
 
 	if reason := userTunnelPauseReason(updated, now); reason != model.ForwardPauseReasonNone {
 		h.quotaControlMu.Lock()
@@ -494,26 +440,6 @@ func (h *Handler) userTunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		h.quotaControlMu.Unlock()
 	}
 
-	warnings := make([]string, 0)
-	if speedChanged && h.wsServer != nil {
-		forwards, listErr := h.repo.ListForwardsByUserTunnel(updated.UserID, updated.TunnelID)
-		if listErr != nil {
-			warnings = append(warnings, fmt.Sprintf("查询关联转发失败: %v", listErr))
-		} else {
-			for i := range forwards {
-				f := &forwards[i]
-				wList, syncErr := h.syncForwardServicesWithWarnings(f, "UpdateService", true)
-				warnings = append(warnings, wList...)
-				if syncErr != nil {
-					warnings = append(warnings, fmt.Sprintf("转发 %s 同步限速失败: %v", f.Name, syncErr))
-				}
-			}
-		}
-	}
-	if len(warnings) > 0 {
-		response.WriteJSON(w, response.OK(map[string]interface{}{"warnings": warnings}))
-		return
-	}
 	response.WriteJSON(w, response.OKEmpty())
 }
 

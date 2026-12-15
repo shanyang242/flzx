@@ -69,7 +69,7 @@ func TestStatisticsFlowRecordsHourlyBucketsAndPrunes(t *testing.T) {
 	}
 
 	// DeleteUserCascade cleans up statistics_flow rows for that user.
-	if err := r.DeleteUserCascade(2); err != nil {
+	if _, err := r.DeleteUserCascade(2); err != nil {
 		t.Fatalf("DeleteUserCascade: %v", err)
 	}
 	afterDelete, err := r.ListStatisticsFlowsSince(0)

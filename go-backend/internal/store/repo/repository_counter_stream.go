@@ -56,7 +56,11 @@ func (r *Repository) ApplyCounterSnapshot(nodeID int64, source string, sequence 
 		if err := apply(tx); err != nil {
 			return err
 		}
-		if err := tx.db.Model(row).Updates(map[string]any{"applied": sequence, "epoch": epoch}).Error; err != nil {
+		updates := map[string]any{"applied": sequence}
+		if epoch != "" {
+			updates["epoch"] = epoch
+		}
+		if err := tx.db.Model(row).Updates(updates).Error; err != nil {
 			return err
 		}
 		applied = true

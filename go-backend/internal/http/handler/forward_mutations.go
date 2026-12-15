@@ -15,6 +15,20 @@ import (
 	"go-backend/internal/store/repo"
 )
 
+func normalizeForwardStrategy(raw string, fallback string) (string, error) {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	if s == "" {
+		if fallback == "" {
+			return "round", nil
+		}
+		return fallback, nil
+	}
+	if s != "round" && s != "hash" {
+		return "", errors.New("负载均衡策略仅支持 round 或 hash")
+	}
+	return s, nil
+}
+
 // Only an omitted port, a blank value, null or zero may request the default.
 func parseForwardPort(raw any) (int, error) {
 	s := asString(raw)
@@ -95,7 +109,11 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 	proxyProtocol := asInt(req["proxyProtocol"], 0)
 	proxyProtocolReceive := asInt(req["proxyProtocolReceive"], 0)
 	proxyProtocolSend := asInt(req["proxyProtocolSend"], proxyProtocol)
-	strategy := defaultString(asString(req["strategy"]), "fifo")
+	strategy, err := normalizeForwardStrategy(asString(req["strategy"]), "round")
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 
 	var (
 		forwardID  int64
@@ -159,12 +177,10 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	syncWarnings, err := h.syncForwardServicesWithWarnings(createdForward, "UpdateService", true)
+	syncWarnings, err := h.syncForwardServicesWithWarnings(createdForward)
 	if err != nil {
 		_ = h.deleteForwardByID(forwardID)
-		if tunnelIsRealm(tunnel) && len(entryNodes) > 1 {
-			_, _ = h.syncRealmNodes(entryNodes, nil)
-		}
+		_ = h.syncRealmNodesBestEffort(entryNodes, realmRenderOptions{})
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
@@ -266,9 +282,10 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	strategy := strings.TrimSpace(asString(req["strategy"]))
-	if strategy == "" {
-		strategy = forward.Strategy
+	strategy, err := normalizeForwardStrategy(asString(req["strategy"]), forward.Strategy)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
 	}
 	hasInIP := false
 	inIp := ""
@@ -410,12 +427,8 @@ func (h *Handler) forwardDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if err := h.controlForwardServices(forward, "DeleteService", true); err != nil {
+	if err := h.deleteForwardWithControl(forward); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	if err := h.deleteForwardByID(id); err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
 	response.WriteJSON(w, response.OKEmpty())
@@ -426,8 +439,7 @@ func (h *Handler) forwardForceDelete(w http.ResponseWriter, r *http.Request) {
 	if id <= 0 {
 		return
 	}
-	forward, _, _, err := h.resolveForwardAccess(r, id)
-	if err != nil {
+	if _, _, _, err := h.resolveForwardAccess(r, id); err != nil {
 		if errors.Is(err, errForwardNotFound) {
 			response.WriteJSON(w, response.ErrDefault("转发不存在"))
 			return
@@ -443,11 +455,9 @@ func (h *Handler) forwardForceDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if tunnel, err := h.getTunnelRecord(forward.TunnelID); err == nil && tunnelIsRealm(tunnel) {
-		// realm renders from the database: the forward drops out on the
-		// next apply, now or when the node reconnects.
-		_, _ = h.syncRealmNodes(forwardPortNodeIDs(oldPorts), nil)
-	}
+	// realm renders from the database: the forward drops out on the
+	// next apply, now or when the node reconnects.
+	_ = h.syncRealmNodesBestEffort(forwardPortNodeIDs(oldPorts), realmRenderOptions{})
 	response.WriteJSON(w, response.OKEmpty())
 }
 
@@ -467,11 +477,7 @@ func (h *Handler) forwardPause(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if err := h.controlForwardServices(forward, "PauseService", false); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	if err := h.repo.SetManualForwardStatus(forward.UserID, id, 0, time.Now().UnixMilli()); err != nil {
+	if err := h.applyManualForwardStatusChange(forward, 0, time.Now().UnixMilli()); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
@@ -514,16 +520,21 @@ func (h *Handler) forwardResume(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	tunnel, err := h.getTunnelRecord(forward.TunnelID)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault("隧道不存在"))
+		return
+	}
+	if tunnel.Status != 1 {
+		response.WriteJSON(w, response.ErrDefault("隧道已禁用，无法恢复转发"))
+		return
+	}
 	if err := h.checkUserForwardQuotaForResume(forward.UserID, actorRole, forward.TunnelID); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	now := time.Now().UnixMilli()
-	if err := h.controlForwardServices(forward, "ResumeService", false); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	if err := h.repo.SetManualForwardStatus(forward.UserID, id, 1, now); err != nil {
+	if err := h.applyManualForwardStatusChange(forward, 1, now); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
@@ -602,12 +613,7 @@ func (h *Handler) forwardBatchDelete(w http.ResponseWriter, r *http.Request) {
 			failures = appendBatchFailure(failures, id, "", accessErr)
 			continue
 		}
-		if err := h.controlForwardServices(forward, "DeleteService", true); err != nil {
-			f++
-			failures = appendBatchFailure(failures, id, forward.Name, err)
-			continue
-		}
-		if err := h.deleteForwardByID(id); err != nil {
+		if err := h.deleteForwardWithControl(forward); err != nil {
 			f++
 			failures = appendBatchFailure(failures, id, forward.Name, err)
 			continue
@@ -639,17 +645,12 @@ func (h *Handler) forwardBatchPause(w http.ResponseWriter, r *http.Request) {
 			failures = appendBatchFailure(failures, id, "", accessErr)
 			continue
 		}
-		if err := h.controlForwardServices(forward, "PauseService", false); err != nil {
+		if err := h.applyManualForwardStatusChange(forward, 0, time.Now().UnixMilli()); err != nil {
 			f++
 			failures = appendBatchFailure(failures, id, forward.Name, err)
 			continue
 		}
-		if err := h.repo.SetManualForwardStatus(forward.UserID, id, 0, time.Now().UnixMilli()); err != nil {
-			f++
-			failures = appendBatchFailure(failures, id, forward.Name, err)
-		} else {
-			s++
-		}
+		s++
 	}
 	response.WriteJSON(w, response.OK(batchOperationResult{SuccessCount: s, FailCount: f, Failures: failures}))
 }
@@ -677,22 +678,28 @@ func (h *Handler) forwardBatchResume(w http.ResponseWriter, r *http.Request) {
 			failures = appendBatchFailure(failures, id, "", accessErr)
 			continue
 		}
+		tunnel, tunnelErr := h.getTunnelRecord(forward.TunnelID)
+		if tunnelErr != nil {
+			f++
+			failures = appendBatchFailure(failures, id, forward.Name, errors.New("隧道不存在"))
+			continue
+		}
+		if tunnel.Status != 1 {
+			f++
+			failures = appendBatchFailure(failures, id, forward.Name, errors.New("隧道已禁用，无法恢复转发"))
+			continue
+		}
 		if quotaErr := h.checkUserForwardQuotaForResume(forward.UserID, actorRole, forward.TunnelID); quotaErr != nil {
 			f++
 			failures = appendBatchFailure(failures, id, forward.Name, quotaErr)
 			continue
 		}
-		if err := h.controlForwardServices(forward, "ResumeService", false); err != nil {
+		if err := h.applyManualForwardStatusChange(forward, 1, now); err != nil {
 			f++
 			failures = appendBatchFailure(failures, id, forward.Name, err)
 			continue
 		}
-		if err := h.repo.SetManualForwardStatus(forward.UserID, id, 1, now); err != nil {
-			f++
-			failures = appendBatchFailure(failures, id, forward.Name, err)
-		} else {
-			s++
-		}
+		s++
 	}
 	response.WriteJSON(w, response.OK(batchOperationResult{SuccessCount: s, FailCount: f, Failures: failures}))
 }
@@ -717,7 +724,7 @@ func (h *Handler) forwardBatchRedeploy(w http.ResponseWriter, r *http.Request) {
 			failures = appendBatchFailure(failures, id, "", accessErr)
 			continue
 		}
-		if err := h.syncForwardServices(forward, "UpdateService", true); err != nil {
+		if err := h.syncForwardServices(forward); err != nil {
 			f++
 			failures = appendBatchFailure(failures, id, forward.Name, err)
 		} else {
@@ -917,25 +924,30 @@ func (h *Handler) deployForwardChange(old *forwardRecord, oldPorts []forwardPort
 	if err != nil {
 		return nil, err
 	}
-	var warnings []string
-	cleanup := func(ids []int64) {
-		for _, id := range ids {
-			if err := h.flushForwardCleanups(id); err != nil {
-				warnings = append(warnings, fmt.Sprintf("服务器 %s 旧监听等待清理，稍后重试。%v", h.nodeLabel(id), err))
-			}
+	// Snapshot any pending cleanup IDs on kept nodes before syncing realm so
+	// we can acknowledge them once the full node render succeeds without
+	// clearing rows queued concurrently during the RPC.
+	keptLastID := make(map[int64]int64, len(kept))
+	for _, id := range kept {
+		if rows, err := h.repo.PendingForwardCleanups(id); err == nil && len(rows) > 0 {
+			keptLastID[id] = rows[len(rows)-1].ID
 		}
 	}
-	// Shared nodes need the old listeners released before the same port is rebound.
-	if len(kept) > 0 {
-		cleanup(kept)
-		time.Sleep(tunnelServiceBindRetryDelay)
-	}
-	syncWarnings, err := h.syncForwardServicesWithWarnings(updated, "UpdateService", true, oldPorts...)
+	syncWarnings, err := h.syncForwardServicesWithWarnings(updated)
 	if err != nil {
 		return nil, err
 	}
-	warnings = append(warnings, syncWarnings...)
-	cleanup(removed)
+	warnings := append([]string(nil), syncWarnings...)
+	if len(syncWarnings) == 0 {
+		for id, lastID := range keptLastID {
+			_ = h.repo.FinishForwardCleanups(id, lastID)
+		}
+	}
+	for _, id := range removed {
+		if err := h.flushForwardCleanups(id); err != nil {
+			warnings = append(warnings, fmt.Sprintf("服务器 %s 旧监听等待清理，稍后重试。%v", h.nodeLabel(id), err))
+		}
+	}
 	return warnings, nil
 }
 
@@ -980,7 +992,7 @@ func (h *Handler) rollbackForwardMutationWithSlotRelease(oldForward *forwardReco
 			if err := tx.RollbackForwardFields(
 				oldForward.ID, oldForward.UserID, oldForward.UserName, oldForward.Name,
 				oldForward.TunnelID, oldForward.RemoteAddr, oldForward.Strategy, current.Status,
-				oldForward.SpeedID, oldForward.MaxConn, oldForward.IPMaxConn, oldForward.IPSpeedID, oldForward.ProxyProtocol, oldForward.ProxyProtocolReceive, oldForward.ProxyProtocolSend,
+				oldForward.ProxyProtocol, oldForward.ProxyProtocolReceive, oldForward.ProxyProtocolSend,
 				time.Now().UnixMilli(),
 			); err != nil {
 				return err
@@ -1005,8 +1017,11 @@ func (h *Handler) rollbackForwardMutationWithSlotRelease(oldForward *forwardReco
 		h.cleanupNodeForwards(id)
 	}
 	if restored, err := h.getForwardRecord(oldForward.ID); err == nil {
-		if err := h.syncForwardServices(restored, "UpdateService", true); err != nil {
-			log.Printf("restore forward %d: %v", restored.ID, err)
+		ports, pErr := h.listForwardPorts(restored.ID)
+		if pErr == nil {
+			if err := h.syncRealmNodesBestEffort(forwardPortNodeIDs(ports), realmRenderOptions{}); err != nil {
+				log.Printf("restore forward %d: %v", restored.ID, err)
+			}
 		}
 	}
 }
@@ -1058,15 +1073,12 @@ func checkForwardPortAvailability(r *repo.Repository, node *nodeRecord, port int
 	if r == nil || node == nil || port <= 0 {
 		return nil
 	}
-	used, err := r.NodePortOccupancy(node.ID, port, currentForwardID)
+	occupied, err := r.HasOtherForwardOnNodePort(node.ID, port, currentForwardID)
 	if err != nil {
 		return err
 	}
-	if used.ByForward {
+	if occupied {
 		return fmt.Errorf("服务器 %s 端口 %d 已被其他转发占用", node.Name, port)
-	}
-	if used.ByTunnel {
-		return fmt.Errorf("服务器 %s 端口 %d 已被隧道监听占用", node.Name, port)
 	}
 	return nil
 }

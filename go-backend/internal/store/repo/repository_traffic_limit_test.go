@@ -16,11 +16,11 @@ func TestTrafficLimitMiBInheritedByUserTunnelGrant(t *testing.T) {
 	defer source.Close()
 
 	now := time.Now().UnixMilli()
-	userID, err := source.CreateUser("mib-user", "hash", 1, now+86400000, 1, 1, 10, 1, 0, now, 500)
+	userID, err := source.CreateUser("mib-user", "hash", 1, now+86400000, 1, 1, 10, 1, now, 500)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tunnel := model.Tunnel{Name: "mib-tunnel", TrafficRatio: 1, Type: 1, Protocol: "tls", Flow: 1, CreatedTime: now, UpdatedTime: now, Status: 1, Inx: 1}
+	tunnel := model.Tunnel{Name: "mib-tunnel", TrafficRatio: 1, Type: 1, Flow: 1, CreatedTime: now, UpdatedTime: now, Status: 1, Inx: 1}
 	if err := source.DB().Create(&tunnel).Error; err != nil {
 		t.Fatal(err)
 	}

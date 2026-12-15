@@ -9,7 +9,7 @@ import (
 
 func TestEnsureJWTSecretKeepsEnvValue(t *testing.T) {
 	dir := t.TempDir()
-	cfg := Config{DBPath: filepath.Join(dir, "gost.db"), JWTSecret: "from-env"}
+	cfg := Config{DBPath: filepath.Join(dir, "flzx.db"), JWTSecret: "from-env"}
 
 	generated, err := EnsureJWTSecret(&cfg)
 	if err != nil {
@@ -25,7 +25,7 @@ func TestEnsureJWTSecretKeepsEnvValue(t *testing.T) {
 
 func TestEnsureJWTSecretGeneratesAndReuses(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "data")
-	cfg := Config{DBPath: filepath.Join(dir, "gost.db")}
+	cfg := Config{DBPath: filepath.Join(dir, "flzx.db")}
 
 	generated, err := EnsureJWTSecret(&cfg)
 	if err != nil {

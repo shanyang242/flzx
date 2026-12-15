@@ -3,9 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,11 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"gorm.io/gorm"
-
 	"go-backend/internal/auth"
 	"go-backend/internal/http/middleware"
-	"go-backend/internal/security"
+	"go-backend/internal/kernel"
 	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 	"go-backend/internal/ws"
@@ -48,237 +44,6 @@ func callHandlerJSON(t *testing.T, fn http.HandlerFunc, body interface{}, claims
 	return out
 }
 
-func TestLegacyFlowUploadAcceptsSingleObjectAndArray(t *testing.T) {
-	f := setupNftablesCollectionFixture(t)
-	h := f.handler
-	t.Cleanup(func() { _ = h.repo.Close() })
-
-	// Set tunnel to dual-direction (2) with 1.5x ratio.
-	if err := h.repo.DB().Model(&model.Tunnel{}).Where("id = (SELECT tunnel_id FROM forward WHERE id = ?)", f.forwardID).Updates(map[string]interface{}{
-		"flow":          2,
-		"traffic_ratio": 1.5,
-	}).Error; err != nil {
-		t.Fatalf("update tunnel billing: %v", err)
-	}
-
-	serviceName := fmt.Sprintf("%d_1_%d", f.forwardID, f.userTunnelID)
-
-	// 1. Plain single-object payload.
-	singleBody, _ := json.Marshal(flowItem{N: serviceName, U: 20, D: 10})
-	w := httptest.NewRecorder()
-	h.flowUpload(w, httptest.NewRequest(http.MethodPost, "/flow/upload?secret=secret", bytes.NewReader(singleBody)))
-	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "ok" {
-		t.Fatalf("plain single-object upload failed: code=%d body=%q", w.Code, w.Body.String())
-	}
-	// floor(10*1.5)*2 = 30, floor(20*1.5)*2 = 60
-	if got := mustHandlerCount(t, h, "SELECT in_flow FROM forward"); got != 30 {
-		t.Fatalf("expected forward in_flow=30, got %d", got)
-	}
-	if got := mustHandlerCount(t, h, "SELECT out_flow FROM forward"); got != 60 {
-		t.Fatalf("expected forward out_flow=60, got %d", got)
-	}
-	if got := mustHandlerCount(t, h, fmt.Sprintf("SELECT in_flow FROM user_tunnel WHERE id = %d", f.userTunnelID)); got != 30 {
-		t.Fatalf("expected user_tunnel in_flow=30, got %d", got)
-	}
-
-	// 2. AES-encrypted legacy single-object payload.
-	aesCrypto, err := security.NewAESCrypto("secret")
-	if err != nil {
-		t.Fatalf("create aes crypto: %v", err)
-	}
-	encData, err := aesCrypto.Encrypt(singleBody)
-	if err != nil {
-		t.Fatalf("encrypt single body: %v", err)
-	}
-	encEnvelope, _ := json.Marshal(map[string]interface{}{"encrypted": true, "data": encData})
-	w = httptest.NewRecorder()
-	h.flowUpload(w, httptest.NewRequest(http.MethodPost, "/flow/upload?secret=secret", bytes.NewReader(encEnvelope)))
-	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "ok" {
-		t.Fatalf("encrypted single-object upload failed: code=%d body=%q", w.Code, w.Body.String())
-	}
-	if got := mustHandlerCount(t, h, "SELECT in_flow FROM forward"); got != 60 {
-		t.Fatalf("expected forward in_flow=60 after encrypted single object, got %d", got)
-	}
-
-	// 3. New array payload.
-	arrBody, _ := json.Marshal([]flowItem{{N: serviceName, U: 20, D: 10}})
-	w = httptest.NewRecorder()
-	h.flowUpload(w, httptest.NewRequest(http.MethodPost, "/flow/upload?secret=secret", bytes.NewReader(arrBody)))
-	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "ok" {
-		t.Fatalf("array upload failed: code=%d body=%q", w.Code, w.Body.String())
-	}
-	if got := mustHandlerCount(t, h, "SELECT in_flow FROM forward"); got != 90 {
-		t.Fatalf("expected forward in_flow=90 after array upload, got %d", got)
-	}
-
-	// 4. Malformed payload rejected with 400.
-	w = httptest.NewRecorder()
-	h.flowUpload(w, httptest.NewRequest(http.MethodPost, "/flow/upload?secret=secret", strings.NewReader("{bad")))
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("expected 400 for malformed json, got %d", w.Code)
-	}
-}
-
-func TestSpeedLimitCRUDLimiterSyncAndCleanupProtection(t *testing.T) {
-	a := newCleanupAgent(t)
-	h := a.h
-	now := time.Now().UnixMilli()
-
-	// Seed a non-admin user, tunnel, user_tunnel, forward + forward_port on node 1.
-	if err := h.repo.DB().Create(&model.User{
-		ID: 2, User: "alice", Pwd: "pwd", RoleID: 1, ExpTime: 0, Flow: 100, Num: 10, CreatedTime: now, Status: 1,
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := h.repo.DB().Create(&model.Tunnel{
-		ID: 10, Name: "t1", TrafficRatio: 1.0, Type: 1, Protocol: "tls", Flow: 1, CreatedTime: now, UpdatedTime: now, Status: 1,
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := h.repo.DB().Create(&model.ChainTunnel{
-		TunnelID: 10, ChainType: "1", NodeID: 1,
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	// 1. Create speed limit 100 Mbps.
-	res := callHandlerJSON(t, h.speedLimitCreate, map[string]interface{}{
-		"name":  "100M Plan",
-		"speed": 100,
-	}, nil)
-	if int(res["code"].(float64)) != 0 {
-		t.Fatalf("create speed limit failed: %#v", res)
-	}
-	speedID := int64(res["data"].(map[string]interface{})["id"].(float64))
-
-	// Duplicate name rejected.
-	dupRes := callHandlerJSON(t, h.speedLimitCreate, map[string]interface{}{
-		"name":  "100M Plan",
-		"speed": 50,
-	}, nil)
-	if int(dupRes["code"].(float64)) == 0 {
-		t.Fatalf("expected duplicate name rejection, got %#v", dupRes)
-	}
-
-	// 2. Assign user_tunnel with speedId and create a forward on node 1.
-	assignRes := callHandlerJSON(t, h.userTunnelAssign, map[string]interface{}{
-		"userId":   2,
-		"tunnelId": 10,
-		"flow":     50,
-		"num":      5,
-		"speedId":  speedID,
-	}, nil)
-	if int(assignRes["code"].(float64)) != 0 {
-		t.Fatalf("assign user tunnel failed: %#v", assignRes)
-	}
-	utID := int64(assignRes["data"].(map[string]interface{})["id"].(float64))
-
-	fwd := &model.Forward{
-		ID: 70, UserID: 2, UserName: "alice", Name: "f70", TunnelID: 10,
-		RemoteAddr: "1.1.1.1:80", Strategy: "fifo", CreatedTime: now, UpdatedTime: now, Status: 1,
-	}
-	if err := h.repo.DB().Create(fwd).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := h.repo.DB().Create(&model.ForwardPort{ForwardID: 70, NodeID: 1, Port: 20001}).Error; err != nil {
-		t.Fatal(err)
-	}
-
-	// 3. Sync forward -> must push limiter (UpdateLimiters/AddLimiters) and bind service.limiter = "<speedID>".
-	rec, err := h.getForwardRecord(70)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.syncForwardServicesWithWarnings(rec, "UpdateService", true); err != nil {
-		t.Fatalf("syncForwardServicesWithWarnings failed: %v", err)
-	}
-	a.probe(t)
-
-	limiterCmds := a.commandsOfType("UpdateLimiters")
-	if len(limiterCmds) == 0 {
-		t.Fatalf("expected UpdateLimiters command on forward sync")
-	}
-	var updPayload struct {
-		Limiter string `json:"limiter"`
-		Data    struct {
-			Name   string   `json:"name"`
-			Limits []string `json:"limits"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(limiterCmds[0].Data, &updPayload); err != nil {
-		t.Fatal(err)
-	}
-	if updPayload.Limiter != fmt.Sprintf("%d", speedID) || len(updPayload.Data.Limits) != 1 || updPayload.Data.Limits[0] != "$ 12.5MB 12.5MB" {
-		t.Fatalf("unexpected limiter payload: %+v", updPayload)
-	}
-
-	svcCmds := a.commandsOfType("UpdateService")
-	if len(svcCmds) == 0 {
-		t.Fatalf("expected UpdateService command on forward sync")
-	}
-	var services []map[string]interface{}
-	if err := json.Unmarshal(svcCmds[0].Data, &services); err != nil {
-		t.Fatal(err)
-	}
-	if len(services) != 2 || services[0]["limiter"] != fmt.Sprintf("%d", speedID) || services[1]["limiter"] != fmt.Sprintf("%d", speedID) {
-		t.Fatalf("expected limiter %d on both tcp and udp services, got %#v", speedID, services)
-	}
-
-	// 4. cleanOrphanedLimiters must NOT delete an existing speed_limit even when not referenced in services.
-	h.cleanNodeConfigs(1, fmt.Sprintf(`{"services":[],"limiters":[{"name":"%d"},{"name":"99999"}]}`, speedID))
-	a.probe(t)
-	delLimiterCmds := a.commandsOfType("DeleteLimiters")
-	if len(delLimiterCmds) != 1 {
-		t.Fatalf("expected only missing limiter 99999 to be deleted, got %+v", delLimiterCmds)
-	}
-	var delData map[string]string
-	_ = json.Unmarshal(delLimiterCmds[0].Data, &delData)
-	if delData["limiter"] != "99999" {
-		t.Fatalf("expected DeleteLimiters for 99999, got %+v", delData)
-	}
-
-	// 5. Update speed limit to 200 Mbps -> pushes updated rate "$ 25MB 25MB" to node 1.
-	updRes := callHandlerJSON(t, h.speedLimitUpdate, map[string]interface{}{
-		"id":    speedID,
-		"name":  "200M Plan",
-		"speed": 200,
-	}, nil)
-	if int(updRes["code"].(float64)) != 0 {
-		t.Fatalf("update speed limit failed: %#v", updRes)
-	}
-	a.probe(t)
-	limiterCmds = a.commandsOfType("UpdateLimiters")
-	if len(limiterCmds) < 2 {
-		t.Fatalf("expected second UpdateLimiters command after speedLimitUpdate, got %d", len(limiterCmds))
-	}
-	_ = json.Unmarshal(limiterCmds[len(limiterCmds)-1].Data, &updPayload)
-	if len(updPayload.Data.Limits) != 1 || updPayload.Data.Limits[0] != "$ 25MB 25MB" {
-		t.Fatalf("expected updated limiter rate $ 25MB 25MB, got %+v", updPayload)
-	}
-
-	// 6. Deleting an in-use speed limit must be rejected.
-	delBusy := callHandlerJSON(t, h.speedLimitDelete, map[string]interface{}{"id": speedID}, nil)
-	if int(delBusy["code"].(float64)) == 0 {
-		t.Fatalf("expected in-use speed limit delete to fail, got %#v", delBusy)
-	}
-
-	// 7. Unbind speed limit from user_tunnel, then delete succeeds.
-	unbindRes := callHandlerJSON(t, h.userTunnelUpdate, map[string]interface{}{
-		"id":      utID,
-		"flow":    50,
-		"num":     5,
-		"speedId": nil,
-		"status":  1,
-	}, nil)
-	if int(unbindRes["code"].(float64)) != 0 {
-		t.Fatalf("unbind speedId failed: %#v", unbindRes)
-	}
-	delOK := callHandlerJSON(t, h.speedLimitDelete, map[string]interface{}{"id": speedID}, nil)
-	if int(delOK["code"].(float64)) != 0 {
-		t.Fatalf("expected unbound speed limit delete to succeed, got %#v", delOK)
-	}
-}
-
 func TestUserTunnelQuotasResetExpiryAndPackage(t *testing.T) {
 	r, err := repo.Open(filepath.Join(t.TempDir(), "phase7-user-tunnel.db"))
 	if err != nil {
@@ -303,7 +68,7 @@ func TestUserTunnelQuotasResetExpiryAndPackage(t *testing.T) {
 	}
 	for _, tid := range []int64{10, 20} {
 		if err := r.DB().Create(&model.Tunnel{
-			ID: tid, Name: fmt.Sprintf("tun-%d", tid), TrafficRatio: 1.0, Type: 1, Protocol: "tls", Flow: 1, CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+			ID: tid, Name: fmt.Sprintf("tun-%d", tid), TrafficRatio: 1.0, Type: 1, Flow: 1, CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -335,10 +100,10 @@ func TestUserTunnelQuotasResetExpiryAndPackage(t *testing.T) {
 	}
 
 	// Seed 1 active forward on tunnel 10 and 1 active forward on tunnel 20.
-	if err := r.DB().Create(&model.Forward{ID: 101, UserID: 2, UserName: "bob", Name: "f101", TunnelID: 10, RemoteAddr: "1.1.1.1:80", Strategy: "fifo", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1}).Error; err != nil {
+	if err := r.DB().Create(&model.Forward{ID: 101, UserID: 2, UserName: "bob", Name: "f101", TunnelID: 10, RemoteAddr: "1.1.1.1:80", Strategy: "round", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1}).Error; err != nil {
 		t.Fatal(err)
 	}
-	if err := r.DB().Create(&model.Forward{ID: 102, UserID: 2, UserName: "bob", Name: "f102", TunnelID: 20, RemoteAddr: "1.1.1.1:81", Strategy: "fifo", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1}).Error; err != nil {
+	if err := r.DB().Create(&model.Forward{ID: 102, UserID: 2, UserName: "bob", Name: "f102", TunnelID: 20, RemoteAddr: "1.1.1.1:81", Strategy: "round", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1}).Error; err != nil {
 		t.Fatal(err)
 	}
 
@@ -364,12 +129,12 @@ func TestUserTunnelQuotasResetExpiryAndPackage(t *testing.T) {
 	_ = r.DB().Model(&model.UserTunnel{}).Where("id = ?", ut2ID).Update("exp_time", 0).Error
 	_ = r.DB().Model(&model.Forward{}).Where("id = 102").Update("status", 1).Error
 
-	// Exceed tunnel 10's 1 MiB quota via flow upload batch -> pauses ONLY forward 101, not forward 102!
+	// Exceed tunnel 10's 1 MiB quota via nft traffic batch -> pauses ONLY forward 101, not forward 102!
 	metas, err := r.GetFlowUploadForwardMetas([]int64{101})
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch := h.buildFlowUploadBatch([]flowItem{{N: fmt.Sprintf("101_2_%d", ut1ID), U: mibBytes, D: 100}}, metas)
+	batch := buildNftFlowUploadBatch([]nftTrafficDelta{{ForwardID: 101, BytesIn: 100, BytesOut: mibBytes}}, metas)
 	if err := h.applyFlowUploadBatch(1, batch, now); err != nil {
 		t.Fatalf("applyFlowUploadBatch failed: %v", err)
 	}
@@ -437,30 +202,6 @@ func TestUserTunnelQuotasResetExpiryAndPackage(t *testing.T) {
 	}
 }
 
-func TestConfigCleanupPreservesSpeedLimitOnLookupFailure(t *testing.T) {
-	a := newCleanupAgent(t)
-	callback := "test:speed-limit-lookup-failure"
-	injected := 0
-	if err := a.h.repo.DB().Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Table == "speed_limit" {
-			injected++
-			tx.AddError(errors.New("injected speed_limit lookup failure"))
-		}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = a.h.repo.DB().Callback().Query().Remove(callback) })
-
-	a.h.cleanNodeConfigs(1, `{"limiters":[{"name":"42"}]}`)
-	a.probe(t)
-	if injected == 0 {
-		t.Fatalf("expected speed_limit lookup to be invoked")
-	}
-	if cmds := a.commandsOfType("DeleteLimiters"); len(cmds) != 0 {
-		t.Fatalf("lookup failure must not delete limiter: %+v", cmds)
-	}
-}
-
 func TestParseTunnelFlowBillingValidation(t *testing.T) {
 	if f, r, err := parseTunnelFlowBilling(map[string]interface{}{"flow": float64(2), "trafficRatio": 1.5}, 1, 1.0); err != nil || f != 2 || r != 1.5 {
 		t.Fatalf("unexpected valid parse: flow=%d ratio=%v err=%v", f, r, err)
@@ -477,8 +218,6 @@ func TestParseTunnelFlowBillingValidation(t *testing.T) {
 	if _, _, err := parseTunnelFlowBilling(map[string]interface{}{"trafficRatio": 100.5}, 1, 1.0); err == nil {
 		t.Fatalf("expected >100 ratio error")
 	}
-	// Ensure sql import used in future-proof check
-	var _ sql.NullInt64
 }
 
 func TestTunnelCreatePersistsZeroTrafficRatio(t *testing.T) {
@@ -488,7 +227,8 @@ func TestTunnelCreatePersistsZeroTrafficRatio(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = r.Close() })
 	h := &Handler{repo: r}
-	nowMs := time.Now().UnixMilli()
+	now := time.Now()
+	nowMs := now.UnixMilli()
 
 	if err := r.DB().Create(&model.Node{
 		ID: 1, Name: "n1", Secret: "node-sec", ServerIP: "127.0.0.1", Port: "10000-20000", TCPListenAddr: "[::]", UDPListenAddr: "[::]", CreatedTime: nowMs, Status: 1,
@@ -508,7 +248,7 @@ func TestTunnelCreatePersistsZeroTrafficRatio(t *testing.T) {
 		"flow":         1,
 		"trafficRatio": 0,
 		"inNodeId": []map[string]interface{}{
-			{"nodeId": 1, "chainType": 1, "protocol": "tls"},
+			{"nodeId": 1, "chainType": 1},
 		},
 	}, &auth.Claims{Sub: "1", RoleID: 0})
 	if int(res["code"].(float64)) != 0 {
@@ -536,7 +276,7 @@ func TestTunnelCreatePersistsZeroTrafficRatio(t *testing.T) {
 		"type": 1,
 		"flow": 1,
 		"inNodeId": []map[string]interface{}{
-			{"nodeId": 1, "chainType": 1, "protocol": "tls"},
+			{"nodeId": 1, "chainType": 1},
 		},
 	}, &auth.Claims{Sub: "1", RoleID: 0})
 	if int(defRes["code"].(float64)) != 0 {
@@ -550,21 +290,23 @@ func TestTunnelCreatePersistsZeroTrafficRatio(t *testing.T) {
 		t.Fatalf("expected omitted traffic_ratio to default to 1.0, got %v", defTun.TrafficRatio)
 	}
 
-	// Verify 0x tunnel bills 0 bytes on /flow/upload.
+	// Verify 0x tunnel bills 0 bytes via realm counter accounting.
 	ut := model.UserTunnel{UserID: 2, TunnelID: freeTun.ID, Flow: 10, FlowMiB: 10 * 1024, Num: 5, Status: 1}
 	if err := r.DB().Create(&ut).Error; err != nil {
 		t.Fatal(err)
 	}
-	fwd := model.Forward{ID: 501, UserID: 2, UserName: "bob", Name: "f-free", TunnelID: freeTun.ID, RemoteAddr: "1.1.1.1:80", Strategy: "fifo", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1}
+	fwd := model.Forward{ID: 501, UserID: 2, UserName: "bob", Name: "f-free", TunnelID: freeTun.ID, RemoteAddr: "1.1.1.1:80", Strategy: "round", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1}
 	if err := r.DB().Create(&fwd).Error; err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal([]flowItem{{N: fmt.Sprintf("501_2_%d", ut.ID), U: 4096, D: 8192}})
-	w := httptest.NewRecorder()
-	h.flowUpload(w, httptest.NewRequest(http.MethodPost, "/flow/upload?secret=node-sec", bytes.NewReader(body)))
-	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != "ok" {
-		t.Fatalf("flowUpload failed: code=%d body=%q", w.Code, w.Body.String())
-	}
+	h.applyRealmCounters(1, "e1", []agentKernelCounter{
+		{InboundID: kernel.RealmCounterID(501), Proto: "tcp", Dir: "in", Bytes: 100},
+		{InboundID: kernel.RealmCounterID(501), Proto: "tcp", Dir: "out", Bytes: 100},
+	}, now)
+	h.applyRealmCounters(1, "e1", []agentKernelCounter{
+		{InboundID: kernel.RealmCounterID(501), Proto: "tcp", Dir: "in", Bytes: 8292},
+		{InboundID: kernel.RealmCounterID(501), Proto: "tcp", Dir: "out", Bytes: 4196},
+	}, now.Add(time.Minute))
 	if got := mustHandlerCount(t, h, "SELECT in_flow + out_flow FROM forward WHERE id = 501"); got != 0 {
 		t.Fatalf("expected 0 billed bytes on 0x forward, got %d", got)
 	}
@@ -590,6 +332,11 @@ func TestConcurrentForwardCreateAndMigrateEnforceUserTunnelNumLimit(t *testing.T
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := r.DB().Create(&model.NodeKernel{
+		NodeID: 1, KernelType: kernel.TypeRealm, Version: kernel.RealmVersion, Status: kernelStatusRunning, Enabled: 1,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := r.DB().Create(&model.User{
 		ID: 2, User: "bob", Pwd: "pwd", RoleID: 1, Flow: 100, FlowMiB: 100 * 1024, Num: 20, CreatedTime: nowMs, Status: 1,
 	}).Error; err != nil {
@@ -597,7 +344,7 @@ func TestConcurrentForwardCreateAndMigrateEnforceUserTunnelNumLimit(t *testing.T
 	}
 	for _, tid := range []int64{10, 20, 30, 40} {
 		if err := r.DB().Create(&model.Tunnel{
-			ID: tid, Name: fmt.Sprintf("tun-%d", tid), TrafficRatio: 1.0, Type: 1, Protocol: "tls", Flow: 1, CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+			ID: tid, Name: fmt.Sprintf("tun-%d", tid), TrafficRatio: 1.0, Type: 1, Flow: 1, CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -659,7 +406,7 @@ func TestConcurrentForwardCreateAndMigrateEnforceUserTunnelNumLimit(t *testing.T
 	// Subtest 2: 2 concurrent forwardUpdate migrations into tunnel 20 (user_tunnel.num = 1).
 	for idx, fid := range []int64{301, 302} {
 		if err := r.DB().Create(&model.Forward{
-			ID: fid, UserID: 2, UserName: "bob", Name: fmt.Sprintf("mig-%d", idx), TunnelID: 30, RemoteAddr: "1.1.1.1:80", Strategy: "fifo", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+			ID: fid, UserID: 2, UserName: "bob", Name: fmt.Sprintf("mig-%d", idx), TunnelID: 30, RemoteAddr: "1.1.1.1:80", Strategy: "round", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -706,7 +453,7 @@ func TestConcurrentForwardCreateAndMigrateEnforceUserTunnelNumLimit(t *testing.T
 	// Subtest 3: 2 concurrent forwardBatchChangeTunnel migrations into tunnel 40 (user_tunnel.num = 1).
 	for idx, fid := range []int64{303, 304} {
 		if err := r.DB().Create(&model.Forward{
-			ID: fid, UserID: 2, UserName: "bob", Name: fmt.Sprintf("batch-mig-%d", idx), TunnelID: 30, RemoteAddr: "1.1.1.1:80", Strategy: "fifo", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+			ID: fid, UserID: 2, UserName: "bob", Name: fmt.Sprintf("batch-mig-%d", idx), TunnelID: 30, RemoteAddr: "1.1.1.1:80", Strategy: "round", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -761,13 +508,18 @@ func TestAutoResumeSkipsManuallyPausedForwards(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := r.DB().Create(&model.NodeKernel{
+		NodeID: 1, KernelType: kernel.TypeRealm, Version: kernel.RealmVersion, Status: kernelStatusRunning, Enabled: 1,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := r.DB().Create(&model.User{
 		ID: 2, User: "bob", Pwd: "pwd", RoleID: 1, Flow: 0, FlowMiB: 100, FlowResetTime: 1, Num: 10, CreatedTime: nowMs, Status: 1,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := r.DB().Create(&model.Tunnel{
-		ID: 10, Name: "tun-10", TrafficRatio: 1.0, Type: 1, Protocol: "tls", Flow: 1, CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+		ID: 10, Name: "tun-10", TrafficRatio: 1.0, Type: 1, Flow: 1, CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -779,10 +531,10 @@ func TestAutoResumeSkipsManuallyPausedForwards(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Two active forwards on tunnel 10: 201 (will be manually paused) and 202 (will be quota-paused).
+	// Two active forwards on tunnel 10: 201 (:30001, will be manually paused) and 202 (:30002, will be quota-paused).
 	for idx, fid := range []int64{201, 202} {
 		if err := r.DB().Create(&model.Forward{
-			ID: fid, UserID: 2, UserName: "bob", Name: fmt.Sprintf("fwd-%d", fid), TunnelID: 10, RemoteAddr: "1.1.1.1:80", Strategy: "fifo", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+			ID: fid, UserID: 2, UserName: "bob", Name: fmt.Sprintf("fwd-%d", fid), TunnelID: 10, RemoteAddr: "1.1.1.1:80", Strategy: "round", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -792,8 +544,6 @@ func TestAutoResumeSkipsManuallyPausedForwards(t *testing.T) {
 	}
 
 	userClaims := &auth.Claims{Sub: "2", RoleID: 1}
-	manualServicePrefix := fmt.Sprintf("201_2_%d", ut.ID)
-	quotaServicePrefix := fmt.Sprintf("202_2_%d", ut.ID)
 
 	// 1. User manually pauses forward 201 via /api/v1/forward/pause.
 	pauseRes := callHandlerJSON(t, h.forwardPause, map[string]interface{}{"id": 201}, userClaims)
@@ -808,15 +558,16 @@ func TestAutoResumeSkipsManuallyPausedForwards(t *testing.T) {
 		t.Fatalf("expected forward 201 status=0 pause_reason=manual, got status=%d pause_reason=%q", f201.Status, f201.PauseReason)
 	}
 
-	// 2. Monthly tunnel & user reset fires while traffic is NOT exceeded -> must NOT send ResumeService for manual pause.
+	// 2. Monthly tunnel & user reset fires while traffic is NOT exceeded -> must NOT send KernelApply to resume manual pause.
 	pastReset := time.Date(2026, 2, 1, 0, 0, 0, 0, time.Local).UnixMilli()
 	_ = r.DB().Model(&model.UserTunnel{}).Where("id = ?", ut.ID).Update("flow_reset_at", pastReset).Error
 	_ = r.DB().Model(&model.User{}).Where("id = 2").Update("flow_reset_at", pastReset).Error
+	beforeResets := len(a.commandsOfType("KernelApply"))
 
 	h.resetMonthlyFlow(time.Date(2026, 3, 2, 0, 0, 0, 0, time.Local))
 	a.probe(t)
-	if cmds := a.commandsOfType("ResumeService"); len(cmds) != 0 {
-		t.Fatalf("expected 0 ResumeService commands on monthly reset for manually paused forward, got %+v", cmds)
+	if cmds := a.commandsOfType("KernelApply"); len(cmds) != beforeResets {
+		t.Fatalf("expected no KernelApply on monthly reset for manually paused forward, got %+v", cmds[beforeResets:])
 	}
 	if err := r.DB().Where("id = 201").First(&f201).Error; err != nil {
 		t.Fatal(err)
@@ -833,8 +584,8 @@ func TestAutoResumeSkipsManuallyPausedForwards(t *testing.T) {
 		t.Fatalf("userResetFlow type=1 failed: %#v", res)
 	}
 	a.probe(t)
-	if cmds := a.commandsOfType("ResumeService"); len(cmds) != 0 {
-		t.Fatalf("expected 0 ResumeService commands on manual flow reset for manually paused forward, got %+v", cmds)
+	if cmds := a.commandsOfType("KernelApply"); len(cmds) != beforeResets {
+		t.Fatalf("expected no KernelApply on manual flow reset for manually paused forward, got %+v", cmds[beforeResets:])
 	}
 
 	// 3. Exceed tunnel quota -> forward 202 pauses with reason=quota, while forward 201 keeps reason=manual.
@@ -858,16 +609,17 @@ func TestAutoResumeSkipsManuallyPausedForwards(t *testing.T) {
 		t.Fatalf("expected forward 201 to keep pause_reason=manual, got status=%d pause_reason=%q", f201.Status, f201.PauseReason)
 	}
 
-	// Monthly reset now auto-resumes ONLY quota-paused forward 202 and skips manually paused forward 201.
+	// Monthly reset now auto-resumes ONLY quota-paused forward 202 (:30002) and skips manually paused forward 201 (:30001).
+	beforeQuotaResume := len(a.commandsOfType("KernelApply"))
 	h.resetMonthlyFlow(time.Date(2026, 3, 3, 0, 0, 0, 0, time.Local))
 	a.probe(t)
-	resumes := a.commandsOfType("ResumeService")
-	if len(resumes) == 0 {
-		t.Fatalf("expected ResumeService commands for quota-paused forward 202, got 0")
+	applies := a.commandsOfType("KernelApply")
+	if len(applies) <= beforeQuotaResume {
+		t.Fatalf("expected KernelApply for quota-paused forward 202, got 0 new commands")
 	}
-	for _, cmd := range resumes {
-		if !strings.Contains(string(cmd.Data), quotaServicePrefix) || strings.Contains(string(cmd.Data), manualServicePrefix) {
-			t.Fatalf("expected ResumeService only for %s, got data=%s", quotaServicePrefix, string(cmd.Data))
+	for _, cmd := range applies[beforeQuotaResume:] {
+		if !strings.Contains(string(cmd.Data), ":30002") || strings.Contains(string(cmd.Data), ":30001") {
+			t.Fatalf("expected KernelApply only for :30002, got data=%s", string(cmd.Data))
 		}
 	}
 	if err := r.DB().Where("id = 202").First(&f202).Error; err != nil {
@@ -892,17 +644,18 @@ func TestAutoResumeSkipsManuallyPausedForwards(t *testing.T) {
 	if f202.Status != 0 || f202.PauseReason != model.ForwardPauseReasonQuota {
 		t.Fatalf("expected forward 202 user-quota paused, got status=%d pause_reason=%q", f202.Status, f202.PauseReason)
 	}
+	beforeUserReset := len(a.commandsOfType("KernelApply"))
 	if res := callHandlerJSON(t, h.userResetFlow, map[string]interface{}{"id": 2, "type": 1}, nil); int(res["code"].(float64)) != 0 {
 		t.Fatalf("userResetFlow type=1 after user quota failed: %#v", res)
 	}
 	a.probe(t)
-	resumesAfterUserReset := a.commandsOfType("ResumeService")
-	if len(resumesAfterUserReset) <= len(resumes) {
-		t.Fatalf("expected additional ResumeService commands after user flow reset, got before=%d after=%d", len(resumes), len(resumesAfterUserReset))
+	appliesAfterUserReset := a.commandsOfType("KernelApply")
+	if len(appliesAfterUserReset) <= beforeUserReset {
+		t.Fatalf("expected additional KernelApply after user flow reset, got before=%d after=%d", beforeUserReset, len(appliesAfterUserReset))
 	}
-	for _, cmd := range resumesAfterUserReset[len(resumes):] {
-		if !strings.Contains(string(cmd.Data), quotaServicePrefix) || strings.Contains(string(cmd.Data), manualServicePrefix) {
-			t.Fatalf("expected user-reset ResumeService only for %s, got data=%s", quotaServicePrefix, string(cmd.Data))
+	for _, cmd := range appliesAfterUserReset[beforeUserReset:] {
+		if !strings.Contains(string(cmd.Data), ":30002") || strings.Contains(string(cmd.Data), ":30001") {
+			t.Fatalf("expected user-reset KernelApply only for :30002, got data=%s", string(cmd.Data))
 		}
 	}
 	if err := r.DB().Where("id = 201").First(&f201).Error; err != nil {
@@ -916,16 +669,16 @@ func TestAutoResumeSkipsManuallyPausedForwards(t *testing.T) {
 func TestMigrationRollbackReservesSourceTunnelSlotDuringConcurrentCreate(t *testing.T) {
 	var (
 		gateMu           sync.Mutex
-		interceptPrefix  string
+		interceptToken   string
 		failIntercept    bool
 		inFlightCh       chan struct{}
 		releaseCh        chan struct{}
 		inFlightSignaled bool
 	)
-	armIntercept := func(prefix string, shouldFail bool) (<-chan struct{}, chan struct{}) {
+	armIntercept := func(token string, shouldFail bool) (<-chan struct{}, chan struct{}) {
 		gateMu.Lock()
 		defer gateMu.Unlock()
-		interceptPrefix = prefix
+		interceptToken = token
 		failIntercept = shouldFail
 		inFlightCh = make(chan struct{})
 		releaseCh = make(chan struct{})
@@ -935,18 +688,18 @@ func TestMigrationRollbackReservesSourceTunnelSlotDuringConcurrentCreate(t *test
 	clearIntercept := func() {
 		gateMu.Lock()
 		defer gateMu.Unlock()
-		interceptPrefix = ""
+		interceptToken = ""
 		failIntercept = false
 	}
 
 	a := newCleanupAgentWithReply(t, func(cmd cleanupAgentCommand) ws.CommandResult {
-		if cmd.Type != "UpdateService" && cmd.Type != "AddService" {
+		if cmd.Type != "KernelApply" {
 			return ws.CommandResult{Success: true}
 		}
 		gateMu.Lock()
-		prefix := interceptPrefix
+		token := interceptToken
 		shouldFail := failIntercept
-		hit := prefix != "" && strings.Contains(string(cmd.Data), prefix)
+		hit := token != "" && strings.Contains(string(cmd.Data), token)
 		var sigCh, waitCh chan struct{}
 		if hit && !inFlightSignaled {
 			inFlightSignaled = true
@@ -978,6 +731,11 @@ func TestMigrationRollbackReservesSourceTunnelSlotDuringConcurrentCreate(t *test
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := r.DB().Create(&model.NodeKernel{
+		NodeID: 1, KernelType: kernel.TypeRealm, Version: kernel.RealmVersion, Status: kernelStatusRunning, Enabled: 1,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := r.DB().Create(&model.User{
 		ID: 2, User: "bob", Pwd: "pwd", RoleID: 1, Flow: 100, FlowMiB: 100 * 1024, Num: 10, CreatedTime: nowMs, Status: 1,
 	}).Error; err != nil {
@@ -985,7 +743,7 @@ func TestMigrationRollbackReservesSourceTunnelSlotDuringConcurrentCreate(t *test
 	}
 	for _, tid := range []int64{10, 20} {
 		if err := r.DB().Create(&model.Tunnel{
-			ID: tid, Name: fmt.Sprintf("tun-%d", tid), TrafficRatio: 1.0, Type: 1, Protocol: "tls", Flow: 1, CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+			ID: tid, Name: fmt.Sprintf("tun-%d", tid), TrafficRatio: 1.0, Type: 1, Flow: 1, CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -1002,7 +760,7 @@ func TestMigrationRollbackReservesSourceTunnelSlotDuringConcurrentCreate(t *test
 		t.Fatal(err)
 	}
 	if err := r.DB().Create(&model.Forward{
-		ID: 401, UserID: 2, UserName: "bob", Name: "f-orig", TunnelID: 10, RemoteAddr: "1.1.1.1:80", Strategy: "fifo", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+		ID: 401, UserID: 2, UserName: "bob", Name: "f-orig", TunnelID: 10, RemoteAddr: "1.1.1.1:80", Strategy: "round", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1011,10 +769,9 @@ func TestMigrationRollbackReservesSourceTunnelSlotDuringConcurrentCreate(t *test
 	}
 
 	userClaims := &auth.Claims{Sub: "2", RoleID: 1}
-	dstServicePrefix := fmt.Sprintf("401_2_%d", utDst.ID)
 
 	// 1. forwardUpdate migration fails on node sync -> concurrent forwardCreate on source tunnel (num=1) must be blocked, and rollback leaves exactly 1 rule.
-	inFlight, release := armIntercept(dstServicePrefix, true)
+	inFlight, release := armIntercept(":10002", true)
 	updateDone := make(chan map[string]interface{}, 1)
 	go func() {
 		updateDone <- callHandlerJSON(t, h.forwardUpdate, map[string]interface{}{
@@ -1061,7 +818,7 @@ func TestMigrationRollbackReservesSourceTunnelSlotDuringConcurrentCreate(t *test
 	}
 
 	// 2. forwardBatchChangeTunnel fails on node sync -> concurrent forwardCreate on source tunnel (num=1) must also be blocked, and rollback leaves 1 rule.
-	inFlight, release = armIntercept(dstServicePrefix, true)
+	inFlight, release = armIntercept(":10001", true)
 	batchDone := make(chan map[string]interface{}, 1)
 	go func() {
 		batchDone <- callHandlerJSON(t, h.forwardBatchChangeTunnel, map[string]interface{}{
@@ -1098,7 +855,7 @@ func TestMigrationRollbackReservesSourceTunnelSlotDuringConcurrentCreate(t *test
 	}
 
 	// 3. Successful migration still blocks mid-flight create, then releases source tunnel slot once migration commits.
-	inFlight, release = armIntercept(dstServicePrefix, false)
+	inFlight, release = armIntercept(":10005", false)
 	okUpdateDone := make(chan map[string]interface{}, 1)
 	go func() {
 		okUpdateDone <- callHandlerJSON(t, h.forwardUpdate, map[string]interface{}{
@@ -1149,25 +906,19 @@ func TestMigrationRollbackReservesSourceTunnelSlotDuringConcurrentCreate(t *test
 
 func TestQuotaPauseFailureRetriesUntilNodeConfirms(t *testing.T) {
 	var (
-		mu              sync.Mutex
-		rejectPauseFor  = map[string]bool{}
-		pauseCallCounts = map[string]int{}
+		mu          sync.Mutex
+		rejectApply bool
+		applyCalls  int
 	)
 	a := newCleanupAgentWithReply(t, func(cmd cleanupAgentCommand) ws.CommandResult {
-		if cmd.Type == "PauseService" {
-			data := string(cmd.Data)
+		if cmd.Type == "KernelApply" {
 			mu.Lock()
-			for prefix, reject := range rejectPauseFor {
-				if strings.Contains(data, prefix) {
-					pauseCallCounts[prefix]++
-					if reject {
-						mu.Unlock()
-						return ws.CommandResult{Success: false, Message: "simulated pause rejection"}
-					}
-					break
-				}
-			}
+			applyCalls++
+			reject := rejectApply
 			mu.Unlock()
+			if reject {
+				return ws.CommandResult{Success: false, Message: "simulated pause rejection"}
+			}
 		}
 		return ws.CommandResult{Success: true}
 	})
@@ -1184,8 +935,13 @@ func TestQuotaPauseFailureRetriesUntilNodeConfirms(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := r.DB().Create(&model.NodeKernel{
+		NodeID: 1, KernelType: kernel.TypeRealm, Version: kernel.RealmVersion, Status: kernelStatusRunning, Enabled: 1,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := r.DB().Create(&model.Tunnel{
-		ID: 10, Name: "tun-10", TrafficRatio: 1.0, Type: 1, Protocol: "tls", Flow: 1, CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+		ID: 10, Name: "tun-10", TrafficRatio: 1.0, Type: 1, Flow: 1, CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1204,7 +960,7 @@ func TestQuotaPauseFailureRetriesUntilNodeConfirms(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := r.DB().Create(&model.Forward{
-		ID: 601, UserID: 2, UserName: "user-cap", Name: "f-user-cap", TunnelID: 10, RemoteAddr: "1.1.1.1:80", Strategy: "fifo", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+		ID: 601, UserID: 2, UserName: "user-cap", Name: "f-user-cap", TunnelID: 10, RemoteAddr: "1.1.1.1:80", Strategy: "round", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1223,7 +979,7 @@ func TestQuotaPauseFailureRetriesUntilNodeConfirms(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := r.DB().Create(&model.Forward{
-		ID: 602, UserID: 3, UserName: "tun-cap", Name: "f-tun-cap", TunnelID: 10, RemoteAddr: "1.1.1.1:81", Strategy: "fifo", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
+		ID: 602, UserID: 3, UserName: "tun-cap", Name: "f-tun-cap", TunnelID: 10, RemoteAddr: "1.1.1.1:81", Strategy: "round", CreatedTime: nowMs, UpdatedTime: nowMs, Status: 1,
 	}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -1231,20 +987,17 @@ func TestQuotaPauseFailureRetriesUntilNodeConfirms(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prefix601 := fmt.Sprintf("601_2_%d", utUser.ID)
-	prefix602 := fmt.Sprintf("602_3_%d", utTun.ID)
-
-	// 1. User-level quota exceeded while node rejects PauseService:
-	//    forward must stay status=1 with pause_pending=1, and retry on next flow upload until confirmed.
+	// 1. User-level quota exceeded while node rejects KernelApply:
+	//    forward must stay status=1 with pause_pending=1, and retry on next traffic batch until confirmed.
 	mu.Lock()
-	rejectPauseFor[prefix601] = true
+	rejectApply = true
 	mu.Unlock()
 
 	metas601, err := r.GetFlowUploadForwardMetas([]int64{601})
 	if err != nil {
 		t.Fatal(err)
 	}
-	batch1 := h.buildFlowUploadBatch([]flowItem{{N: prefix601, U: mibBytes, D: 100}}, metas601)
+	batch1 := buildNftFlowUploadBatch([]nftTrafficDelta{{ForwardID: 601, BytesIn: 100, BytesOut: mibBytes}}, metas601)
 	if err := h.applyFlowUploadBatch(1, batch1, now); err != nil {
 		t.Fatalf("applyFlowUploadBatch 601 #1 failed: %v", err)
 	}
@@ -1253,24 +1006,24 @@ func TestQuotaPauseFailureRetriesUntilNodeConfirms(t *testing.T) {
 		t.Fatal(err)
 	}
 	if f601.Status != 1 || f601.PausePending != 1 || f601.PauseReason != model.ForwardPauseReasonQuota {
-		t.Fatalf("expected forward 601 to remain running with pause_pending=1 after rejected PauseService, got status=%d pending=%d reason=%q", f601.Status, f601.PausePending, f601.PauseReason)
+		t.Fatalf("expected forward 601 to remain running with pause_pending=1 after rejected KernelApply, got status=%d pending=%d reason=%q", f601.Status, f601.PausePending, f601.PauseReason)
 	}
 
-	// Node accepts PauseService on next flow upload -> retries and marks paused!
+	// Node accepts KernelApply on next traffic batch -> retries and marks paused!
 	mu.Lock()
-	rejectPauseFor[prefix601] = false
-	beforeRetry601 := pauseCallCounts[prefix601]
+	rejectApply = false
+	beforeRetry601 := applyCalls
 	mu.Unlock()
 
-	batch2 := h.buildFlowUploadBatch([]flowItem{{N: prefix601, U: 1024, D: 1024}}, metas601)
+	batch2 := buildNftFlowUploadBatch([]nftTrafficDelta{{ForwardID: 601, BytesIn: 1024, BytesOut: 1024}}, metas601)
 	if err := h.applyFlowUploadBatch(1, batch2, now.Add(time.Second)); err != nil {
 		t.Fatalf("applyFlowUploadBatch 601 #2 failed: %v", err)
 	}
 	mu.Lock()
-	afterRetry601 := pauseCallCounts[prefix601]
+	afterRetry601 := applyCalls
 	mu.Unlock()
 	if afterRetry601 <= beforeRetry601 {
-		t.Fatalf("expected PauseService retry on subsequent flow upload for forward 601, before=%d after=%d", beforeRetry601, afterRetry601)
+		t.Fatalf("expected KernelApply retry on subsequent traffic batch for forward 601, before=%d after=%d", beforeRetry601, afterRetry601)
 	}
 	if err := r.DB().Where("id = 601").First(&f601).Error; err != nil {
 		t.Fatal(err)
@@ -1279,17 +1032,17 @@ func TestQuotaPauseFailureRetriesUntilNodeConfirms(t *testing.T) {
 		t.Fatalf("expected forward 601 confirmed paused after retry, got status=%d pending=%d reason=%q", f601.Status, f601.PausePending, f601.PauseReason)
 	}
 
-	// 2. Tunnel-level quota exceeded while node rejects PauseService:
+	// 2. Tunnel-level quota exceeded while node rejects KernelApply:
 	//    forward stays status=1 with pause_pending=1, and background job retries until node confirms.
 	mu.Lock()
-	rejectPauseFor[prefix602] = true
+	rejectApply = true
 	mu.Unlock()
 
 	metas602, err := r.GetFlowUploadForwardMetas([]int64{602})
 	if err != nil {
 		t.Fatal(err)
 	}
-	batchTun := h.buildFlowUploadBatch([]flowItem{{N: prefix602, U: mibBytes, D: 100}}, metas602)
+	batchTun := buildNftFlowUploadBatch([]nftTrafficDelta{{ForwardID: 602, BytesIn: 100, BytesOut: mibBytes}}, metas602)
 	if err := h.applyFlowUploadBatch(1, batchTun, now); err != nil {
 		t.Fatalf("applyFlowUploadBatch 602 failed: %v", err)
 	}
@@ -1298,21 +1051,21 @@ func TestQuotaPauseFailureRetriesUntilNodeConfirms(t *testing.T) {
 		t.Fatal(err)
 	}
 	if f602.Status != 1 || f602.PausePending != 1 || f602.PauseReason != model.ForwardPauseReasonQuota {
-		t.Fatalf("expected forward 602 to remain running with pause_pending=1 after rejected PauseService, got status=%d pending=%d reason=%q", f602.Status, f602.PausePending, f602.PauseReason)
+		t.Fatalf("expected forward 602 to remain running with pause_pending=1 after rejected KernelApply, got status=%d pending=%d reason=%q", f602.Status, f602.PausePending, f602.PauseReason)
 	}
 
-	// Background job runs while node accepts PauseService -> confirms pause even without new flow uploads.
+	// Background job runs while node accepts KernelApply -> confirms pause even without new traffic batches.
 	mu.Lock()
-	rejectPauseFor[prefix602] = false
-	beforeRetry602 := pauseCallCounts[prefix602]
+	rejectApply = false
+	beforeRetry602 := applyCalls
 	mu.Unlock()
 
 	h.runResetAndExpiryJob(now.Add(time.Minute))
 	mu.Lock()
-	afterRetry602 := pauseCallCounts[prefix602]
+	afterRetry602 := applyCalls
 	mu.Unlock()
 	if afterRetry602 <= beforeRetry602 {
-		t.Fatalf("expected background job to retry PauseService for forward 602, before=%d after=%d", beforeRetry602, afterRetry602)
+		t.Fatalf("expected background job to retry KernelApply for forward 602, before=%d after=%d", beforeRetry602, afterRetry602)
 	}
 	if err := r.DB().Where("id = 602").First(&f602).Error; err != nil {
 		t.Fatal(err)
@@ -1321,14 +1074,14 @@ func TestQuotaPauseFailureRetriesUntilNodeConfirms(t *testing.T) {
 		t.Fatalf("expected forward 602 confirmed paused after background retry, got status=%d pending=%d reason=%q", f602.Status, f602.PausePending, f602.PauseReason)
 	}
 
-	// 3. Pending quota pause is cleared if flow is reset before node confirms PauseService.
+	// 3. Pending quota pause is cleared if flow is reset before node confirms KernelApply.
 	if res := callHandlerJSON(t, h.userResetFlow, map[string]interface{}{"id": utTun.ID, "type": 2}, nil); int(res["code"].(float64)) != 0 {
 		t.Fatalf("reset utTun failed: %#v", res)
 	}
 	mu.Lock()
-	rejectPauseFor[prefix602] = true
+	rejectApply = true
 	mu.Unlock()
-	batchTun2 := h.buildFlowUploadBatch([]flowItem{{N: prefix602, U: mibBytes, D: 200}}, metas602)
+	batchTun2 := buildNftFlowUploadBatch([]nftTrafficDelta{{ForwardID: 602, BytesIn: 200, BytesOut: mibBytes}}, metas602)
 	if err := h.applyFlowUploadBatch(1, batchTun2, now.Add(2*time.Minute)); err != nil {
 		t.Fatalf("applyFlowUploadBatch 602 #2 failed: %v", err)
 	}
@@ -1340,18 +1093,20 @@ func TestQuotaPauseFailureRetriesUntilNodeConfirms(t *testing.T) {
 	}
 	// Now reset flow before background retry runs -> pending flag clears, background job must NOT pause it!
 	mu.Lock()
-	rejectPauseFor[prefix602] = false
-	beforeAfterReset := pauseCallCounts[prefix602]
+	rejectApply = false
 	mu.Unlock()
 	if res := callHandlerJSON(t, h.userResetFlow, map[string]interface{}{"id": utTun.ID, "type": 2}, nil); int(res["code"].(float64)) != 0 {
 		t.Fatalf("reset utTun #2 failed: %#v", res)
 	}
+	mu.Lock()
+	beforeAfterReset := applyCalls
+	mu.Unlock()
 	h.runResetAndExpiryJob(now.Add(3 * time.Minute))
 	mu.Lock()
-	afterResetRun := pauseCallCounts[prefix602]
+	afterResetRun := applyCalls
 	mu.Unlock()
 	if afterResetRun != beforeAfterReset {
-		t.Fatalf("expected no PauseService after quota reset cleared pending pause, before=%d after=%d", beforeAfterReset, afterResetRun)
+		t.Fatalf("expected no KernelApply after quota reset cleared pending pause, before=%d after=%d", beforeAfterReset, afterResetRun)
 	}
 	if err := r.DB().Where("id = 602").First(&f602).Error; err != nil {
 		t.Fatal(err)

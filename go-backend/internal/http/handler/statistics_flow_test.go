@@ -18,7 +18,7 @@ func TestFlowStatisticsAdminAndUserPackage24hSeries(t *testing.T) {
 
 	now := time.Now()
 	nowMs := now.UnixMilli()
-	if err := r.DB().Exec(`INSERT INTO tunnel(name, type, protocol, flow, status, created_time, updated_time, inx) VALUES('T1', 1, 'tls', 1, 1, ?, ?, 1)`, nowMs, nowMs).Error; err != nil {
+	if err := r.DB().Exec(`INSERT INTO tunnel(name, type, flow, status, created_time, updated_time, inx) VALUES('T1', 1, 1, 1, ?, ?, 1)`, nowMs, nowMs).Error; err != nil {
 		t.Fatalf("seed tunnel: %v", err)
 	}
 	tunnelID := mustLastInsertID(t, r, "tunnel")

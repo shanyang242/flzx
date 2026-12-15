@@ -25,4 +25,6 @@
 - `captcha_enabled`、`cloudflare_site_key`、`cloudflare_secret_key`：验证码设置。只在用户要求改变认证方式时修改，不能为了自动登录擅自停用。
 - `github_proxy_enabled`、`github_proxy_url`：发布资源下载代理。
 
-配置值均为字符串，例如开关使用 `"true"` / `"false"`。先查询现值再修改指定键，不用整个配置快照覆盖。读取敏感键需要管理员，某些系统管理键始终不可读或不可改；尊重接口拒绝结果，不导出密钥或完整敏感配置。
+配置值均为字符串，例如开关使用 `"true"` / `"false"`。先查询现值再修改指定键，不用整个配置快照覆盖。普通用户仅允许通过 `/api/v1/config/get` 读取显式白名单内的公开界面项与 `forward_compact_mode`；面板地址、代理、分组偏好和敏感键仅限管理员，某些系统管理键始终不可读或不可改；尊重接口拒绝结果，不导出密钥或完整敏感配置。
+
+订阅统计接口 `/api/v1/open_api/sub_store` 禁止在 URL 查询串中传递 `pwd`，应使用 `POST` JSON/表单请求体或 HTTP Basic Auth 认证。

@@ -32,6 +32,9 @@ REPO="shanyang242/flzx"
 
 # 固定版本号（Release 构建时自动填充，留空则获取最新版）
 PINNED_VERSION=""
+# 固定二进制 SHA-256 摘要（Release 构建时自动填充，防止镜像或传输篡改）
+PINNED_SHA256_AMD64=""
+PINNED_SHA256_ARM64=""
 
 # 获取系统架构
 get_architecture() {
@@ -201,18 +204,141 @@ resolve_version() {
 # 构建下载地址
 build_download_url() {
     local ARCH=$(get_architecture)
-    echo "https://github.com/${REPO}/releases/download/${RESOLVED_VERSION}/gost-${ARCH}"
+    echo "https://github.com/${REPO}/releases/download/${RESOLVED_VERSION}/flzx-agent-${ARCH}"
+}
+
+REALM_VERSION="2.9.6"
+
+sha256_file() {
+  local target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$target" | awk '{print tolower($1)}'
+    return 0
+  fi
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$target" | awk '{print tolower($1)}'
+    return 0
+  fi
+  if command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$target" | awk '{print tolower($NF)}'
+    return 0
+  fi
+  echo "❌ 缺少 SHA-256 校验工具（sha256sum / shasum / openssl），拒绝安装未校验的二进制文件。" >&2
+  return 1
+}
+
+verify_agent_binary() {
+  local binary_path="$1"
+  local arch expected_sha256 actual_sha256 checksum_url checksum_raw
+  arch=$(get_architecture)
+
+  expected_sha256=""
+  if [[ -n "$PINNED_VERSION" && "${RESOLVED_VERSION:-}" == "$PINNED_VERSION" && -z "${FLZX_CUSTOM_DOWNLOAD_URL:-}" ]]; then
+    case "$arch" in
+      amd64) expected_sha256="$PINNED_SHA256_AMD64" ;;
+      arm64) expected_sha256="$PINNED_SHA256_ARM64" ;;
+    esac
+  fi
+
+  if [[ -z "$expected_sha256" ]]; then
+    if [[ -n "${CHECKSUM_URL:-}" ]]; then
+      checksum_url="$CHECKSUM_URL"
+    elif [[ -n "${FLZX_CUSTOM_DOWNLOAD_URL:-}" ]]; then
+      checksum_url="${DOWNLOAD_URL}.sha256"
+    else
+      # Unpinned fallback: fetch checksum directly from GitHub instead of the mirror.
+      checksum_url="$(build_download_url).sha256"
+    fi
+    echo "🔐 正在获取并校验 SHA-256 摘要..."
+    checksum_raw=$(curl -fsSL "$checksum_url" 2>/dev/null || true)
+    expected_sha256=$(printf '%s\n' "$checksum_raw" | awk 'NR==1 {print tolower($1)}')
+  fi
+
+  if [[ ! "$expected_sha256" =~ ^[0-9a-f]{64}$ ]]; then
+    echo "❌ 无法获取有效的 Agent SHA-256 校验值，已中止安装。" >&2
+    return 1
+  fi
+
+  actual_sha256=$(sha256_file "$binary_path") || return 1
+  if [[ "$actual_sha256" != "$expected_sha256" ]]; then
+    echo "❌ Agent 完整性校验失败：期望 ${expected_sha256}，实际 ${actual_sha256}" >&2
+    return 1
+  fi
+  echo "✅ Agent SHA-256 校验通过: ${actual_sha256}"
+  return 0
+}
+
+install_realm_binary() {
+  local arch realm_arch expected_sha256 target_dir target_bin tmp_dir archive_url actual_sha256
+  arch=$(get_architecture)
+  case "$arch" in
+    amd64)
+      realm_arch="x86_64-unknown-linux-musl"
+      expected_sha256="b1cc335547bea8bb2a88178bef12ec7f2363e36200e7ea1d4e1e67627929bf65"
+      ;;
+    arm64)
+      realm_arch="aarch64-unknown-linux-musl"
+      expected_sha256="f4c0318dd86854da483dcb7645b4f39cae2cc3f91c688fef969d53220b949488"
+      ;;
+    *)
+      echo "⚠️ 当前架构 ${arch} 暂未预装 realm，将在首次下发规则时自动处理。"
+      return 0
+      ;;
+  esac
+
+  target_dir="$INSTALL_DIR/kernels/realm/bin/$REALM_VERSION"
+  target_bin="$target_dir/realm"
+  if [[ -x "$target_bin" ]]; then
+    echo "⏭️ realm ${REALM_VERSION} 已存在: $target_bin"
+    return 0
+  fi
+
+  archive_url=$(maybe_proxy_url "https://github.com/zhboner/realm/releases/download/v${REALM_VERSION}/realm-${realm_arch}.tar.gz")
+  tmp_dir=$(mktemp -d)
+  echo "⬇️ 下载 realm ${REALM_VERSION} 中..."
+  if ! curl -fsSL "$archive_url" -o "$tmp_dir/realm.tar.gz"; then
+    rm -rf "$tmp_dir"
+    echo "⚠️ realm 预装下载失败，将在首次下发规则时自动重试。"
+    return 0
+  fi
+
+  if ! actual_sha256=$(sha256_file "$tmp_dir/realm.tar.gz"); then
+    rm -rf "$tmp_dir"
+    echo "⚠️ 无法校验 realm 压缩包，已跳过预装。"
+    return 0
+  fi
+  if [[ "$actual_sha256" != "$expected_sha256" ]]; then
+    rm -rf "$tmp_dir"
+    echo "⚠️ realm 校验失败，将在首次下发规则时自动重试。"
+    return 0
+  fi
+
+  mkdir -p "$target_dir"
+  if tar -xzf "$tmp_dir/realm.tar.gz" -C "$tmp_dir" realm && [[ -f "$tmp_dir/realm" ]]; then
+    mv "$tmp_dir/realm" "$target_bin"
+    chmod 755 "$target_bin"
+    echo "✅ realm ${REALM_VERSION} 已安装到: $target_bin"
+  else
+    echo "⚠️ realm 解压失败，将在首次下发规则时自动重试。"
+  fi
+  rm -rf "$tmp_dir"
 }
 
 ensure_download_url_initialized() {
   ensure_alpine_runtime_dependencies || return 1
 
   if [[ -n "${DOWNLOAD_URL:-}" ]]; then
+    FLZX_CUSTOM_DOWNLOAD_URL=1
     return 0
   fi
 
   RESOLVED_VERSION=$(resolve_version) || return 1
-  DOWNLOAD_URL=$(maybe_proxy_url "$(build_download_url)")
+  local direct_url
+  direct_url=$(build_download_url)
+  DOWNLOAD_URL=$(maybe_proxy_url "$direct_url")
+  if [[ -z "${CHECKSUM_URL:-}" ]]; then
+    CHECKSUM_URL="${direct_url}.sha256"
+  fi
 }
 
 
@@ -237,74 +363,6 @@ delete_self() {
   SCRIPT_PATH="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")"
   sleep 1
   rm -f "$SCRIPT_PATH" && echo "✅ 脚本文件已删除" || echo "❌ 删除脚本文件失败"
-}
-
-# 检查并安装 tcpkill
-check_and_install_tcpkill() {
-  # 检查 tcpkill 是否已安装
-  if command -v tcpkill &> /dev/null; then
-    return 0
-  fi
-  
-  # 检测操作系统类型
-  OS_TYPE=$(uname -s)
-  
-  # 检查是否需要 sudo
-  if [[ $EUID -ne 0 ]]; then
-    SUDO_CMD="sudo"
-  else
-    SUDO_CMD=""
-  fi
-  
-  if [[ "$OS_TYPE" == "Darwin" ]]; then
-    if command -v brew &> /dev/null; then
-      brew install dsniff &> /dev/null
-    fi
-    return 0
-  fi
-  
-  # 检测 Linux 发行版并安装对应的包
-  if [ -f /etc/os-release ]; then
-    . /etc/os-release
-    DISTRO=$ID
-  elif [ -f /etc/redhat-release ]; then
-    DISTRO="rhel"
-  elif [ -f /etc/debian_version ]; then
-    DISTRO="debian"
-  else
-    return 0
-  fi
-  
-  case $DISTRO in
-    ubuntu|debian)
-      $SUDO_CMD apt update &> /dev/null
-      $SUDO_CMD apt install -y dsniff &> /dev/null
-      ;;
-    centos|rhel|fedora)
-      if command -v dnf &> /dev/null; then
-        $SUDO_CMD dnf install -y dsniff &> /dev/null
-      elif command -v yum &> /dev/null; then
-        $SUDO_CMD yum install -y dsniff &> /dev/null
-      fi
-      ;;
-    alpine)
-      $SUDO_CMD apk add --no-cache dsniff &> /dev/null
-      ;;
-    arch|manjaro)
-      $SUDO_CMD pacman -S --noconfirm dsniff &> /dev/null
-      ;;
-    opensuse*|sles)
-      $SUDO_CMD zypper install -y dsniff &> /dev/null
-      ;;
-    gentoo)
-      $SUDO_CMD emerge --ask=n net-analyzer/dsniff &> /dev/null
-      ;;
-    void)
-      $SUDO_CMD xbps-install -Sy dsniff &> /dev/null
-      ;;
-  esac
-  
-  return 0
 }
 
 json_escape() {
@@ -403,7 +461,7 @@ write_agent_service() {
       mkdir -p "$(dirname "$AGENT_SYSTEMD_SERVICE_FILE")"
       cat > "$AGENT_SYSTEMD_SERVICE_FILE" <<EOF
 [Unit]
-Description=FLZX Agent Proxy Service
+Description=FLZX Agent Service
 After=network.target
 
 [Service]
@@ -424,7 +482,7 @@ EOF
 #!/sbin/openrc-run
 
 name="$AGENT_NAME"
-description="FLZX Agent Proxy Service"
+description="FLZX Agent Service"
 command="$INSTALL_DIR/$AGENT_NAME"
 directory="$INSTALL_DIR"
 command_background="yes"
@@ -563,8 +621,6 @@ install_agent() {
 
   get_config_params
 
-  # 检查并安装 tcpkill
-  check_and_install_tcpkill
   ensure_service_manager || exit 1
 
   mkdir -p "$INSTALL_DIR"
@@ -583,10 +639,13 @@ install_agent() {
   # 下载 FLZX agent
   echo "⬇️ 下载 FLZX agent 中..."
   rm -f "$tmp_binary"
-  curl -L "$DOWNLOAD_URL" -o "$tmp_binary"
-  if [[ ! -f "$tmp_binary" || ! -s "$tmp_binary" ]]; then
+  if ! curl -fsSL "$DOWNLOAD_URL" -o "$tmp_binary" || [[ ! -s "$tmp_binary" ]]; then
     rm -f "$tmp_binary"
     echo "❌ 下载失败，请检查网络或下载链接。"
+    exit 1
+  fi
+  if ! verify_agent_binary "$tmp_binary"; then
+    rm -f "$tmp_binary"
     exit 1
   fi
   mv "$tmp_binary" "$INSTALL_DIR/$AGENT_NAME"
@@ -596,24 +655,16 @@ install_agent() {
   # 打印版本
   echo "🔎 FLZX agent 版本：$($INSTALL_DIR/$AGENT_NAME -V)"
 
+  # 在 agent 目录内预装 realm
+  install_realm_binary
+
   # 写入 config.json (安装时总是创建新的)
   CONFIG_FILE="$INSTALL_DIR/config.json"
   echo "📄 创建新配置: config.json"
   write_agent_config "$CONFIG_FILE"
 
-  # 写入 gost.json
-  GOST_CONFIG="$INSTALL_DIR/gost.json"
-  if [[ -f "$GOST_CONFIG" ]]; then
-    echo "⏭️ 跳过配置文件: gost.json (已存在)"
-  else
-    echo "📄 创建新配置: gost.json"
-    cat > "$GOST_CONFIG" <<EOF
-{}
-EOF
-  fi
-
   # 加强权限
-  chmod 600 "$INSTALL_DIR"/*.json
+  chmod 600 "$INSTALL_DIR/config.json"
 
   # 创建 systemd 或 OpenRC 服务
   write_agent_service
@@ -647,16 +698,18 @@ update_agent() {
   
   echo "📥 使用下载地址: $DOWNLOAD_URL"
   
-  # 检查并安装 tcpkill
-  check_and_install_tcpkill
   ensure_service_manager || return 1
   
   # 先下载新版本
   echo "⬇️ 下载最新版本..."
   rm -f "$INSTALL_DIR/$AGENT_NAME.new"
-  curl -L "$DOWNLOAD_URL" -o "$INSTALL_DIR/$AGENT_NAME.new"
-  if [[ ! -f "$INSTALL_DIR/$AGENT_NAME.new" || ! -s "$INSTALL_DIR/$AGENT_NAME.new" ]]; then
+  if ! curl -fsSL "$DOWNLOAD_URL" -o "$INSTALL_DIR/$AGENT_NAME.new" || [[ ! -s "$INSTALL_DIR/$AGENT_NAME.new" ]]; then
+    rm -f "$INSTALL_DIR/$AGENT_NAME.new"
     echo "❌ 下载失败。"
+    return 1
+  fi
+  if ! verify_agent_binary "$INSTALL_DIR/$AGENT_NAME.new"; then
+    rm -f "$INSTALL_DIR/$AGENT_NAME.new"
     return 1
   fi
 
@@ -672,6 +725,9 @@ update_agent() {
   
   # 打印版本
   echo "🔎 新版本：$($INSTALL_DIR/$AGENT_NAME -V)"
+
+  # 确保 realm 已安装
+  install_realm_binary
 
   # 重启服务
   echo "🔄 重启服务..."
@@ -700,6 +756,12 @@ uninstall_agent() {
     echo "🛑 停止并禁用服务..."
     stop_agent_service
     disable_agent_service
+  fi
+
+  # 停止可能残留的 realm 进程并清理 nftables 统计表
+  pkill -f "$INSTALL_DIR/kernels/realm" 2>/dev/null || true
+  if command -v nft >/dev/null 2>&1; then
+    nft delete table inet flzx_kernel 2>/dev/null || true
   fi
 
   # 删除服务文件

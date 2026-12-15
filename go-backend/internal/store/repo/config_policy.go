@@ -24,6 +24,12 @@ var publicConfigKeys = map[string]struct{}{
 	"hide_footer_brand":   {},
 }
 
+// userReadableConfigKeys enumerates the non-public keys a logged-in non-admin
+// user may read via /api/v1/config/get. Everything else is admin-only.
+var userReadableConfigKeys = map[string]struct{}{
+	"forward_compact_mode": {},
+}
+
 var sensitiveConfigKeys = map[string]struct{}{
 	"jwt_secret":            {},
 	"license_key":           {},
@@ -75,6 +81,15 @@ func PolicyForConfig(name string) ConfigAccessPolicy {
 
 func IsPublicConfigKey(name string) bool {
 	_, ok := publicConfigKeys[normalizeConfigKey(name)]
+	return ok
+}
+
+func IsUserReadableConfigKey(name string) bool {
+	key := normalizeConfigKey(name)
+	if _, ok := publicConfigKeys[key]; ok {
+		return true
+	}
+	_, ok := userReadableConfigKeys[key]
 	return ok
 }
 

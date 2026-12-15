@@ -3,7 +3,6 @@ package repo
 import (
 	"errors"
 	"sort"
-	"strings"
 	"time"
 
 	"gorm.io/gorm"
@@ -108,6 +107,19 @@ func (r *Repository) UpdateForwardStatusWithReason(forwardID int64, status int, 
 	}).Error
 }
 
+func (r *Repository) RestoreForwardControlState(forwardID int64, status int, pauseReason string, pausePending, resumePending int, updatedTime int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	return r.db.Model(&model.Forward{}).Where("id = ?", forwardID).Updates(map[string]interface{}{
+		"status":         status,
+		"pause_reason":   pauseReason,
+		"pause_pending":  pausePending,
+		"resume_pending": resumePending,
+		"updated_time":   updatedTime,
+	}).Error
+}
+
 func (r *Repository) MarkForwardPausePending(forwardID int64, pauseReason string, now int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
@@ -176,8 +188,6 @@ func (r *Repository) GetTunnelRecord(tunnelID int64) (*model.TunnelRecord, error
 		Status:       t.Status,
 		Flow:         t.Flow,
 		TrafficRatio: t.TrafficRatio,
-		Protocol:     t.Protocol,
-		Engine:       strings.ToLower(strings.TrimSpace(t.Engine)),
 	}
 	if tr.Flow != 1 && tr.Flow != 2 {
 		tr.Flow = 1
@@ -210,28 +220,6 @@ func (r *Repository) ForwardExists(forwardID int64) (bool, error) {
 		return false, err
 	}
 	return count > 0, nil
-}
-
-// ListStandaloneGostForwards returns only entries not already covered by
-// tunnel redeployment. Realm is reconciled once per node by the kernel path.
-func (r *Repository) ListStandaloneGostForwards(nodeID int64, onlyIDs ...int64) ([]model.ForwardRecord, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var rows []model.Forward
-	query := r.db.Model(&model.Forward{}).
-		Joins("JOIN tunnel t ON t.id = forward.tunnel_id").
-		Where("t.status = 1 AND LOWER(TRIM(COALESCE(t.engine, ''))) <> 'realm'").
-		Where("forward.id IN (SELECT forward_id FROM forward_port WHERE node_id=?)", nodeID).
-		Where("t.id NOT IN (SELECT tunnel_id FROM chain_tunnel WHERE node_id=?)", nodeID)
-	if len(onlyIDs) > 0 {
-		query = query.Where("forward.id IN ?", onlyIDs)
-	}
-	err := query.Order("forward.id ASC").Find(&rows).Error
-	if err != nil {
-		return nil, err
-	}
-	return forwardRecordsFromModels(rows), nil
 }
 
 func sortedFlowUploadTargetIDs(totals map[int64][2]int64) []int64 {

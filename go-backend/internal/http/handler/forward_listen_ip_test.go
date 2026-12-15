@@ -23,8 +23,8 @@ func TestTunnelListenOptions(t *testing.T) {
 
 	addNode := func(name, ip, v4, v6, extra string) int64 {
 		if err := db.Exec(`
-			INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, extra_ips, port, interface_name, version, http, tls, socks, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
-			VALUES(?, ?, ?, ?, ?, ?, '30000-30010', '', 'v1', 0, 0, 0, ?, ?, 1, '[::]', '[::]', 0)`,
+			INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, extra_ips, port, interface_name, version, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
+			VALUES(?, ?, ?, ?, ?, ?, '30000-30010', '', 'v1', ?, ?, 1, '[::]', '[::]', 0)`,
 			name, name+"-secret", ip, v4, v6, extra, now, now).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -34,8 +34,8 @@ func TestTunnelListenOptions(t *testing.T) {
 	}
 	addTunnel := func(name, inIP string, entries ...int64) int64 {
 		if err := db.Exec(`
-			INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, in_ip, inx)
-			VALUES(?, 1.0, 1, 'tls', 99999, ?, ?, 1, ?, 0)`, name, now, now, inIP).Error; err != nil {
+			INSERT INTO tunnel(name, traffic_ratio, type, flow, created_time, updated_time, status, in_ip, inx)
+			VALUES(?, 1.0, 1, 99999, ?, ?, 1, ?, 0)`, name, now, now, inIP).Error; err != nil {
 			t.Fatal(err)
 		}
 		var id int64

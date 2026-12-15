@@ -10,23 +10,23 @@ import (
 
 // User maps to the "user" table.
 type User struct {
-	ID                int64         `gorm:"primaryKey;autoIncrement"`
-	User              string        `gorm:"column:user;type:varchar(100);not null"`
-	Pwd               string        `gorm:"type:varchar(100);not null"`
-	RoleID            int           `gorm:"column:role_id;not null"`
-	ExpTime           int64         `gorm:"column:exp_time;not null"`
-	Flow              int64         `gorm:"not null"`
-	FlowMiB           int64         `gorm:"column:flow_mib;not null;default:0"`
-	InFlow            int64         `gorm:"column:in_flow;not null;default:0"`
-	OutFlow           int64         `gorm:"column:out_flow;not null;default:0"`
-	FlowResetTime     int64         `gorm:"column:flow_reset_time;not null"`
-	FlowResetAt       int64         `gorm:"column:flow_reset_at;not null;default:0"`
-	Num               int           `gorm:"not null"`
-	CreatedTime       int64         `gorm:"column:created_time;not null"`
-	UpdatedTime       sql.NullInt64 `gorm:"column:updated_time"`
-	Status            int           `gorm:"not null"`
-	PasswordChangedAt int64         `gorm:"column:password_changed_at;not null;default:0"`
-	MaxConn           int           `gorm:"column:max_conn;not null;default:0"`
+	ID                 int64         `gorm:"primaryKey;autoIncrement"`
+	User               string        `gorm:"column:user;type:varchar(100);not null"`
+	Pwd                string        `gorm:"type:varchar(100);not null"`
+	RoleID             int           `gorm:"column:role_id;not null"`
+	ExpTime            int64         `gorm:"column:exp_time;not null"`
+	Flow               int64         `gorm:"not null"`
+	FlowMiB            int64         `gorm:"column:flow_mib;not null;default:0"`
+	InFlow             int64         `gorm:"column:in_flow;not null;default:0"`
+	OutFlow            int64         `gorm:"column:out_flow;not null;default:0"`
+	FlowResetTime      int64         `gorm:"column:flow_reset_time;not null"`
+	FlowResetAt        int64         `gorm:"column:flow_reset_at;not null;default:0"`
+	Num                int           `gorm:"not null"`
+	CreatedTime        int64         `gorm:"column:created_time;not null"`
+	UpdatedTime        sql.NullInt64 `gorm:"column:updated_time"`
+	Status             int           `gorm:"not null"`
+	PasswordChangedAt  int64         `gorm:"column:password_changed_at;not null;default:0"`
+	MustChangePassword int           `gorm:"column:must_change_password;not null;default:0"`
 }
 
 func (User) TableName() string { return "user" }
@@ -44,41 +44,35 @@ const (
 
 // Forward maps to the "forward" table.
 type Forward struct {
-	ID                   int64         `gorm:"primaryKey;autoIncrement"`
-	UserID               int64         `gorm:"column:user_id;not null;index"`
-	UserName             string        `gorm:"column:user_name;type:varchar(100);not null"`
-	Name                 string        `gorm:"type:varchar(100);not null"`
-	TunnelID             int64         `gorm:"column:tunnel_id;not null;index"`
-	RemoteAddr           string        `gorm:"column:remote_addr;type:text;not null"`
-	Strategy             string        `gorm:"type:varchar(100);not null;default:'fifo'"`
-	InFlow               int64         `gorm:"not null;default:0"`
-	OutFlow              int64         `gorm:"column:out_flow;not null;default:0"`
-	CreatedTime          int64         `gorm:"column:created_time;not null"`
-	UpdatedTime          int64         `gorm:"column:updated_time;not null"`
-	Status               int           `gorm:"not null"`
-	PauseReason          string        `gorm:"column:pause_reason;type:varchar(32);not null;default:''"`
-	PausePending         int           `gorm:"column:pause_pending;not null;default:0"`
-	ResumePending        int           `gorm:"column:resume_pending;not null;default:0"`
-	Inx                  int           `gorm:"not null;default:0"`
-	SpeedID              sql.NullInt64 `gorm:"column:speed_id"`
-	MaxConn              int           `gorm:"column:max_conn;not null;default:0"`
-	IPMaxConn            int           `gorm:"column:ip_max_conn;not null;default:0"`
-	IPSpeedID            sql.NullInt64 `gorm:"column:ip_speed_id"`
-	ProxyProtocol        int           `gorm:"column:proxy_protocol;not null;default:0"`
-	ProxyProtocolReceive int           `gorm:"column:proxy_protocol_receive;not null;default:0"`
-	ProxyProtocolSend    int           `gorm:"column:proxy_protocol_send;not null;default:0"`
+	ID                   int64  `gorm:"primaryKey;autoIncrement"`
+	UserID               int64  `gorm:"column:user_id;not null;index"`
+	UserName             string `gorm:"column:user_name;type:varchar(100);not null"`
+	Name                 string `gorm:"type:varchar(100);not null"`
+	TunnelID             int64  `gorm:"column:tunnel_id;not null;index"`
+	RemoteAddr           string `gorm:"column:remote_addr;type:text;not null"`
+	Strategy             string `gorm:"type:varchar(100);not null;default:'round'"`
+	InFlow               int64  `gorm:"not null;default:0"`
+	OutFlow              int64  `gorm:"column:out_flow;not null;default:0"`
+	CreatedTime          int64  `gorm:"column:created_time;not null"`
+	UpdatedTime          int64  `gorm:"column:updated_time;not null"`
+	Status               int    `gorm:"not null"`
+	PauseReason          string `gorm:"column:pause_reason;type:varchar(32);not null;default:''"`
+	PausePending         int    `gorm:"column:pause_pending;not null;default:0"`
+	ResumePending        int    `gorm:"column:resume_pending;not null;default:0"`
+	Inx                  int    `gorm:"not null;default:0"`
+	ProxyProtocol        int    `gorm:"column:proxy_protocol;not null;default:0"`
+	ProxyProtocolReceive int    `gorm:"column:proxy_protocol_receive;not null;default:0"`
+	ProxyProtocolSend    int    `gorm:"column:proxy_protocol_send;not null;default:0"`
 }
 
 func (Forward) TableName() string { return "forward" }
 
-// PendingForwardCleanup preserves the service identity across grant and tunnel deletion.
+// PendingForwardCleanup tracks nodes whose realm configuration needs re-syncing
+// after a forward or tunnel was deleted/migrated while the node was offline.
 type PendingForwardCleanup struct {
-	ID           int64 `gorm:"primaryKey;autoIncrement"`
-	NodeID       int64 `gorm:"index;not null"`
-	ForwardID    int64
-	UserID       int64
-	UserTunnelID int64
-	Realm        bool
+	ID        int64 `gorm:"primaryKey;autoIncrement"`
+	NodeID    int64 `gorm:"index;not null"`
+	ForwardID int64
 }
 
 func (PendingForwardCleanup) TableName() string { return "pending_forward_cleanup" }
@@ -107,20 +101,12 @@ type Node struct {
 	Port                    string         `gorm:"type:text;not null"`
 	InterfaceName           sql.NullString `gorm:"column:interface_name;type:varchar(200)"`
 	Version                 sql.NullString `gorm:"type:varchar(100)"`
-	HTTP                    int            `gorm:"column:http;not null;default:0"`
-	TLS                     int            `gorm:"column:tls;not null;default:0"`
-	Socks                   int            `gorm:"not null;default:0"`
 	CreatedTime             int64          `gorm:"column:created_time;not null"`
 	UpdatedTime             sql.NullInt64  `gorm:"column:updated_time"`
 	Status                  int            `gorm:"not null"`
 	TCPListenAddr           string         `gorm:"column:tcp_listen_addr;type:varchar(100);not null;default:'[::]'"`
 	UDPListenAddr           string         `gorm:"column:udp_listen_addr;type:varchar(100);not null;default:'[::]'"`
 	Inx                     int            `gorm:"not null;default:0"`
-	IsRemote                int            `gorm:"column:is_remote;default:0"`
-	ForwardMode             string         `gorm:"column:forward_mode;type:varchar(20);not null;default:'agent'"`
-	RemoteURL               sql.NullString `gorm:"column:remote_url;type:text"`
-	RemoteToken             sql.NullString `gorm:"column:remote_token;type:text"`
-	RemoteConfig            sql.NullString `gorm:"column:remote_config;type:text"`
 	ExpiryReminderDismissed int            `gorm:"column:expiry_reminder_dismissed;not null;default:0"`
 	// NftError is why the agent cannot use nftables (not installed, no
 	// permission in a container), as last reported; empty when it can.
@@ -206,19 +192,6 @@ type NftCounterState struct {
 
 func (NftCounterState) TableName() string { return "nft_counter_state" }
 
-type SpeedLimit struct {
-	ID          int64          `gorm:"primaryKey;autoIncrement"`
-	Name        string         `gorm:"type:varchar(100);not null"`
-	Speed       int            `gorm:"not null"`
-	TunnelID    sql.NullInt64  `gorm:"column:tunnel_id"`
-	TunnelName  sql.NullString `gorm:"column:tunnel_name;type:varchar(100)"`
-	CreatedTime int64          `gorm:"column:created_time;not null"`
-	UpdatedTime sql.NullInt64  `gorm:"column:updated_time"`
-	Status      int            `gorm:"not null"`
-}
-
-func (SpeedLimit) TableName() string { return "speed_limit" }
-
 type StatisticsFlow struct {
 	ID          int64  `gorm:"primaryKey;autoIncrement" json:"id"`
 	UserID      int64  `gorm:"column:user_id;not null;index" json:"userId"`
@@ -234,8 +207,7 @@ type Tunnel struct {
 	ID           int64          `gorm:"primaryKey;autoIncrement"`
 	Name         string         `gorm:"type:varchar(100);not null"`
 	TrafficRatio float64        `gorm:"column:traffic_ratio;not null;default:1.0"`
-	Type         int            `gorm:"not null"`
-	Protocol     string         `gorm:"type:varchar(10);not null;default:'tls'"`
+	Type         int            `gorm:"not null;default:1"`
 	Flow         int64          `gorm:"not null"`
 	CreatedTime  int64          `gorm:"column:created_time;not null"`
 	UpdatedTime  int64          `gorm:"column:updated_time;not null"`
@@ -243,9 +215,6 @@ type Tunnel struct {
 	InIP         sql.NullString `gorm:"column:in_ip;type:text"`
 	Inx          int            `gorm:"not null;default:0"`
 	IPPreference string         `gorm:"column:ip_preference;type:varchar(10);not null;default:''"`
-	// Engine runs the tunnel's forwards: "" = the agent's forwarder,
-	// "realm" = realm on the entry nodes (port forward tunnels only).
-	Engine string `gorm:"column:engine;type:varchar(20);not null;default:''"`
 }
 
 func (Tunnel) TableName() string { return "tunnel" }
@@ -265,19 +234,18 @@ type ChainTunnel struct {
 func (ChainTunnel) TableName() string { return "chain_tunnel" }
 
 type UserTunnel struct {
-	ID            int64         `gorm:"primaryKey;autoIncrement"`
-	UserID        int64         `gorm:"column:user_id;not null;uniqueIndex:idx_user_tunnel_unique"`
-	TunnelID      int64         `gorm:"column:tunnel_id;not null;uniqueIndex:idx_user_tunnel_unique"`
-	SpeedID       sql.NullInt64 `gorm:"column:speed_id"`
-	Num           int           `gorm:"not null"`
-	Flow          int64         `gorm:"not null"`
-	FlowMiB       int64         `gorm:"column:flow_mib;not null;default:0"`
-	InFlow        int64         `gorm:"column:in_flow;not null;default:0"`
-	OutFlow       int64         `gorm:"column:out_flow;not null;default:0"`
-	FlowResetTime int64         `gorm:"column:flow_reset_time;not null"`
-	FlowResetAt   int64         `gorm:"column:flow_reset_at;not null;default:0"`
-	ExpTime       int64         `gorm:"column:exp_time;not null"`
-	Status        int           `gorm:"not null"`
+	ID            int64 `gorm:"primaryKey;autoIncrement"`
+	UserID        int64 `gorm:"column:user_id;not null;uniqueIndex:idx_user_tunnel_unique"`
+	TunnelID      int64 `gorm:"column:tunnel_id;not null;uniqueIndex:idx_user_tunnel_unique"`
+	Num           int   `gorm:"not null"`
+	Flow          int64 `gorm:"not null"`
+	FlowMiB       int64 `gorm:"column:flow_mib;not null;default:0"`
+	InFlow        int64 `gorm:"column:in_flow;not null;default:0"`
+	OutFlow       int64 `gorm:"column:out_flow;not null;default:0"`
+	FlowResetTime int64 `gorm:"column:flow_reset_time;not null"`
+	FlowResetAt   int64 `gorm:"column:flow_reset_at;not null;default:0"`
+	ExpTime       int64 `gorm:"column:exp_time;not null"`
+	Status        int   `gorm:"not null"`
 }
 
 func (UserTunnel) TableName() string { return "user_tunnel" }
@@ -300,7 +268,7 @@ func (SchemaVersion) TableName() string { return "schema_version" }
 // ─── View Structs (used by Repository, not GORM models) ─────────────
 // These are used for JOIN query results that don't map 1:1 to a table.
 
-// ForwardRecord is a minimal forward view used by control plane and flow policy.
+// ForwardRecord is a minimal forward view used by control plane and flow accounting.
 type ForwardRecord struct {
 	ID                   int64
 	UserID               int64
@@ -313,10 +281,6 @@ type ForwardRecord struct {
 	PauseReason          string
 	PausePending         int
 	ResumePending        int
-	SpeedID              sql.NullInt64
-	MaxConn              int
-	IPMaxConn            int
-	IPSpeedID            sql.NullInt64
 	ProxyProtocol        int
 	ProxyProtocolReceive int
 	ProxyProtocolSend    int
@@ -329,8 +293,6 @@ type TunnelRecord struct {
 	Status       int
 	Flow         int64
 	TrafficRatio float64
-	Protocol     string
-	Engine       string
 }
 
 // ForwardPortRecord is a forward port mapping used by control plane.
@@ -353,11 +315,6 @@ type NodeRecord struct {
 	TCPListenAddr string
 	UDPListenAddr string
 	InterfaceName string
-	IsRemote      int
-	ForwardMode   string
-	RemoteURL     string
-	RemoteToken   string
-	RemoteConfig  string
 }
 
 type ChainNodeRecord struct {
@@ -371,12 +328,6 @@ type ChainNodeRecord struct {
 	ConnectIP string
 }
 
-type UserTunnelLimiterInfo struct {
-	UserTunnelID int64
-	LimiterID    *int64
-	Speed        *int
-}
-
 // ExpiredUserTunnel holds minimal info for an expired or disabled user_tunnel row.
 type ExpiredUserTunnel struct {
 	ID       int64
@@ -385,7 +336,7 @@ type ExpiredUserTunnel struct {
 	Status   int
 }
 
-// UserTunnelDetail is a joined view of user_tunnel + tunnel + speed_limit.
+// UserTunnelDetail is a joined view of user_tunnel + tunnel.
 type UserTunnelDetail struct {
 	ID            int64
 	UserID        int64
@@ -400,9 +351,6 @@ type UserTunnelDetail struct {
 	Num           int
 	FlowResetTime int64
 	ExpTime       int64
-	SpeedID       sql.NullInt64
-	SpeedLimit    sql.NullString
-	Speed         sql.NullInt64
 }
 
 // UserForwardDetail is a joined view of forward + tunnel.

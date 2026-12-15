@@ -25,9 +25,9 @@ func TestUserTunnelVisibleListContracts(t *testing.T) {
 
 	insertTunnel := func(name string, status int, inx int64) int64 {
 		if err := repo.DB().Exec(`
-			INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, in_ip, inx)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, name, 1.0, 1, "tls", 99999, now, now, status, nil, inx).Error; err != nil {
+			INSERT INTO tunnel(name, traffic_ratio, type, flow, created_time, updated_time, status, in_ip, inx)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, name, 1.0, 1, 1, now, now, status, nil, inx).Error; err != nil {
 			t.Fatalf("insert tunnel %s: %v", name, err)
 		}
 		return mustLastInsertID(t, repo, name)
@@ -38,20 +38,20 @@ func TestUserTunnelVisibleListContracts(t *testing.T) {
 	disabledC := insertTunnel("disabled-C", 0, 3)
 
 	if err := repo.DB().Exec(`
-		INSERT INTO user_tunnel(user_id, tunnel_id, speed_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
-		VALUES(?, ?, NULL, ?, ?, 0, 0, ?, ?, ?)
+		INSERT INTO user_tunnel(user_id, tunnel_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
+		VALUES(?, ?, ?, ?, 0, 0, ?, ?, ?)
 	`, 2, enabledA, 100, 1000, 1, 2727251700000, 0).Error; err != nil {
 		t.Fatalf("insert user_tunnel enabledA: %v", err)
 	}
 	if err := repo.DB().Exec(`
-		INSERT INTO user_tunnel(user_id, tunnel_id, speed_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
-		VALUES(?, ?, NULL, ?, ?, 0, 0, ?, ?, ?)
+		INSERT INTO user_tunnel(user_id, tunnel_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
+		VALUES(?, ?, ?, ?, 0, 0, ?, ?, ?)
 	`, 2, enabledB, 100, 1000, 1, 2727251700000, 1).Error; err != nil {
 		t.Fatalf("insert user_tunnel enabledB: %v", err)
 	}
 	if err := repo.DB().Exec(`
-		INSERT INTO user_tunnel(user_id, tunnel_id, speed_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
-		VALUES(?, ?, NULL, ?, ?, 0, 0, ?, ?, ?)
+		INSERT INTO user_tunnel(user_id, tunnel_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
+		VALUES(?, ?, ?, ?, 0, 0, ?, ?, ?)
 	`, 2, disabledC, 100, 1000, 1, 2727251700000, 1).Error; err != nil {
 		t.Fatalf("insert user_tunnel disabledC: %v", err)
 	}

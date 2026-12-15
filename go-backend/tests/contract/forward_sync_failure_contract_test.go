@@ -17,10 +17,11 @@ import (
 
 	"go-backend/internal/auth"
 	"go-backend/internal/http/response"
+	"go-backend/internal/kernel"
 	"go-backend/internal/security"
 )
 
-func TestForwardCreateRollbackWhenServiceDispatchReturnsAddressInUseContract(t *testing.T) {
+func TestForwardCreateRollbackWhenRealmDispatchReturnsAddressInUseContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, r := setupContractRouter(t, secret)
 	server := httptest.NewServer(router)
@@ -33,31 +34,30 @@ func TestForwardCreateRollbackWhenServiceDispatchReturnsAddressInUseContract(t *
 
 	now := time.Now().UnixMilli()
 	if err := r.DB().Exec(`
-		INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, in_ip, inx)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, "addr-in-use-tunnel", 1.0, 1, "tls", 99999, now, now, 1, nil, 0).Error; err != nil {
+		INSERT INTO tunnel(name, traffic_ratio, type, flow, created_time, updated_time, status, in_ip, inx)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, "addr-in-use-tunnel", 1.0, 1, 1, now, now, 1, nil, 0).Error; err != nil {
 		t.Fatalf("insert tunnel: %v", err)
 	}
 	tunnelID := mustLastInsertID(t, r, "addr-in-use-tunnel")
 
 	if err := r.DB().Exec(`
-		INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, http, tls, socks, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, "addr-in-use-node", "addr-in-use-secret", "10.20.0.11", "10.20.0.11", "", "32100-32110", "", "v1", 1, 1, 1, now, now, 1, "[::]", "[::]", 0).Error; err != nil {
+		INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, "addr-in-use-node", "addr-in-use-secret", "10.20.0.11", "10.20.0.11", "", "32100-32110", "", "v1", now, now, 1, "[::]", "[::]", 0).Error; err != nil {
 		t.Fatalf("insert node: %v", err)
 	}
 	nodeID := mustLastInsertID(t, r, "addr-in-use-node")
 
 	if err := r.DB().Exec(`
-		INSERT INTO chain_tunnel(tunnel_id, chain_type, node_id, port, strategy, inx, protocol)
-		VALUES(?, 1, ?, 32101, 'round', 1, 'tls')
+		INSERT INTO chain_tunnel(tunnel_id, chain_type, node_id, port, strategy, inx)
+		VALUES(?, '1', ?, 32101, 'round', 1)
 	`, tunnelID, nodeID).Error; err != nil {
 		t.Fatalf("insert chain_tunnel: %v", err)
 	}
 
 	stopNode := startMockNodeSessionWithCommandFailures(t, server.URL, "addr-in-use-secret", map[string]string{
-		"updateservice": "listen tcp [::]:32101: bind: address already in use",
-		"addservice":    "listen tcp [::]:32101: bind: address already in use",
+		"kernelapply": "listen tcp [::]:32101: bind: address already in use",
 	})
 	defer stopNode()
 
@@ -65,7 +65,7 @@ func TestForwardCreateRollbackWhenServiceDispatchReturnsAddressInUseContract(t *
 		"name":       "addr-in-use-forward",
 		"tunnelId":   tunnelID,
 		"remoteAddr": "1.1.1.1:443",
-		"strategy":   "fifo",
+		"strategy":   "round",
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -82,7 +82,7 @@ func TestForwardCreateRollbackWhenServiceDispatchReturnsAddressInUseContract(t *
 		t.Fatalf("decode response: %v", err)
 	}
 	if out.Code == 0 {
-		t.Fatalf("expected create failure on address-in-use service dispatch, got code=0")
+		t.Fatalf("expected create failure on address-in-use realm dispatch, got code=0")
 	}
 
 	forwardCount := mustQueryInt(t, r, `SELECT COUNT(1) FROM forward WHERE name = ?`, "addr-in-use-forward")
@@ -91,155 +91,7 @@ func TestForwardCreateRollbackWhenServiceDispatchReturnsAddressInUseContract(t *
 	}
 }
 
-func TestTunnelUpdateRecoversFromAddressInUseContract(t *testing.T) {
-	secret := "contract-jwt-secret"
-	router, r := setupContractRouter(t, secret)
-	server := httptest.NewServer(router)
-	defer server.Close()
-
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
-	if err != nil {
-		t.Fatalf("generate admin token: %v", err)
-	}
-
-	now := time.Now().UnixMilli()
-	if err := r.DB().Exec(`
-		INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, in_ip, inx)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, "tunnel-bind-retry", 1.0, 1, "tls", 99999, now, now, 1, nil, 0).Error; err != nil {
-		t.Fatalf("insert tunnel: %v", err)
-	}
-	tunnelID := mustLastInsertID(t, r, "tunnel-bind-retry")
-
-	if err := r.DB().Exec(`
-		INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, http, tls, socks, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, "tunnel-bind-entry", "tunnel-bind-entry-secret", "10.41.0.1", "10.41.0.1", "", "43000-43010", "", "v1", 1, 1, 1, now, now, 1, "10.41.0.1", "[::]", 0).Error; err != nil {
-		t.Fatalf("insert entry node: %v", err)
-	}
-	entryNodeID := mustLastInsertID(t, r, "tunnel-bind-entry")
-
-	if err := r.DB().Exec(`
-		INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, http, tls, socks, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, "tunnel-bind-exit", "tunnel-bind-exit-secret", "10.41.0.2", "10.41.0.2", "", "43100-43110", "eth0", "v1", 1, 1, 1, now, now, 1, "10.41.0.9", "[::]", 0).Error; err != nil {
-		t.Fatalf("insert exit node: %v", err)
-	}
-	exitNodeID := mustLastInsertID(t, r, "tunnel-bind-exit")
-
-	if err := r.DB().Exec(`
-		INSERT INTO chain_tunnel(tunnel_id, chain_type, node_id, port, strategy, inx, protocol)
-		VALUES(?, 1, ?, 43001, 'round', 1, 'tls')
-	`, tunnelID, entryNodeID).Error; err != nil {
-		t.Fatalf("insert entry chain_tunnel: %v", err)
-	}
-	if err := r.DB().Exec(`
-		INSERT INTO chain_tunnel(tunnel_id, chain_type, node_id, port, strategy, inx, protocol, connect_ip)
-		VALUES(?, 3, ?, 43101, 'round', 1, 'tls', ?)
-	`, tunnelID, exitNodeID, "10.41.0.99").Error; err != nil {
-		t.Fatalf("insert exit chain_tunnel: %v", err)
-	}
-
-	var commandMu sync.Mutex
-	commandCounts := map[string]int{}
-	var addServiceAddrs []string
-	stopEntry := startMockNodeSessionWithCommandRecorder(t, server.URL, "tunnel-bind-entry-secret", func(cmdType string, data json.RawMessage) (bool, string) {
-		commandMu.Lock()
-		defer commandMu.Unlock()
-		commandCounts["entry:"+strings.ToLower(strings.TrimSpace(cmdType))]++
-		return false, ""
-	})
-	defer stopEntry()
-	stopExit := startMockNodeSessionWithCommandRecorder(t, server.URL, "tunnel-bind-exit-secret", func(cmdType string, data json.RawMessage) (bool, string) {
-		key := "exit:" + strings.ToLower(strings.TrimSpace(cmdType))
-		commandMu.Lock()
-		commandCounts[key]++
-		attempt := commandCounts[key]
-		if strings.EqualFold(strings.TrimSpace(cmdType), "AddService") {
-			var services []map[string]interface{}
-			if err := json.Unmarshal(data, &services); err == nil {
-				for _, svc := range services {
-					if addr, _ := svc["addr"].(string); strings.TrimSpace(addr) != "" {
-						addServiceAddrs = append(addServiceAddrs, addr)
-					}
-				}
-			}
-		}
-		commandMu.Unlock()
-		if strings.EqualFold(strings.TrimSpace(cmdType), "AddService") && attempt == 1 {
-			return true, "listen tcp 10.41.0.99:43101: bind: address already in use"
-		}
-		return false, ""
-	})
-	defer stopExit()
-	waitNodeStatus(t, r, entryNodeID, 1)
-	waitNodeStatus(t, r, exitNodeID, 1)
-
-	// Each node's online hook runs asynchronously after its status flips to 1:
-	// it reconciles kernels (KernelStatus) and redeploys the node's tunnels. If
-	// that redeploy reads the tunnel after the update below commits, it sends
-	// extra AddService calls. Let both hooks finish before updating.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		commandMu.Lock()
-		started := commandCounts["entry:kernelstatus"] > 0 && commandCounts["exit:kernelstatus"] > 0
-		seen := sortedCommandCounts(commandCounts)
-		commandMu.Unlock()
-		if started {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("node online hooks did not run (%v)", seen)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	time.Sleep(200 * time.Millisecond)
-
-	payload := map[string]interface{}{
-		"id":           tunnelID,
-		"name":         "tunnel-bind-retry",
-		"type":         2,
-		"flow":         2,
-		"trafficRatio": 1.0,
-		"status":       1,
-		"inNodeId": []map[string]interface{}{
-			{"nodeId": entryNodeID, "protocol": "tls", "strategy": "round"},
-		},
-		"chainNodes": []interface{}{},
-		"outNodeId": []map[string]interface{}{
-			{"nodeId": exitNodeID, "protocol": "tls", "strategy": "round", "port": 43101, "connectIp": "10.41.0.99"},
-		},
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("marshal payload: %v", err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/update", bytes.NewReader(body))
-	req.Header.Set("Authorization", adminToken)
-	req.Header.Set("Content-Type", "application/json")
-	res := httptest.NewRecorder()
-	router.ServeHTTP(res, req)
-	assertCode(t, res, 0)
-
-	commandMu.Lock()
-	defer commandMu.Unlock()
-	if commandCounts["exit:addservice"] != 2 {
-		t.Fatalf("expected exit AddService twice, got %d (%v)", commandCounts["exit:addservice"], sortedCommandCounts(commandCounts))
-	}
-	if commandCounts["exit:deleteservice"] == 0 {
-		t.Fatalf("expected exit DeleteService retry cleanup to run (%v)", sortedCommandCounts(commandCounts))
-	}
-	if len(addServiceAddrs) < 2 {
-		t.Fatalf("expected recorded AddService addresses, got %v", addServiceAddrs)
-	}
-	for _, addr := range addServiceAddrs {
-		if addr != "10.41.0.99:43101" {
-			t.Fatalf("expected connectIp to stay preferred in AddService addr, got %q", addr)
-		}
-	}
-}
-
-func TestTunnelUpdateChangesEntryNodeButLeavesOldForwardRuntimeContract(t *testing.T) {
+func TestTunnelUpdateChangesEntryNodeAndCleansOldRealmRuntimeContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, r := setupContractRouter(t, secret)
 	server := httptest.NewServer(router)
@@ -259,18 +111,18 @@ func TestTunnelUpdateChangesEntryNodeButLeavesOldForwardRuntimeContract(t *testi
 	}
 
 	if err := r.DB().Exec(`
-		INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, in_ip, inx)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, "issue281-tunnel", 1.0, 2, "tls", 99999, now, now, 1, nil, 0).Error; err != nil {
+		INSERT INTO tunnel(name, traffic_ratio, type, flow, created_time, updated_time, status, in_ip, inx)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, "issue281-tunnel", 1.0, 1, 1, now, now, 1, nil, 0).Error; err != nil {
 		t.Fatalf("insert tunnel: %v", err)
 	}
 	tunnelID := mustLastInsertID(t, r, "issue281-tunnel")
 
 	insertNode := func(name, secretValue, ip, portRange string, inx int) int64 {
 		if err := r.DB().Exec(`
-			INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, http, tls, socks, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, name, secretValue, ip, ip, "", portRange, "", "v1", 1, 1, 1, now, now, 1, "[::]", "[::]", inx).Error; err != nil {
+			INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, name, secretValue, ip, ip, "", portRange, "", "v1", now, now, 1, "[::]", "[::]", inx).Error; err != nil {
 			t.Fatalf("insert node %s: %v", name, err)
 		}
 		return mustLastInsertID(t, r, name)
@@ -278,115 +130,69 @@ func TestTunnelUpdateChangesEntryNodeButLeavesOldForwardRuntimeContract(t *testi
 
 	oldEntryNodeID := insertNode("issue281-old-entry", "issue281-old-entry-secret", "10.51.0.1", "51000-51010", 0)
 	newEntryNodeID := insertNode("issue281-new-entry", "issue281-new-entry-secret", "10.51.0.2", "51000-51010", 1)
-	exitNodeID := insertNode("issue281-exit", "issue281-exit-secret", "10.51.0.3", "53000-53010", 2)
 
-	if err := r.DB().Exec(`
-		INSERT INTO chain_tunnel(tunnel_id, chain_type, node_id, port, strategy, inx, protocol)
-		VALUES(?, 1, ?, 51001, 'round', 1, 'tls')
-	`, tunnelID, oldEntryNodeID).Error; err != nil {
+	if err := r.DB().Exec(`INSERT INTO node_kernel(node_id, kernel_type, version, status, enabled, created_time, updated_time) VALUES(?, ?, ?, 1, 1, ?, ?)`,
+		oldEntryNodeID, kernel.TypeRealm, kernel.RealmVersion, now, now).Error; err != nil {
+		t.Fatalf("seed old node_kernel: %v", err)
+	}
+	if err := r.DB().Exec(`INSERT INTO chain_tunnel(tunnel_id, chain_type, node_id, port, strategy, inx) VALUES(?, '1', ?, 51001, 'round', 1)`, tunnelID, oldEntryNodeID).Error; err != nil {
 		t.Fatalf("insert old entry chain_tunnel: %v", err)
 	}
-	if err := r.DB().Exec(`
-		INSERT INTO chain_tunnel(tunnel_id, chain_type, node_id, port, strategy, inx, protocol)
-		VALUES(?, 3, ?, 53001, 'round', 1, 'tls')
-	`, tunnelID, exitNodeID).Error; err != nil {
-		t.Fatalf("insert exit chain_tunnel: %v", err)
-	}
-
-	if err := r.DB().Exec(`
-		INSERT INTO user_tunnel(id, user_id, tunnel_id, speed_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
-		VALUES(281, 2, ?, NULL, 999, 99999, 0, 0, 1, 2727251700000, 1)
-	`, tunnelID).Error; err != nil {
+	if err := r.DB().Exec(`INSERT INTO user_tunnel(id, user_id, tunnel_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status) VALUES(281, 2, ?, 999, 99999, 0, 0, 1, 2727251700000, 1)`, tunnelID).Error; err != nil {
 		t.Fatalf("insert user_tunnel: %v", err)
 	}
-
 	if err := r.DB().Exec(`
 		INSERT INTO forward(user_id, user_name, name, tunnel_id, remote_addr, strategy, in_flow, out_flow, created_time, updated_time, status, inx)
-		VALUES(2, 'issue281_user', 'issue281-forward', ?, '8.8.8.8:53', 'fifo', 0, 0, ?, ?, 1, 0)
+		VALUES(2, 'issue281_user', 'issue281-forward', ?, '8.8.8.8:53', 'round', 0, 0, ?, ?, 1, 0)
 	`, tunnelID, now, now).Error; err != nil {
 		t.Fatalf("insert forward: %v", err)
 	}
 	forwardID := mustLastInsertID(t, r, "issue281-forward")
-
 	if err := r.DB().Exec(`INSERT INTO forward_port(forward_id, node_id, port) VALUES(?, ?, ?)`, forwardID, oldEntryNodeID, 51001).Error; err != nil {
 		t.Fatalf("insert forward_port: %v", err)
 	}
 
-	forwardBase := fmt.Sprintf("%d_%d_%d", forwardID, 2, 281)
-
 	var commandMu sync.Mutex
-	oldEntryDeleteNames := make([]string, 0)
-	newEntryUpdateNames := make([]string, 0)
-
-	recordForwardServiceNames := func(data json.RawMessage, list *[]string) {
-		var serviceList []map[string]interface{}
-		if err := json.Unmarshal(data, &serviceList); err == nil {
-			for _, service := range serviceList {
-				name, _ := service["name"].(string)
-				if strings.HasPrefix(strings.TrimSpace(name), forwardBase) {
-					*list = append(*list, name)
-				}
-			}
-			return
-		}
-
-		var payload map[string]interface{}
-		if err := json.Unmarshal(data, &payload); err != nil {
-			return
-		}
-		if rawServices, ok := payload["services"].([]interface{}); ok {
-			for _, raw := range rawServices {
-				name, _ := raw.(string)
-				if strings.HasPrefix(strings.TrimSpace(name), forwardBase) {
-					*list = append(*list, name)
-				}
-			}
-			return
-		}
-	}
-
+	oldApplies := make([]string, 0)
+	newApplies := make([]string, 0)
 	stopOldEntry := startMockNodeSessionWithCommandRecorder(t, server.URL, "issue281-old-entry-secret", func(cmdType string, data json.RawMessage) (bool, string) {
-		commandMu.Lock()
-		defer commandMu.Unlock()
-		if strings.EqualFold(strings.TrimSpace(cmdType), "DeleteService") {
-			recordForwardServiceNames(data, &oldEntryDeleteNames)
+		if strings.EqualFold(strings.TrimSpace(cmdType), "KernelApply") {
+			commandMu.Lock()
+			oldApplies = append(oldApplies, string(data))
+			commandMu.Unlock()
 		}
 		return false, ""
 	})
 	defer stopOldEntry()
 
 	stopNewEntry := startMockNodeSessionWithCommandRecorder(t, server.URL, "issue281-new-entry-secret", func(cmdType string, data json.RawMessage) (bool, string) {
-		commandMu.Lock()
-		defer commandMu.Unlock()
-		if strings.EqualFold(strings.TrimSpace(cmdType), "UpdateService") || strings.EqualFold(strings.TrimSpace(cmdType), "AddService") {
-			recordForwardServiceNames(data, &newEntryUpdateNames)
+		if strings.EqualFold(strings.TrimSpace(cmdType), "KernelApply") {
+			commandMu.Lock()
+			newApplies = append(newApplies, string(data))
+			commandMu.Unlock()
 		}
 		return false, ""
 	})
 	defer stopNewEntry()
 
-	stopExit := startMockNodeSessionWithCommandRecorder(t, server.URL, "issue281-exit-secret", func(cmdType string, data json.RawMessage) (bool, string) {
-		return false, ""
-	})
-	defer stopExit()
-
 	waitNodeStatus(t, r, oldEntryNodeID, 1)
 	waitNodeStatus(t, r, newEntryNodeID, 1)
-	waitNodeStatus(t, r, exitNodeID, 1)
+	time.Sleep(150 * time.Millisecond)
+
+	commandMu.Lock()
+	oldApplies = nil
+	newApplies = nil
+	commandMu.Unlock()
 
 	payload := map[string]interface{}{
 		"id":           tunnelID,
 		"name":         "issue281-tunnel",
-		"type":         2,
+		"type":         1,
 		"flow":         2,
 		"trafficRatio": 1.0,
 		"status":       1,
 		"inNodeId": []map[string]interface{}{
-			{"nodeId": newEntryNodeID, "protocol": "tls", "strategy": "round"},
-		},
-		"chainNodes": []interface{}{},
-		"outNodeId": []map[string]interface{}{
-			{"nodeId": exitNodeID, "protocol": "tls", "strategy": "round", "port": 53001},
+			{"nodeId": newEntryNodeID},
 		},
 	}
 	body, err := json.Marshal(payload)
@@ -407,15 +213,15 @@ func TestTunnelUpdateChangesEntryNodeButLeavesOldForwardRuntimeContract(t *testi
 
 	commandMu.Lock()
 	defer commandMu.Unlock()
-	if len(newEntryUpdateNames) == 0 {
-		t.Fatalf("expected new entry node to receive forward runtime sync for %s", forwardBase)
+	if len(newApplies) == 0 || !strings.Contains(newApplies[len(newApplies)-1], ":51001") {
+		t.Fatalf("expected new entry node to receive realm config with :51001, got %v", newApplies)
 	}
-	if len(oldEntryDeleteNames) == 0 {
-		t.Fatalf("expected old entry node to receive forward DeleteService cleanup for %s, got none", forwardBase)
+	if len(oldApplies) == 0 || strings.Contains(oldApplies[len(oldApplies)-1], ":51001") {
+		t.Fatalf("expected old entry node to receive realm cleanup without :51001, got %v", oldApplies)
 	}
 }
 
-func TestTunnelUpdateEntryTransitionsCleanupForwardRuntimeContract(t *testing.T) {
+func TestTunnelUpdateEntryTransitionsCleanupRealmRuntimeContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, r := setupContractRouter(t, secret)
 	server := httptest.NewServer(router)
@@ -435,18 +241,18 @@ func TestTunnelUpdateEntryTransitionsCleanupForwardRuntimeContract(t *testing.T)
 	}
 
 	if err := r.DB().Exec(`
-		INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, in_ip, inx)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, "issue281-transition-tunnel", 1.0, 2, "tls", 99999, now, now, 1, nil, 0).Error; err != nil {
+		INSERT INTO tunnel(name, traffic_ratio, type, flow, created_time, updated_time, status, in_ip, inx)
+		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+	`, "issue281-transition-tunnel", 1.0, 1, 1, now, now, 1, nil, 0).Error; err != nil {
 		t.Fatalf("insert tunnel: %v", err)
 	}
 	tunnelID := mustLastInsertID(t, r, "issue281-transition-tunnel")
 
 	insertNode := func(name, secretValue, ip, portRange string, inx int) int64 {
 		if err := r.DB().Exec(`
-			INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, http, tls, socks, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
-			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		`, name, secretValue, ip, ip, "", portRange, "", "v1", 1, 1, 1, now, now, 1, "[::]", "[::]", inx).Error; err != nil {
+			INSERT INTO node(name, secret, server_ip, server_ip_v4, server_ip_v6, port, interface_name, version, created_time, updated_time, status, tcp_listen_addr, udp_listen_addr, inx)
+			VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, name, secretValue, ip, ip, "", portRange, "", "v1", now, now, 1, "[::]", "[::]", inx).Error; err != nil {
 			t.Fatalf("insert node %s: %v", name, err)
 		}
 		return mustLastInsertID(t, r, name)
@@ -455,70 +261,66 @@ func TestTunnelUpdateEntryTransitionsCleanupForwardRuntimeContract(t *testing.T)
 	entryA := insertNode("issue281-transition-entry-a", "issue281-transition-entry-a-secret", "10.52.0.1", "54000-54010", 0)
 	entryB := insertNode("issue281-transition-entry-b", "issue281-transition-entry-b-secret", "10.52.0.2", "54000-54010", 1)
 	entryC := insertNode("issue281-transition-entry-c", "issue281-transition-entry-c-secret", "10.52.0.3", "54000-54010", 2)
-	exitNodeID := insertNode("issue281-transition-exit", "issue281-transition-exit-secret", "10.52.0.4", "57000-57010", 3)
 
-	if err := r.DB().Exec(`
-		INSERT INTO chain_tunnel(tunnel_id, chain_type, node_id, port, strategy, inx, protocol)
-		VALUES(?, 1, ?, 54001, 'round', 1, 'tls')
-	`, tunnelID, entryA).Error; err != nil {
+	if err := r.DB().Exec(`INSERT INTO node_kernel(node_id, kernel_type, version, status, enabled, created_time, updated_time) VALUES(?, ?, ?, 1, 1, ?, ?)`,
+		entryA, kernel.TypeRealm, kernel.RealmVersion, now, now).Error; err != nil {
+		t.Fatalf("seed entryA node_kernel: %v", err)
+	}
+	if err := r.DB().Exec(`INSERT INTO chain_tunnel(tunnel_id, chain_type, node_id, port, strategy, inx) VALUES(?, '1', ?, 54001, 'round', 1)`, tunnelID, entryA).Error; err != nil {
 		t.Fatalf("insert initial entry chain_tunnel: %v", err)
 	}
-	if err := r.DB().Exec(`
-		INSERT INTO chain_tunnel(tunnel_id, chain_type, node_id, port, strategy, inx, protocol)
-		VALUES(?, 3, ?, 57001, 'round', 1, 'tls')
-	`, tunnelID, exitNodeID).Error; err != nil {
-		t.Fatalf("insert exit chain_tunnel: %v", err)
-	}
-
-	if err := r.DB().Exec(`
-		INSERT INTO user_tunnel(id, user_id, tunnel_id, speed_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
-		VALUES(282, 2, ?, NULL, 999, 99999, 0, 0, 1, 2727251700000, 1)
-	`, tunnelID).Error; err != nil {
+	if err := r.DB().Exec(`INSERT INTO user_tunnel(id, user_id, tunnel_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status) VALUES(282, 2, ?, 999, 99999, 0, 0, 1, 2727251700000, 1)`, tunnelID).Error; err != nil {
 		t.Fatalf("insert user_tunnel: %v", err)
 	}
-
 	if err := r.DB().Exec(`
 		INSERT INTO forward(user_id, user_name, name, tunnel_id, remote_addr, strategy, in_flow, out_flow, created_time, updated_time, status, inx)
-		VALUES(2, 'issue281_transition_user', 'issue281-transition-forward', ?, '1.1.1.1:443', 'fifo', 0, 0, ?, ?, 1, 0)
+		VALUES(2, 'issue281_transition_user', 'issue281-transition-forward', ?, '1.1.1.1:443', 'round', 0, 0, ?, ?, 1, 0)
 	`, tunnelID, now, now).Error; err != nil {
 		t.Fatalf("insert forward: %v", err)
 	}
 	forwardID := mustLastInsertID(t, r, "issue281-transition-forward")
-
 	if err := r.DB().Exec(`INSERT INTO forward_port(forward_id, node_id, port) VALUES(?, ?, ?)`, forwardID, entryA, 54001).Error; err != nil {
 		t.Fatalf("insert forward_port: %v", err)
 	}
 
-	forwardBase := fmt.Sprintf("%d_%d_%d", forwardID, 2, 282)
-	recorder := newForwardRuntimeCommandRecorder(forwardBase)
+	var mu sync.Mutex
+	applies := map[string][]string{}
+	record := func(node string) func(string, json.RawMessage) (bool, string) {
+		return func(cmdType string, data json.RawMessage) (bool, string) {
+			if strings.EqualFold(strings.TrimSpace(cmdType), "KernelApply") {
+				mu.Lock()
+				applies[node] = append(applies[node], string(data))
+				mu.Unlock()
+			}
+			return false, ""
+		}
+	}
 
-	stopEntryA := startMockNodeSessionWithCommandRecorder(t, server.URL, "issue281-transition-entry-a-secret", recorder.handler("entry-a"))
+	stopEntryA := startMockNodeSessionWithCommandRecorder(t, server.URL, "issue281-transition-entry-a-secret", record("entry-a"))
 	defer stopEntryA()
-	stopEntryB := startMockNodeSessionWithCommandRecorder(t, server.URL, "issue281-transition-entry-b-secret", recorder.handler("entry-b"))
+	stopEntryB := startMockNodeSessionWithCommandRecorder(t, server.URL, "issue281-transition-entry-b-secret", record("entry-b"))
 	defer stopEntryB()
-	stopEntryC := startMockNodeSessionWithCommandRecorder(t, server.URL, "issue281-transition-entry-c-secret", recorder.handler("entry-c"))
+	stopEntryC := startMockNodeSessionWithCommandRecorder(t, server.URL, "issue281-transition-entry-c-secret", record("entry-c"))
 	defer stopEntryC()
-	stopExit := startMockNodeSessionWithCommandRecorder(t, server.URL, "issue281-transition-exit-secret", recorder.handler("exit"))
-	defer stopExit()
 
 	waitNodeStatus(t, r, entryA, 1)
 	waitNodeStatus(t, r, entryB, 1)
 	waitNodeStatus(t, r, entryC, 1)
-	waitNodeStatus(t, r, exitNodeID, 1)
+	time.Sleep(150 * time.Millisecond)
+
+	mu.Lock()
+	applies = map[string][]string{}
+	mu.Unlock()
 
 	updateTunnelEntries := func(entries []map[string]interface{}) {
 		payload := map[string]interface{}{
 			"id":           tunnelID,
 			"name":         "issue281-transition-tunnel",
-			"type":         2,
+			"type":         1,
 			"flow":         2,
 			"trafficRatio": 1.0,
 			"status":       1,
 			"inNodeId":     entries,
-			"chainNodes":   []interface{}{},
-			"outNodeId": []map[string]interface{}{
-				{"nodeId": exitNodeID, "protocol": "tls", "strategy": "round", "port": 57001},
-			},
 		}
 		body, err := json.Marshal(payload)
 		if err != nil {
@@ -533,125 +335,41 @@ func TestTunnelUpdateEntryTransitionsCleanupForwardRuntimeContract(t *testing.T)
 	}
 
 	updateTunnelEntries([]map[string]interface{}{
-		{"nodeId": entryA, "protocol": "tls", "strategy": "round"},
-		{"nodeId": entryB, "protocol": "tls", "strategy": "round"},
+		{"nodeId": entryA},
+		{"nodeId": entryB},
 	})
 
 	afterMulti := mustQueryNodePorts(t, r, `SELECT node_id, port FROM forward_port WHERE forward_id = ? ORDER BY id ASC`, forwardID)
 	if len(afterMulti) != 2 || afterMulti[entryA] != 54001 || afterMulti[entryB] != 54001 {
 		t.Fatalf("expected forward_port on entryA+entryB with port 54001, got %v", afterMulti)
 	}
-	if recorder.syncCount("entry-b") == 0 {
-		t.Fatalf("expected entry-b to receive forward runtime sync for %s", forwardBase)
+	mu.Lock()
+	if len(applies["entry-b"]) == 0 || !strings.Contains(applies["entry-b"][len(applies["entry-b"])-1], ":54001") {
+		mu.Unlock()
+		t.Fatalf("expected entry-b to receive realm config with :54001")
 	}
-	if recorder.deleteCount("entry-a") != 0 {
-		t.Fatalf("expected no cleanup on retained entry-a during single->multi transition, got %v", recorder.deleteNames("entry-a"))
-	}
+	applies = map[string][]string{}
+	mu.Unlock()
 
 	updateTunnelEntries([]map[string]interface{}{
-		{"nodeId": entryC, "protocol": "tls", "strategy": "round"},
+		{"nodeId": entryC},
 	})
 
 	afterSingle := mustQueryNodePorts(t, r, `SELECT node_id, port FROM forward_port WHERE forward_id = ? ORDER BY id ASC`, forwardID)
 	if len(afterSingle) != 1 || afterSingle[entryC] != 54001 {
 		t.Fatalf("expected forward_port on entryC with port 54001, got %v", afterSingle)
 	}
-	if recorder.deleteCount("entry-a") == 0 {
-		t.Fatalf("expected cleanup on removed entry-a during multi->single transition, got %v", recorder.deleteNames("entry-a"))
+	mu.Lock()
+	defer mu.Unlock()
+	if len(applies["entry-a"]) == 0 || strings.Contains(applies["entry-a"][len(applies["entry-a"])-1], ":54001") {
+		t.Fatalf("expected cleanup on removed entry-a, got %v", applies["entry-a"])
 	}
-	if recorder.deleteCount("entry-b") == 0 {
-		t.Fatalf("expected cleanup on removed entry-b during multi->single transition, got %v", recorder.deleteNames("entry-b"))
+	if len(applies["entry-b"]) == 0 || strings.Contains(applies["entry-b"][len(applies["entry-b"])-1], ":54001") {
+		t.Fatalf("expected cleanup on removed entry-b, got %v", applies["entry-b"])
 	}
-	if recorder.syncCount("entry-c") == 0 {
-		t.Fatalf("expected entry-c to receive forward runtime sync for %s", forwardBase)
+	if len(applies["entry-c"]) == 0 || !strings.Contains(applies["entry-c"][len(applies["entry-c"])-1], ":54001") {
+		t.Fatalf("expected entry-c to receive realm config with :54001, got %v", applies["entry-c"])
 	}
-}
-
-type forwardRuntimeCommandRecorder struct {
-	prefix string
-
-	mu        sync.Mutex
-	deletes   map[string][]string
-	syncNames map[string][]string
-}
-
-func newForwardRuntimeCommandRecorder(prefix string) *forwardRuntimeCommandRecorder {
-	return &forwardRuntimeCommandRecorder{
-		prefix:    strings.TrimSpace(prefix),
-		deletes:   make(map[string][]string),
-		syncNames: make(map[string][]string),
-	}
-}
-
-func (r *forwardRuntimeCommandRecorder) handler(node string) func(string, json.RawMessage) (bool, string) {
-	return func(cmdType string, data json.RawMessage) (bool, string) {
-		names := collectForwardServiceNames(data, r.prefix)
-		if len(names) == 0 {
-			return false, ""
-		}
-
-		r.mu.Lock()
-		defer r.mu.Unlock()
-
-		if strings.EqualFold(strings.TrimSpace(cmdType), "DeleteService") {
-			r.deletes[node] = append(r.deletes[node], names...)
-		}
-		if strings.EqualFold(strings.TrimSpace(cmdType), "UpdateService") || strings.EqualFold(strings.TrimSpace(cmdType), "AddService") {
-			r.syncNames[node] = append(r.syncNames[node], names...)
-		}
-		return false, ""
-	}
-}
-
-func (r *forwardRuntimeCommandRecorder) deleteCount(node string) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.deletes[node])
-}
-
-func (r *forwardRuntimeCommandRecorder) syncCount(node string) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.syncNames[node])
-}
-
-func (r *forwardRuntimeCommandRecorder) deleteNames(node string) []string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return append([]string(nil), r.deletes[node]...)
-}
-
-func collectForwardServiceNames(data json.RawMessage, prefix string) []string {
-	prefix = strings.TrimSpace(prefix)
-	if prefix == "" {
-		return nil
-	}
-
-	names := make([]string, 0)
-	var serviceList []map[string]interface{}
-	if err := json.Unmarshal(data, &serviceList); err == nil {
-		for _, service := range serviceList {
-			name, _ := service["name"].(string)
-			if strings.HasPrefix(strings.TrimSpace(name), prefix) {
-				names = append(names, name)
-			}
-		}
-		return names
-	}
-
-	var payload map[string]interface{}
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return nil
-	}
-	if rawServices, ok := payload["services"].([]interface{}); ok {
-		for _, raw := range rawServices {
-			name, _ := raw.(string)
-			if strings.HasPrefix(strings.TrimSpace(name), prefix) {
-				names = append(names, name)
-			}
-		}
-	}
-	return names
 }
 
 func startMockNodeSession(t *testing.T, baseURL string, nodeSecret string) func() {
@@ -674,14 +392,10 @@ func startMockNodeSessionWithCommandFailures(t *testing.T, baseURL string, nodeS
 	u.Path = "/system-info"
 	q := u.Query()
 	q.Set("type", "1")
-	q.Set("secret", nodeSecret)
 	q.Set("version", "v1")
-	q.Set("http", "1")
-	q.Set("tls", "1")
-	q.Set("socks", "1")
 	u.RawQuery = q.Encode()
 
-	conn, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	conn, _, err := websocket.DefaultDialer.Dial(u.String(), http.Header{"X-Node-Secret": {nodeSecret}})
 	if err != nil {
 		t.Fatalf("dial mock node websocket: %v", err)
 	}
@@ -774,14 +488,10 @@ func startMockNodeSessionWithCommandRecorder(t *testing.T, baseURL string, nodeS
 	u.Path = "/system-info"
 	q := u.Query()
 	q.Set("type", "1")
-	q.Set("secret", nodeSecret)
 	q.Set("version", "v1")
-	q.Set("http", "1")
-	q.Set("tls", "1")
-	q.Set("socks", "1")
 	u.RawQuery = q.Encode()
 
-	conn, _, err := websocket.DefaultDialer.Dial(u.String(), nil)
+	conn, _, err := websocket.DefaultDialer.Dial(u.String(), http.Header{"X-Node-Secret": {nodeSecret}})
 	if err != nil {
 		t.Fatalf("dial mock node websocket: %v", err)
 	}

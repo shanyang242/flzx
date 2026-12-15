@@ -44,7 +44,7 @@ const getRealtimeWsUrl = (): string => {
 
   return (
     baseUrl.replace(/^http/, "ws").replace(/\/api\/v1\/$/, "") +
-    `/system-info?type=0&secret=${getToken() || ""}`
+    "/system-info?type=0"
   );
 };
 
@@ -70,6 +70,7 @@ const handlers = new Set<(messages: NodeRealtimeMessage[]) => void>();
 
 let socket: WebSocket | null = null;
 let socketUrl = "";
+let socketToken = "";
 let attempts = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let lingerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -139,9 +140,10 @@ function closeSocket() {
 
 function openSocket() {
   const url = getRealtimeWsUrl();
+  const token = getToken() || "";
 
   // Another login (a new token) must not keep the old stream.
-  if (socket && socketUrl !== url) closeSocket();
+  if (socket && (socketUrl !== url || socketToken !== token)) closeSocket();
   if (
     socket &&
     (socket.readyState === WebSocket.OPEN ||
@@ -172,8 +174,16 @@ function openSocket() {
   }
   socket = ws;
   socketUrl = url;
+  socketToken = token;
 
   ws.onopen = () => {
+    try {
+      ws.send(JSON.stringify({ type: "auth", token }));
+    } catch {
+      ws.close();
+
+      return;
+    }
     attempts = 0;
     quietTimer = clearTimer(quietTimer);
     setState({
@@ -193,9 +203,19 @@ function openSocket() {
     } catch {}
   };
   ws.onerror = () => {};
-  ws.onclose = () => {
+  ws.onclose = (event) => {
     socket = null;
     quietTimer = clearTimer(quietTimer);
+    if (event.code === 4401) {
+      setState({
+        connected: false,
+        connecting: false,
+        starting: false,
+        usingPollingFallback: true,
+      });
+
+      return;
+    }
     attempts += 1;
     const exhausted = attempts >= MAX_STANDARD_RECONNECT_ATTEMPTS;
 

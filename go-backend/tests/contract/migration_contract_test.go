@@ -25,6 +25,10 @@ import (
 func TestCaptchaVerifyLoginContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, r := setupContractRouter(t, secret)
+	adminUser, adminPwd, ok := r.InitialAdminCredentials()
+	if !ok || adminPwd == "" {
+		t.Fatalf("expected seeded initial admin credentials")
+	}
 	verifiedToken := ""
 
 	if err := r.DB().Exec(`
@@ -36,7 +40,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 	}
 
 	t.Run("login allowed when cloudflare keys are missing", func(t *testing.T) {
-		body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":""}`)
+		body := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":""}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
 		req.Header.Set("Content-Type", "application/json")
 		resp := httptest.NewRecorder()
@@ -85,7 +89,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 	}
 
 	t.Run("login denied without verified captcha token", func(t *testing.T) {
-		body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":""}`)
+		body := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":""}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
 		req.Header.Set("Content-Type", "application/json")
 		resp := httptest.NewRecorder()
@@ -97,7 +101,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 
 	for _, client := range []string{"api-client", "automation", "unknown-client"} {
 		t.Run("client header cannot bypass captcha/"+client, func(t *testing.T) {
-			body := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":""}`)
+			body := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":""}`)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-FLZX-API-Client", client)
@@ -114,7 +118,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 			t.Fatalf("expected verified token from compatibility captcha verify")
 		}
 
-		loginBody := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
+		loginBody := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":"` + verifiedToken + `"}`)
 		loginReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", loginBody)
 		loginReq.Header.Set("Content-Type", "application/json")
 		loginReq.Header.Set("X-FLZX-API-Client", "api-client")
@@ -122,7 +126,7 @@ func TestCaptchaVerifyLoginContract(t *testing.T) {
 		router.ServeHTTP(loginResp, loginReq)
 		assertCode(t, loginResp, 0)
 
-		replayBody := bytes.NewBufferString(`{"username":"admin_user","password":"admin_user","captchaId":"` + verifiedToken + `"}`)
+		replayBody := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":"` + verifiedToken + `"}`)
 		replayReq := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", replayBody)
 		replayReq.Header.Set("Content-Type", "application/json")
 		replayReq.Header.Set("X-FLZX-API-Client", "api-client")
@@ -187,30 +191,43 @@ func TestOpenAPISubStoreContracts(t *testing.T) {
 	const tunnelExpTimeMs = int64(2727251700000)
 
 	now := time.Now().UnixMilli()
-	if err := r.DB().Exec(`INSERT INTO tunnel(name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, in_ip, inx) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		"contract-tunnel", 1.0, 1, "tls", 1, now, now, 1, nil, 0).Error; err != nil {
+	if err := r.DB().Exec(`INSERT INTO tunnel(name, traffic_ratio, type, flow, created_time, updated_time, status, in_ip, inx) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		"contract-tunnel", 1.0, 1, 1, now, now, 1, nil, 0).Error; err != nil {
 		t.Fatalf("insert tunnel: %v", err)
 	}
 	tunnelID := mustLastInsertID(t, r, "contract-tunnel")
-	if err := r.DB().Exec(`INSERT INTO user_tunnel(user_id, tunnel_id, speed_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status) VALUES(?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+	if err := r.DB().Exec(`INSERT INTO user_tunnel(user_id, tunnel_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		1, tunnelID, 99999, tunnelFlowGB, tunnelInFlow, tunnelOutFlow, 1, tunnelExpTimeMs, 1).Error; err != nil {
 		t.Fatalf("insert user_tunnel: %v", err)
 	}
 
-	t.Run("default user subscription payload", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=admin_user&pwd=admin_user", nil)
+	adminUser, adminPwd, _ := r.InitialAdminCredentials()
+
+	t.Run("query password is rejected", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user="+adminUser+"&pwd="+adminPwd, nil)
 		resp := httptest.NewRecorder()
 
 		router.ServeHTTP(resp, req)
 
-		body, err := io.ReadAll(resp.Body)
+		assertCode(t, resp, 400)
+	})
+
+	t.Run("default user subscription payload via POST", func(t *testing.T) {
+		body := bytes.NewBufferString(`{"user":"` + adminUser + `","pwd":"` + adminPwd + `"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/open_api/sub_store", body)
+		req.Header.Set("Content-Type", "application/json")
+		resp := httptest.NewRecorder()
+
+		router.ServeHTTP(resp, req)
+
+		bodyBytes, err := io.ReadAll(resp.Body)
 		if err != nil {
 			t.Fatalf("read body: %v", err)
 		}
 
 		expected := "upload=0; download=0; total=107373108658176; expire=2727251700"
-		if string(body) != expected {
-			t.Fatalf("expected body %q, got %q", expected, string(body))
+		if string(bodyBytes) != expected {
+			t.Fatalf("expected body %q, got %q", expected, string(bodyBytes))
 		}
 		if got := resp.Header().Get("subscription-userinfo"); got != expected {
 			t.Fatalf("expected subscription-userinfo %q, got %q", expected, got)
@@ -220,8 +237,9 @@ func TestOpenAPISubStoreContracts(t *testing.T) {
 		}
 	})
 
-	t.Run("tunnel scoped subscription payload", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=admin_user&pwd=admin_user&tunnel="+strconv.FormatInt(tunnelID, 10), nil)
+	t.Run("tunnel scoped subscription payload via Basic Auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?tunnel="+strconv.FormatInt(tunnelID, 10), nil)
+		req.SetBasicAuth(adminUser, adminPwd)
 		resp := httptest.NewRecorder()
 
 		router.ServeHTTP(resp, req)
@@ -241,7 +259,9 @@ func TestOpenAPISubStoreContracts(t *testing.T) {
 	})
 
 	t.Run("invalid credentials returns contract error", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=admin_user&pwd=wrong", nil)
+		body := bytes.NewBufferString(`{"user":"` + adminUser + `","pwd":"wrong"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/open_api/sub_store", body)
+		req.Header.Set("Content-Type", "application/json")
 		resp := httptest.NewRecorder()
 
 		router.ServeHTTP(resp, req)
@@ -250,7 +270,9 @@ func TestOpenAPISubStoreContracts(t *testing.T) {
 	})
 
 	t.Run("missing tunnel returns contract error", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=admin_user&pwd=admin_user&tunnel=999999", nil)
+		body := bytes.NewBufferString(`{"user":"` + adminUser + `","pwd":"` + adminPwd + `","tunnel":"999999"}`)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/open_api/sub_store", body)
+		req.Header.Set("Content-Type", "application/json")
 		resp := httptest.NewRecorder()
 
 		router.ServeHTTP(resp, req)
@@ -263,7 +285,8 @@ func TestLegacyPasswordMigratesOnSubStore(t *testing.T) {
 	router, r := setupContractRouter(t, "contract-jwt-secret")
 	legacyChangedAt := seedLegacyUser(t, r, 9102, "legacy-substore-user", "legacy-substore-pass")
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=legacy-substore-user&pwd=legacy-substore-pass", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store", nil)
+	req.SetBasicAuth("legacy-substore-user", "legacy-substore-pass")
 	resp := httptest.NewRecorder()
 
 	router.ServeHTTP(resp, req)
@@ -286,7 +309,8 @@ func TestDisabledLegacyPasswordIsRejectedOnSubStoreWithoutMigration(t *testing.T
 	router, r := setupContractRouter(t, "contract-jwt-secret")
 	legacyChangedAt := seedLegacyUserWithStatus(t, r, 9106, "disabled-substore-user", "disabled-substore-pass", 0)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store?user=disabled-substore-user&pwd=disabled-substore-pass", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/open_api/sub_store", nil)
+	req.SetBasicAuth("disabled-substore-user", "disabled-substore-pass")
 	resp := httptest.NewRecorder()
 
 	router.ServeHTTP(resp, req)
@@ -366,6 +390,8 @@ func TestMultiUserAndLimitRoutesRemoved(t *testing.T) {
 		"/api/v1/node/upgrade", "/api/v1/node/batch-upgrade", "/api/v1/node/rollback",
 		"/api/v1/node/tune", "/api/v1/node/releases",
 		"/api/v1/node/traffic/month", "/api/v1/node/traffic/history", "/api/v1/node/billing",
+		"/api/v1/speed-limit/list", "/api/v1/speed-limit/create", "/api/v1/speed-limit/update", "/api/v1/speed-limit/delete",
+		"/flow/upload", "/flow/upload/v2", "/flow/config",
 	} {
 		req := httptest.NewRequest(http.MethodPost, path, nil)
 		req.Header.Set("Authorization", token)
@@ -403,6 +429,9 @@ func setupContractRouter(t *testing.T, jwtSecret string) (http.Handler, *repo.Re
 	t.Cleanup(func() {
 		_ = r.Close()
 	})
+	if err := r.SetUserMustChangePassword(1, false); err != nil {
+		t.Fatalf("clear must_change_password: %v", err)
+	}
 
 	h := handler.New(r, jwtSecret)
 	return httpserver.NewRouter(h, jwtSecret), r
@@ -428,8 +457,8 @@ func seedContractUser(t *testing.T, r *repo.Repository, id int64, username strin
 	now := time.Now().UnixMilli()
 	passwordChangedAt := now - 10_000
 	if err := r.DB().Exec(`
-		INSERT INTO user(id, user, pwd, role_id, exp_time, flow, in_flow, out_flow, flow_reset_time, num, max_conn, created_time, updated_time, status, password_changed_at)
-		VALUES(?, ?, ?, ?, 2727251700000, 99999, 0, 0, 1, 99999, 0, ?, ?, ?, ?)
+		INSERT INTO user(id, user, pwd, role_id, exp_time, flow, in_flow, out_flow, flow_reset_time, num, created_time, updated_time, status, password_changed_at)
+		VALUES(?, ?, ?, ?, 2727251700000, 99999, 0, 0, 1, 99999, ?, ?, ?, ?)
 	`, id, username, security.MD5("contract-pass"), roleID, now, now, status, passwordChangedAt).Error; err != nil {
 		t.Fatalf("seed contract user %s: %v", username, err)
 	}
@@ -441,8 +470,8 @@ func seedLegacyUserWithStatus(t *testing.T, r *repo.Repository, id int64, userna
 	now := time.Now().UnixMilli()
 	legacyChangedAt := now - 10_000
 	if err := r.DB().Exec(`
-		INSERT INTO user(id, user, pwd, role_id, exp_time, flow, in_flow, out_flow, flow_reset_time, num, max_conn, created_time, updated_time, status, password_changed_at)
-		VALUES(?, ?, ?, 0, 2727251700000, 99999, 0, 0, 1, 99999, 0, ?, ?, ?, ?)
+		INSERT INTO user(id, user, pwd, role_id, exp_time, flow, in_flow, out_flow, flow_reset_time, num, created_time, updated_time, status, password_changed_at)
+		VALUES(?, ?, ?, 0, 2727251700000, 99999, 0, 0, 1, 99999, ?, ?, ?, ?)
 	`, id, username, security.MD5(password), now, now, status, legacyChangedAt).Error; err != nil {
 		t.Fatalf("seed legacy user %s: %v", username, err)
 	}
@@ -630,10 +659,6 @@ func TestOpenMigratesVeryLegacyNodeAndTunnelColumns(t *testing.T) {
 		"tcp_listen_addr",
 		"udp_listen_addr",
 		"inx",
-		"is_remote",
-		"remote_url",
-		"remote_token",
-		"remote_config",
 	} {
 		if !columns[required] {
 			t.Fatalf("expected node column %q to exist after migration", required)

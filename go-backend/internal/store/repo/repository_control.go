@@ -45,39 +45,6 @@ func (r *Repository) ListForwardsByTunnelTx(tx *gorm.DB, tunnelID int64) ([]mode
 	return forwardRecordsFromModels(forwards), nil
 }
 
-func (r *Repository) ListActiveGostTunnelIDsByNode(nodeID int64) ([]int64, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var ids []int64
-	err := r.db.Model(&model.ChainTunnel{}).
-		Joins("JOIN tunnel ON tunnel.id = chain_tunnel.tunnel_id").
-		Where("chain_tunnel.node_id = ? AND tunnel.status = 1 AND LOWER(TRIM(COALESCE(tunnel.engine, ''))) <> 'realm'", nodeID).
-		Select("DISTINCT chain_tunnel.tunnel_id").
-		Order("chain_tunnel.tunnel_id ASC").
-		Pluck("chain_tunnel.tunnel_id", &ids).Error
-	if err != nil {
-		return nil, err
-	}
-	return ids, nil
-}
-
-func (r *Repository) ListForwardIDsByNode(nodeID int64) ([]int64, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var ids []int64
-	err := r.db.Model(&model.ForwardPort{}).
-		Where("forward_port.node_id = ?", nodeID).
-		Select("DISTINCT forward_port.forward_id").
-		Order("forward_port.forward_id ASC").
-		Pluck("forward_port.forward_id", &ids).Error
-	if err != nil {
-		return nil, err
-	}
-	return ids, nil
-}
-
 func (r *Repository) ListForwardPorts(forwardID int64) ([]model.ForwardPortRecord, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
@@ -105,29 +72,111 @@ func (r *Repository) ListForwardPortsTx(tx *gorm.DB, forwardID int64) ([]model.F
 	return rows, nil
 }
 
-type PortOccupancy struct {
-	ByForward bool
-	ByTunnel  bool
+func (r *Repository) ListForwardPortsByForwardIDs(forwardIDs []int64) (map[int64][]model.ForwardPortRecord, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("repository not initialized")
+	}
+	out := make(map[int64][]model.ForwardPortRecord, len(forwardIDs))
+	if len(forwardIDs) == 0 {
+		return out, nil
+	}
+	var ports []model.ForwardPort
+	if err := r.db.Where("forward_id IN ?", forwardIDs).Order("id ASC").Find(&ports).Error; err != nil {
+		return nil, err
+	}
+	for _, p := range ports {
+		inIP := ""
+		if p.InIP.Valid {
+			inIP = p.InIP.String
+		}
+		out[p.ForwardID] = append(out[p.ForwardID], model.ForwardPortRecord{NodeID: p.NodeID, Port: p.Port, InIP: inIP})
+	}
+	return out, nil
 }
 
-func (r *Repository) NodePortOccupancy(nodeID int64, port int, currentForwardID int64) (PortOccupancy, error) {
-	var used PortOccupancy
+func (r *Repository) GetTunnelsByIDs(ids []int64) (map[int64]*model.TunnelRecord, error) {
 	if r == nil || r.db == nil {
-		return used, errors.New("repository not initialized")
+		return nil, errors.New("repository not initialized")
 	}
-	if nodeID <= 0 || port <= 0 {
-		return used, nil
+	out := make(map[int64]*model.TunnelRecord, len(ids))
+	if len(ids) == 0 {
+		return out, nil
 	}
-	err := r.db.Raw(`SELECT
-        EXISTS (SELECT 1 FROM forward_port WHERE node_id = ? AND port = ? AND forward_id <> ?) AS by_forward,
-        EXISTS (SELECT 1 FROM chain_tunnel WHERE node_id = ? AND port = ? AND chain_type IN ('2', '3')) AS by_tunnel`,
-		nodeID, port, currentForwardID, nodeID, port).Scan(&used).Error
-	return used, err
+	var rows []model.Tunnel
+	if err := r.db.Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		t := rows[i]
+		out[t.ID] = &model.TunnelRecord{
+			ID:           t.ID,
+			Type:         t.Type,
+			Status:       t.Status,
+			Flow:         t.Flow,
+			TrafficRatio: t.TrafficRatio,
+		}
+	}
+	return out, nil
+}
+
+func (r *Repository) GetUsersByIDs(ids []int64) (map[int64]*model.User, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("repository not initialized")
+	}
+	out := make(map[int64]*model.User, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	var rows []model.User
+	if err := r.db.Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		u := rows[i]
+		out[u.ID] = &u
+	}
+	return out, nil
+}
+
+func (r *Repository) GetTunnelModel(id int64) (*model.Tunnel, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("repository not initialized")
+	}
+	var t model.Tunnel
+	err := r.db.Where("id = ?", id).First(&t).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (r *Repository) ListChainTunnelsByTunnel(tunnelID int64) ([]model.ChainTunnel, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("repository not initialized")
+	}
+	var rows []model.ChainTunnel
+	if err := r.db.Where("tunnel_id = ?", tunnelID).Order("id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
 }
 
 func (r *Repository) HasOtherForwardOnNodePort(nodeID int64, port int, currentForwardID int64) (bool, error) {
-	used, err := r.NodePortOccupancy(nodeID, port, currentForwardID)
-	return used.ByForward || used.ByTunnel, err
+	if r == nil || r.db == nil {
+		return false, errors.New("repository not initialized")
+	}
+	if nodeID <= 0 || port <= 0 {
+		return false, nil
+	}
+	var count int64
+	err := r.db.Model(&model.ForwardPort{}).
+		Where("node_id = ? AND port = ? AND forward_id <> ?", nodeID, port, currentForwardID).
+		Limit(1).
+		Count(&count).Error
+	return count > 0, err
 }
 
 func (r *Repository) GetNodeRecord(nodeID int64) (*model.NodeRecord, error) {
@@ -170,9 +219,8 @@ func nodeRecordFromModel(n *model.Node) *model.NodeRecord {
 		ServerIP:      n.ServerIP,
 		Status:        n.Status,
 		PortRange:     n.Port,
-		TCPListenAddr: n.TCPListenAddr, UDPListenAddr: n.UDPListenAddr,
-		IsRemote:    n.IsRemote,
-		ForwardMode: defaultNodeForwardMode(n.ForwardMode),
+		TCPListenAddr: n.TCPListenAddr,
+		UDPListenAddr: n.UDPListenAddr,
 	}
 	if n.ServerIPV4.Valid {
 		rec.ServerIPv4 = strings.TrimSpace(n.ServerIPV4.String)
@@ -186,15 +234,6 @@ func nodeRecordFromModel(n *model.Node) *model.NodeRecord {
 	if n.InterfaceName.Valid {
 		rec.InterfaceName = strings.TrimSpace(n.InterfaceName.String)
 	}
-	if n.RemoteURL.Valid {
-		rec.RemoteURL = strings.TrimSpace(n.RemoteURL.String)
-	}
-	if n.RemoteToken.Valid {
-		rec.RemoteToken = strings.TrimSpace(n.RemoteToken.String)
-	}
-	if n.RemoteConfig.Valid {
-		rec.RemoteConfig = strings.TrimSpace(n.RemoteConfig.String)
-	}
 	if rec.TCPListenAddr == "" {
 		rec.TCPListenAddr = "[::]"
 	}
@@ -205,67 +244,6 @@ func nodeRecordFromModel(n *model.Node) *model.NodeRecord {
 		rec.Name = fmt.Sprintf("node_%d", rec.ID)
 	}
 	return rec
-}
-
-func (r *Repository) ResolveUserTunnelAndLimiter(userID, tunnelID int64) (*model.UserTunnelLimiterInfo, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	type row struct {
-		UserTunnelID int64         `gorm:"column:user_tunnel_id"`
-		LimiterID    sql.NullInt64 `gorm:"column:limiter_id"`
-		Speed        sql.NullInt64 `gorm:"column:speed"`
-	}
-	var rec row
-	err := r.db.Model(&model.UserTunnel{}).
-		Select("user_tunnel.id AS user_tunnel_id, speed_limit.id AS limiter_id, speed_limit.speed AS speed").
-		Joins("LEFT JOIN speed_limit ON speed_limit.id = user_tunnel.speed_id AND speed_limit.status = 1").
-		Where("user_tunnel.user_id = ? AND user_tunnel.tunnel_id = ?", userID, tunnelID).
-		Order("user_tunnel.id ASC").
-		Limit(1).
-		Take(&rec).Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return &model.UserTunnelLimiterInfo{}, nil
-		}
-		return nil, err
-	}
-	info := &model.UserTunnelLimiterInfo{UserTunnelID: rec.UserTunnelID}
-	if rec.LimiterID.Valid && rec.LimiterID.Int64 > 0 {
-		v := rec.LimiterID.Int64
-		info.LimiterID = &v
-		s := int(rec.Speed.Int64)
-		info.Speed = &s
-	}
-	return info, nil
-}
-
-func (r *Repository) ListUserTunnelIDs(userID, tunnelID int64) ([]int64, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var ids []int64
-	err := r.db.Model(&model.UserTunnel{}).
-		Where("user_id = ? AND tunnel_id = ?", userID, tunnelID).
-		Order("id ASC").Pluck("id", &ids).Error
-	if err != nil {
-		return nil, err
-	}
-	return ids, nil
-}
-
-func (r *Repository) ListUserTunnelIDsByUser(userID int64) ([]int64, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
-	}
-	var ids []int64
-	err := r.db.Model(&model.UserTunnel{}).
-		Where("user_id = ?", userID).
-		Order("id ASC").Pluck("id", &ids).Error
-	if err != nil {
-		return nil, err
-	}
-	return ids, nil
 }
 
 func (r *Repository) GetTunnelName(tunnelID int64) (string, error) {

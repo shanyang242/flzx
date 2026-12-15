@@ -1,4 +1,4 @@
-# 用户、配额与限速
+# 用户与配额
 
 除自身套餐外，本页管理操作均需管理员，使用 JSON POST。
 
@@ -9,9 +9,11 @@
 | `/api/v1/user/list` | `{}` |
 | `/api/v1/user/create` | 用户配置，创建的是普通用户 |
 | `/api/v1/user/update` | `id` 和用户配置 |
-| `/api/v1/user/delete` | `{"id":1}` |
+| `/api/v1/user/delete` | `{"id":2}`，仅可删除普通用户 |
 | `/api/v1/user/reset` | `{"id":1}`，重置该用户流量 |
 | `/api/v1/user/package` | `{}`，当前用户自身套餐，普通用户可读 |
+
+删除用户时，账号、授权、转发及相关计量记录在同一事务内删除。若返回 `code=0` 且 `data.warnings` 包含提示，账号已经删除，部分节点仍待清理。向用户转达警告，面板会自动重试节点清理，无需再次调用删除接口。
 
 创建示例，账号密码和配额由用户要求决定：
 
@@ -43,22 +45,12 @@
 | `/api/v1/tunnel/user/remove` | `{"id":授权记录ID}` |
 | `/api/v1/tunnel/user/tunnel` | `{}`，当前用户可用线路 |
 
-授权配置为 `flow`、`flowMiB`、`num`、`expTime`、`flowResetTime`、`status`、`speedId`。注意授权记录的 `id` 与 `tunnelId` 不同，更新前先查询 `/list`。
+授权配置为 `flow`、`flowMiB`、`num`、`expTime`、`flowResetTime`、`status`。注意授权记录的 `id` 与 `tunnelId` 不同，更新前先查询 `/list`。
 
-设置 100 GiB、10 条规则、每月 1 日重置并绑定限速规则的示例：
+设置 100 GiB、10 条规则、每月 1 日重置的示例：
 
 ```json
-{"userId":1,"tunnelId":2,"flow":100,"flowMiB":102400,"num":10,"expTime":0,"flowResetTime":1,"status":1,"speedId":3}
+{"userId":1,"tunnelId":2,"flow":100,"flowMiB":102400,"num":10,"expTime":0,"flowResetTime":1,"status":1}
 ```
 
-用户全局和隧道独立配额同时生效；其中任何一层停用、到期或超额都可能阻止转发。更新时保留未修改的限速和配额，`speedId: 0` 用于明确取消限速绑定。
-
-## 限速规则
-
-- `/api/v1/speed-limit/list`：`{}`。
-- `/api/v1/speed-limit/create`：`{"name":"100M","speed":100,"status":1}`。
-- `/api/v1/speed-limit/update`：`id`、`name`、`speed`、`status`。
-- `/api/v1/speed-limit/delete`：`{"id":1}`；使用中的规则会被拒绝删除，先按用户意图解除绑定。
-- `/api/v1/speed-limit/tunnels`：`{}`，查询可分配的启用隧道。
-
-`speed` 是整数 Mbps，范围 `1–1000000`，不是 MB/s 或字节/秒。创建规则后通过用户隧道授权的 `speedId` 绑定；先核对线路是否使用支持限速的 GOST 引擎。下发警告不等于节点配置已完成同步。
+用户全局和隧道独立配额同时生效；其中任何一层停用、到期或超额都可能阻止转发。更新时保留未修改的配额字段。限速功能及 `/api/v1/speed-limit/*` 接口已移除。

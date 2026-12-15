@@ -4,10 +4,9 @@ interface TunnelChainNode {
 
 interface TunnelFormInput {
   name: string;
-  type: number;
+  type?: number;
   flow?: number;
   inNodeId: TunnelChainNode[];
-  outNodeId?: TunnelChainNode[];
   trafficRatio: number;
 }
 
@@ -21,13 +20,10 @@ export const createTunnelFormDefaults = () => {
     name: "",
     type: 1,
     inNodeId: [],
-    outNodeId: [],
-    chainNodes: [],
     flow: 1,
     trafficRatio: 1.0,
     inIp: "",
     ipPreference: "",
-    engine: "",
     status: 1,
   };
 };
@@ -61,32 +57,6 @@ export const validateTunnelForm = (
     }
   }
 
-  if (form.type === 2) {
-    if (!form.outNodeId || form.outNodeId.length === 0) {
-      errors.outNodeId = "请至少选择一个出口服务器";
-    } else {
-      if (!isEdit) {
-        const offlineOutNodes = form.outNodeId.filter((item) => {
-          const node = nodes.find((n) => n.id === item.nodeId);
-
-          return node && node.status !== 1;
-        });
-
-        if (offlineOutNodes.length > 0) {
-          errors.outNodeId = "所有出口服务器必须在线";
-        }
-      }
-
-      const inNodeIds = form.inNodeId.map((item) => item.nodeId);
-      const outNodeIds = form.outNodeId.map((item) => item.nodeId);
-      const overlap = inNodeIds.filter((id) => outNodeIds.includes(id));
-
-      if (overlap.length > 0) {
-        errors.outNodeId = "隧道转发模式下，入口和出口不能有相同服务器";
-      }
-    }
-  }
-
   if (form.flow !== undefined && form.flow !== 1 && form.flow !== 2) {
     errors.flow = "请选择有效的流量计算方式";
   }
@@ -106,13 +76,6 @@ export const getTunnelFlowDisplay = (flow?: number) => {
   return flow === 2 ? "双向" : "单向";
 };
 
-export const getTunnelTypeDisplay = (type: number) => {
-  switch (type) {
-    case 1:
-      return { text: "端口转发", color: "primary" };
-    case 2:
-      return { text: "隧道转发", color: "secondary" };
-    default:
-      return { text: "未知", color: "default" };
-  }
+export const getTunnelTypeDisplay = () => {
+  return { text: "端口转发", color: "primary" };
 };

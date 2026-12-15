@@ -35,10 +35,10 @@
 
 返回的命令含节点密钥，只有用户要求获取或部署时才展示/使用，不写入技能、日志或版本控制。生成命令不等于授权远程执行它。
 
-当前发布支持 Linux AMD64、ARM64。脚本安装使用 systemd 或 OpenRC；Docker 模式不要求宿主机有相同的服务管理器。
+当前发布支持 Linux AMD64、ARM64。脚本安装使用 systemd 或 OpenRC，并在 `/etc/flzx-agent/kernels/realm/bin/` 预装经 SHA256 校验的 `realm`；Docker 镜像同样内置 `realm` 与 `nftables`。节点流量由 `nftables`（`inet flzx_kernel` 表）统计，异常原因通过列表中的 `nftError` 字段展示。
 
 ## 删除
 
-默认只删除面板记录；`uninstall: true` 还会尝试卸载服务器上的 agent。先确认服务器是否被隧道使用，并使用用户指定的删除方式。
+默认只删除面板记录；`uninstall: true` 还会尝试卸载服务器上的 agent、停止 `realm`、清理 `inet flzx_kernel` 表并删除 `/etc/flzx-agent`。先确认服务器是否被隧道使用，并使用用户指定的删除方式。
 
 检查卸载结果 `done`、`pending`、`unsupported` 与 `warnings`。节点离线时不能把待处理卸载报告为已经完成。没有节点远程升级、回滚或多内核安装 API。

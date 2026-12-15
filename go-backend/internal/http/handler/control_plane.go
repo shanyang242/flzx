@@ -105,39 +105,7 @@ func (h *Handler) getNodeRecord(nodeID int64) (*nodeRecord, error) {
 	return n, nil
 }
 
-func (h *Handler) resolveUserTunnelAndLimiter(userID, tunnelID int64) (int64, *int64, *int, error) {
-	info, err := h.repo.ResolveUserTunnelAndLimiter(userID, tunnelID)
-	if err != nil {
-		return 0, nil, nil, err
-	}
-	if info == nil {
-		return 0, nil, nil, nil
-	}
-	return info.UserTunnelID, info.LimiterID, info.Speed, nil
-}
-
-func (h *Handler) listUserTunnelIDs(userID, tunnelID int64) ([]int64, error) {
-	return h.repo.ListUserTunnelIDs(userID, tunnelID)
-}
-
-func (h *Handler) listUserTunnelIDsByUser(userID int64) ([]int64, error) {
-	return h.repo.ListUserTunnelIDsByUser(userID)
-}
-
-func (h *Handler) applyNodeProtocolChange(nodeID int64, httpVal, tlsVal, socksVal int) error {
-	_, err := h.sendNodeCommand(nodeID, "SetProtocol", map[string]interface{}{
-		"http":  httpVal,
-		"tls":   tlsVal,
-		"socks": socksVal,
-	}, false, false)
-	return err
-}
-
-func (h *Handler) sendNodeCommand(nodeID int64, commandType string, data interface{}, tolerateExists bool, tolerateNotFound bool) (ws.CommandResult, error) {
-	return h.sendNodeCommandWithTimeout(nodeID, commandType, data, defaultNodeCommandTimeout, tolerateExists, tolerateNotFound)
-}
-
-func (h *Handler) sendNodeCommandWithTimeout(nodeID int64, commandType string, data interface{}, timeout time.Duration, tolerateExists bool, tolerateNotFound bool) (ws.CommandResult, error) {
+func (h *Handler) sendNodeCommandWithTimeout(nodeID int64, commandType string, data interface{}, timeout time.Duration, tolerateNotFound bool) (ws.CommandResult, error) {
 	if timeout <= 0 {
 		timeout = defaultNodeCommandTimeout
 	}
@@ -146,13 +114,8 @@ func (h *Handler) sendNodeCommandWithTimeout(nodeID int64, commandType string, d
 	if err == nil {
 		return result, nil
 	}
-	msg := strings.ToLower(strings.TrimSpace(err.Error()))
-	if tolerateExists {
-		if isAlreadyExistsMessage(msg) {
-			return result, nil
-		}
-	}
 	if tolerateNotFound {
+		msg := strings.ToLower(strings.TrimSpace(err.Error()))
 		if strings.Contains(msg, "not found") || strings.Contains(msg, "不存在") {
 			return result, nil
 		}

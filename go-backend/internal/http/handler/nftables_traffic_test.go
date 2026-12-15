@@ -315,10 +315,10 @@ func setupNftablesCollectionFixture(t *testing.T) nftablesCollectionFixture {
 	t.Cleanup(func() { _ = r.Close() })
 	h := New(r, "test-secret")
 	now := time.Now().UnixMilli()
-	if _, err := r.CreateUser("admin", "hash", 0, now+86400000, 1, 1, 100, 1, 0, now); err != nil {
+	if _, err := r.CreateUser("admin", "hash", 0, now+86400000, 1, 1, 100, 1, now); err != nil {
 		t.Fatalf("create user: %v", err)
 	}
-	if err := r.CreateNode("counter-node", "secret", "198.51.100.10", nil, nil, "1000-65535", nil, nil, nil, nil, nil, 0, 0, 0, now, 1, "", "", 1, 0, nil, nil, nil, nil, "agent"); err != nil {
+	if err := r.CreateNode("counter-node", "secret", "198.51.100.10", nil, nil, "1000-65535", nil, nil, nil, nil, nil, now, 1, "", "", 1, nil); err != nil {
 		t.Fatalf("create node: %v", err)
 	}
 	node, err := r.GetNodeRecord(1)
@@ -327,12 +327,12 @@ func setupNftablesCollectionFixture(t *testing.T) nftablesCollectionFixture {
 	}
 	nodeID := node.ID
 	tunnelID := seedTunnelForNftables(t, h, "realm-traffic-tunnel", nodeID)
-	if err := h.repo.DB().Exec("UPDATE tunnel SET engine = 'realm', flow = 1 WHERE id = ?", tunnelID).Error; err != nil {
+	if err := h.repo.DB().Exec("UPDATE tunnel SET flow = 1 WHERE id = ?", tunnelID).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := h.repo.DB().Exec(`
-		INSERT INTO user_tunnel(user_id, tunnel_id, speed_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
-		VALUES(1, ?, NULL, 99999, 99999, 0, 0, 1, 2727251700000, 1)
+		INSERT INTO user_tunnel(user_id, tunnel_id, num, flow, in_flow, out_flow, flow_reset_time, exp_time, status)
+		VALUES(1, ?, 99999, 99999, 0, 0, 1, 2727251700000, 1)
 	`, tunnelID).Error; err != nil {
 		t.Fatalf("seed user_tunnel: %v", err)
 	}

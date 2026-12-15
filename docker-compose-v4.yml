@@ -10,18 +10,20 @@ services:
         max-file: "3"
     environment:
       DB_TYPE: ${DB_TYPE:-sqlite}
-      DB_PATH: /app/data/gost.db
+      DB_PATH: /app/data/flzx.db
       DATABASE_URL: ${DATABASE_URL:-}
       JWT_SECRET: ${JWT_SECRET}
       SERVER_ADDR: :6365
       TZ: Asia/Shanghai
       FLZX_VERSION: ${FLZX_VERSION:-dev}
+      FLZX_INIT_ADMIN_USER: ${FLZX_INIT_ADMIN_USER:-}
+      FLZX_INIT_ADMIN_PASSWORD: ${FLZX_INIT_ADMIN_PASSWORD:-}
     ports:
       - "${BACKEND_PORT}:6365"
     volumes:
       - sqlite_data:/app/data
     networks:
-      - gost-network
+      - flzx-network
     stop_grace_period: 30s
     stop_signal: SIGTERM
     healthcheck:
@@ -46,7 +48,7 @@ services:
       backend:
         condition: service_healthy
     networks:
-      - gost-network
+      - flzx-network
 
 volumes:
   sqlite_data:
@@ -54,7 +56,7 @@ volumes:
     driver: local
 
 networks:
-  gost-network:
+  flzx-network:
     name: ${FLZX_NETWORK:-flzx-network}
     driver: bridge
     ipam:

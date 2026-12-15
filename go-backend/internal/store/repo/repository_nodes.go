@@ -40,13 +40,12 @@ func (r *Repository) GetNodeByID(id int64) (*model.Node, error) {
 	return &n, nil
 }
 
-func (r *Repository) UpdateNodeOnline(nodeID int64, status int, version string, httpVal, tlsVal, socksVal int) error {
+func (r *Repository) UpdateNodeOnline(nodeID int64, status int, version string) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
 	return r.db.Model(&model.Node{}).Where("id = ?", nodeID).Updates(map[string]interface{}{
-		"status": status, "version": version, "http": httpVal, "tls": tlsVal,
-		"socks": socksVal, "updated_time": unixMilliNow(),
+		"status": status, "version": version, "updated_time": unixMilliNow(),
 	}).Error
 }
 
@@ -77,19 +76,14 @@ func (r *Repository) ListNodes() ([]map[string]interface{}, error) {
 			"expiryTime":   nullableInt64(n.ExpiryTime),
 			"renewalCycle": nullableString(n.RenewalCycle),
 			"ip":           n.ServerIP, "serverIp": n.ServerIP,
-			"serverIpV4":    nullableString(n.ServerIPV4),
-			"serverIpV6":    nullableString(n.ServerIPV6),
-			"extraIPs":      nullableString(n.ExtraIPs),
-			"port":          n.Port,
-			"tcpListenAddr": n.TCPListenAddr,
-			"udpListenAddr": n.UDPListenAddr,
-			"version":       nullableString(n.Version),
-			"http":          n.HTTP, "tls": n.TLS, "socks": n.Socks,
-			"status": n.Status, "isRemote": n.IsRemote,
-			"forwardMode":             defaultNodeForwardMode(n.ForwardMode),
-			"remoteUrl":               nullableString(n.RemoteURL),
-			"remoteToken":             nullableString(n.RemoteToken),
-			"remoteConfig":            nullableString(n.RemoteConfig),
+			"serverIpV4":              nullableString(n.ServerIPV4),
+			"serverIpV6":              nullableString(n.ServerIPV6),
+			"extraIPs":                nullableString(n.ExtraIPs),
+			"port":                    n.Port,
+			"tcpListenAddr":           n.TCPListenAddr,
+			"udpListenAddr":           n.UDPListenAddr,
+			"version":                 nullableString(n.Version),
+			"status":                  n.Status,
 			"expiryReminderDismissed": n.ExpiryReminderDismissed,
 			"interfaceName":           nullableString(n.InterfaceName),
 			"nftError":                n.NftError,

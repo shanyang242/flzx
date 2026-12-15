@@ -3,8 +3,6 @@ import type {
   ForwardDiagnosisApiData,
   ForwardApiItem,
   NodeApiItem,
-  SpeedLimitApiItem,
-  SpeedLimitMutationPayload,
   StatisticsFlowApiItem,
   TunnelBatchDeletePreviewApiData,
   TunnelBatchDeleteWithForwardsApiData,
@@ -137,16 +135,6 @@ export const removeUserTunnel = (id: number) =>
 export const userTunnel = () =>
   Network.post<UserTunnelApiItem[]>("/tunnel/user/tunnel");
 
-// 限速规则CRUD操作
-export const getSpeedLimitList = () =>
-  Network.post<SpeedLimitApiItem[]>("/speed-limit/list");
-export const createSpeedLimit = (data: SpeedLimitMutationPayload) =>
-  Network.post<{ id: number }>("/speed-limit/create", data);
-export const updateSpeedLimit = (data: SpeedLimitMutationPayload) =>
-  Network.post<{ warnings?: string[] }>("/speed-limit/update", data);
-export const deleteSpeedLimit = (id: number) =>
-  Network.post("/speed-limit/delete", { id });
-
 // 转发CRUD操作 - 全部使用POST请求
 export const createForward = (data: ForwardMutationPayload) =>
   Network.post("/forward/create", data, { timeout: 300 * 1000 });
@@ -245,7 +233,8 @@ export const createUser = (data: UserMutationPayload) =>
   Network.post<{ id: number }>("/user/create", data);
 export const updateUser = (data: UserMutationPayload) =>
   Network.post("/user/update", data);
-export const deleteUser = (id: number) => Network.post("/user/delete", { id });
+export const deleteUser = (id: number) =>
+  Network.post<{ warnings?: string[] } | null>("/user/delete", { id });
 export const resetUserFlow = (data: { id: number; type?: number }) =>
   Network.post("/user/reset", data);
 export const getUserPackage = () =>

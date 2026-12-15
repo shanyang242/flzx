@@ -1,8 +1,9 @@
 package auth
 
 type UserAuthState struct {
-	ID                int64
-	RoleID            int
-	Status            int
-	PasswordChangedAt int64
+	ID                 int64
+	RoleID             int
+	Status             int
+	PasswordChangedAt  int64
+	MustChangePassword bool
 }

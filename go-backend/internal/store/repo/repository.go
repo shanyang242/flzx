@@ -1,11 +1,14 @@
 package repo
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"fmt"
 	"log"
+	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	gsqlite "github.com/glebarez/sqlite"
@@ -29,8 +32,53 @@ type Node = model.Node
 // ─── Repository ──────────────────────────────────────────────────────
 
 type Repository struct {
-	db     *gorm.DB
-	dbPath string
+	db                   *gorm.DB
+	dbPath               string
+	initialAdminUser     string
+	initialAdminPassword string
+	initialAdminCredPath string
+	initialAdminSeeded   bool
+}
+
+// InitialAdminCredentials returns the initial admin username and password
+// generated during this process's first-time database seed (in-memory only).
+func (r *Repository) InitialAdminCredentials() (username, password string, seeded bool) {
+	if r == nil || !r.initialAdminSeeded {
+		return "", "", false
+	}
+	return r.initialAdminUser, r.initialAdminPassword, true
+}
+
+// InitialAdminCredentialsPath returns the path to the 0600 one-time credentials
+// file created during first-time seed, if any.
+func (r *Repository) InitialAdminCredentialsPath() string {
+	if r == nil {
+		return ""
+	}
+	return r.initialAdminCredPath
+}
+
+// ClearInitialAdminCredentialsFile removes the one-time initial credentials
+// file and wipes the cached initial password from memory once changed.
+func (r *Repository) ClearInitialAdminCredentialsFile() {
+	if r == nil {
+		return
+	}
+	r.initialAdminPassword = ""
+	if r.initialAdminCredPath != "" {
+		_ = os.Remove(r.initialAdminCredPath)
+		r.initialAdminCredPath = ""
+	} else if p := initialAdminCredentialsFilePath(r.dbPath); p != "" {
+		_ = os.Remove(p)
+	}
+}
+
+func initialAdminCredentialsFilePath(dbPath string) string {
+	trimmed := strings.TrimSpace(dbPath)
+	if trimmed == "" || trimmed == ":memory:" || strings.HasPrefix(trimmed, "file::memory:") {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(trimmed), "initial-admin-credentials.txt")
 }
 
 type FlowUploadCounterDelta struct {
@@ -82,14 +130,18 @@ func Open(path string) (*Repository, error) {
 		return nil, fmt.Errorf("auto migrate: %w", err)
 	}
 
-	seedData(db)
+	repo := &Repository{db: db, dbPath: path}
+	if err := repo.seedData(db); err != nil {
+		_ = sqlDB.Close()
+		return nil, fmt.Errorf("seed initial data: %w", err)
+	}
 
 	if err := migrateSchema(db); err != nil {
 		_ = sqlDB.Close()
 		return nil, err
 	}
 
-	return &Repository{db: db, dbPath: path}, nil
+	return repo, nil
 }
 
 func (r *Repository) Close() error {
@@ -116,9 +168,7 @@ func autoMigrateModels(db *gorm.DB) error {
 		&model.Node{},
 		&model.NodeUninstall{},
 		&model.NftCounterState{},
-		&model.SpeedLimit{},
 		&model.StatisticsFlow{},
-		&model.TrafficCursor{},
 		&model.Tunnel{},
 		&model.ChainTunnel{},
 		&model.UserTunnel{},
@@ -158,34 +208,111 @@ func autoMigrateModels(db *gorm.DB) error {
 	return nil
 }
 
-func seedData(db *gorm.DB) {
-	var adminCount int64
-	if err := db.Model(&model.User{}).Where("id = ?", 1).Count(&adminCount).Error; err == nil && adminCount == 0 {
-		adminPwd, err := security.HashPassword("admin_user")
+const initialAdminPasswordAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+
+func generateInitialAdminPassword(length int) (string, error) {
+	if length <= 0 {
+		length = 16
+	}
+	max := big.NewInt(int64(len(initialAdminPasswordAlphabet)))
+	out := make([]byte, length)
+	for i := range out {
+		n, err := rand.Int(rand.Reader, max)
 		if err != nil {
-			log.Printf("seed admin password hash failed: %v", err)
-		} else {
-			adminUser := model.User{
-				ID: 1, User: "admin_user", Pwd: adminPwd,
-				RoleID: 0, ExpTime: 2727251700000, Flow: 99999, InFlow: 0, OutFlow: 0,
-				FlowResetTime: 1, Num: 99999, CreatedTime: 1748914865000,
-				UpdatedTime:       sql.NullInt64{Int64: 1754011744252, Valid: true},
-				Status:            1,
-				PasswordChangedAt: 1748914865000,
+			return "", err
+		}
+		out[i] = initialAdminPasswordAlphabet[n.Int64()]
+	}
+	return string(out), nil
+}
+
+func (r *Repository) seedData(db *gorm.DB) error {
+	var adminCount int64
+	if err := db.Model(&model.User{}).Where("id = ?", 1).Count(&adminCount).Error; err != nil {
+		return err
+	}
+	if adminCount == 0 {
+		adminUsername := strings.TrimSpace(os.Getenv("FLZX_INIT_ADMIN_USER"))
+		if adminUsername == "" {
+			adminUsername = "admin_user"
+		}
+		presetPassword := strings.TrimSpace(os.Getenv("FLZX_INIT_ADMIN_PASSWORD"))
+		rawPassword := presetPassword
+		mustChange := 1
+		if rawPassword != "" {
+			if adminUsername != "admin_user" && rawPassword != "admin_user" && rawPassword != adminUsername && len(rawPassword) >= 8 {
+				mustChange = 0
 			}
-			db.Create(&adminUser)
+		} else {
+			generated, genErr := generateInitialAdminPassword(16)
+			if genErr != nil {
+				return fmt.Errorf("generate initial admin password: %w", genErr)
+			}
+			rawPassword = generated
+		}
+
+		adminPwd, err := security.HashPassword(rawPassword)
+		if err != nil {
+			return fmt.Errorf("hash initial admin password: %w", err)
+		}
+		adminUser := model.User{
+			ID: 1, User: adminUsername, Pwd: adminPwd,
+			RoleID: 0, ExpTime: 2727251700000, Flow: 99999, InFlow: 0, OutFlow: 0,
+			FlowResetTime: 1, Num: 99999, CreatedTime: 1748914865000,
+			UpdatedTime:        sql.NullInt64{Int64: 1754011744252, Valid: true},
+			Status:             1,
+			PasswordChangedAt:  1748914865000,
+			MustChangePassword: mustChange,
+		}
+		var wroteCredPath string
+		txErr := db.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&adminUser).Error; err != nil {
+				return err
+			}
+			if presetPassword == "" {
+				if credPath := initialAdminCredentialsFilePath(r.dbPath); credPath != "" {
+					content := fmt.Sprintf("username=%s\npassword=%s\n", adminUsername, rawPassword)
+					if err := os.WriteFile(credPath, []byte(content), 0o600); err != nil {
+						return fmt.Errorf("write initial admin credentials file %s: %w", credPath, err)
+					}
+					if err := os.Chmod(credPath, 0o600); err != nil {
+						_ = os.Remove(credPath)
+						return fmt.Errorf("chmod initial admin credentials file %s: %w", credPath, err)
+					}
+					wroteCredPath = credPath
+				}
+			}
+			return nil
+		})
+		if txErr != nil {
+			if wroteCredPath != "" {
+				_ = os.Remove(wroteCredPath)
+			}
+			return txErr
+		}
+		r.initialAdminUser = adminUsername
+		r.initialAdminPassword = rawPassword
+		r.initialAdminSeeded = true
+		if wroteCredPath != "" {
+			r.initialAdminCredPath = wroteCredPath
+			log.Printf("INITIAL ADMIN CREDENTIALS saved to %s (mode 0600); change username and password on first login", wroteCredPath)
 		}
 	}
 
 	appNameConfig := model.ViteConfig{ID: 1, Name: "app_name", Value: "FLZX", Time: 1755147963000}
-	db.Where("id = ?", 1).FirstOrCreate(&appNameConfig)
+	if err := db.Where("id = ?", 1).FirstOrCreate(&appNameConfig).Error; err != nil {
+		return err
+	}
 	now := time.Now().UnixMilli()
 	for name, value := range map[string]string{
 		"hide_footer_brand": "false",
 	} {
 		cfg := model.ViteConfig{Name: name, Value: value, Time: now}
-		db.Where("name = ?", name).FirstOrCreate(&cfg)
+		if err := db.Where("name = ?", name).FirstOrCreate(&cfg).Error; err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 func nullableString(v sql.NullString) interface{} {

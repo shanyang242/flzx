@@ -23,7 +23,7 @@ Admin API for FLZX. Go + net/http + GORM (SQLite).
 - **Repository pattern**: handlers call repo methods, never `repo.DB()` directly.
 - **GORM**: `TableName()` on every model (GORM pluralizes by default).
 - **GORM tags**: no `type:jsonb` or `type:serial` (SQLite incompatible).
-- **SQLite**: `MaxOpenConns(1)`, WAL mode, `busy_timeout=5000`; SQLite-only (`DB_PATH`, default `/app/data/gost.db`), and non-sqlite `DB_TYPE` or non-empty `DATABASE_URL` fails fast at startup.
+- **SQLite**: `MaxOpenConns(1)`, WAL mode, `busy_timeout=5000`; SQLite-only (`DB_PATH`, default `/app/data/flzx.db`), and non-sqlite `DB_TYPE` or non-empty `DATABASE_URL` fails fast at startup.
 - **Schema**: `autoMigrateAll()` creates current tables. Existing node, tunnel and forward tables use `prepareSQLiteLegacyColumns()` to preserve legacy data while adding missing fields.
 - **Config**: all from environment variables.
 

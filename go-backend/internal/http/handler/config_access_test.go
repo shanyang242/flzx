@@ -117,6 +117,46 @@ func TestConfigGetAllowsSensitiveKeysForAdmin(t *testing.T) {
 	assertHandlerConfigValue(t, resp, "jwt_secret", "jwt-secret")
 }
 
+func TestConfigGetRestrictsNormalUserToExplicitAllowlist(t *testing.T) {
+	router, r := setupConfigAccessTestRouter(t)
+	if _, err := r.CreateUser("bob", "hashed", 1, 0, 100, 1, 10, 1, 1); err != nil {
+		t.Fatalf("create bob: %v", err)
+	}
+	bob, err := r.GetUserByUsername("bob")
+	if err != nil || bob == nil {
+		t.Fatalf("lookup bob: %v", err)
+	}
+	userToken := mustGenerateConfigAccessToken(t, bob.ID, "bob", 1)
+
+	seedConfigValue(t, r, "ip", "https://internal-panel.example:6365")
+	seedConfigValue(t, r, "github_proxy_url", "https://mirror.example")
+	seedConfigValue(t, r, "forward_group_order_map", `{"1":{}}`)
+	seedConfigValue(t, r, "captcha_enabled", "true")
+	seedConfigValue(t, r, "forward_compact_mode", "true")
+	seedConfigValue(t, r, "app_name", "FLZX")
+
+	for _, blocked := range []string{"ip", "github_proxy_url", "forward_group_order_map", "captcha_enabled", "jwt_secret"} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/get", bytes.NewBufferString(`{"name":"`+blocked+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", userToken)
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		assertHandlerCodeMsg(t, resp, 403, "禁止访问敏感配置")
+	}
+
+	for name, want := range map[string]string{
+		"app_name":             "FLZX",
+		"forward_compact_mode": "true",
+	} {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/get", bytes.NewBufferString(`{"name":"`+name+`"}`))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", userToken)
+		resp := httptest.NewRecorder()
+		router.ServeHTTP(resp, req)
+		assertHandlerConfigValue(t, resp, name, want)
+	}
+}
+
 func TestConfigGetNeverReturnsLicenseCredentials(t *testing.T) {
 	router, r := setupConfigAccessTestRouter(t)
 	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
@@ -282,6 +322,9 @@ func setupConfigAccessTestRouter(t *testing.T) (http.Handler, *repo.Repository) 
 	t.Cleanup(func() {
 		_ = r.Close()
 	})
+	if err := r.SetUserMustChangePassword(1, false); err != nil {
+		t.Fatalf("clear must_change_password: %v", err)
+	}
 
 	h := New(r, "unit-test-secret")
 	mux := http.NewServeMux()

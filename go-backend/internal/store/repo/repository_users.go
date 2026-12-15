@@ -1,7 +1,6 @@
 package repo
 
 import (
-	"database/sql"
 	"errors"
 	"time"
 
@@ -58,12 +57,30 @@ func (r *Repository) UpdateUserNameAndPassword(userID int64, username, passwordM
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
-	return r.db.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
-		"user":                username,
-		"pwd":                 passwordMD5,
-		"password_changed_at": now,
-		"updated_time":        now,
-	}).Error
+	if err := r.db.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
+		"user":                 username,
+		"pwd":                  passwordMD5,
+		"password_changed_at":  now,
+		"must_change_password": 0,
+		"updated_time":         now,
+	}).Error; err != nil {
+		return err
+	}
+	if userID == 1 {
+		r.ClearInitialAdminCredentialsFile()
+	}
+	return nil
+}
+
+func (r *Repository) SetUserMustChangePassword(userID int64, mustChange bool) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	val := 0
+	if mustChange {
+		val = 1
+	}
+	return r.db.Model(&model.User{}).Where("id = ?", userID).Update("must_change_password", val).Error
 }
 
 // ─── User Package Queries ────────────────────────────────────────────
@@ -74,9 +91,8 @@ func (r *Repository) GetUserPackageTunnels(userID int64) ([]model.UserTunnelDeta
 	}
 	var items []model.UserTunnelDetail
 	err := r.db.Model(&model.UserTunnel{}).
-		Select("user_tunnel.id, user_tunnel.user_id, user_tunnel.tunnel_id, tunnel.name AS tunnel_name, user_tunnel.status, tunnel.flow AS tunnel_flow, user_tunnel.flow, user_tunnel.flow_mib, user_tunnel.in_flow, user_tunnel.out_flow, user_tunnel.num, user_tunnel.flow_reset_time, user_tunnel.exp_time, user_tunnel.speed_id, speed_limit.name AS speed_limit, speed_limit.speed").
+		Select("user_tunnel.id, user_tunnel.user_id, user_tunnel.tunnel_id, tunnel.name AS tunnel_name, user_tunnel.status, tunnel.flow AS tunnel_flow, user_tunnel.flow, user_tunnel.flow_mib, user_tunnel.in_flow, user_tunnel.out_flow, user_tunnel.num, user_tunnel.flow_reset_time, user_tunnel.exp_time").
 		Joins("LEFT JOIN tunnel ON tunnel.id = user_tunnel.tunnel_id").
-		Joins("LEFT JOIN speed_limit ON speed_limit.id = user_tunnel.speed_id").
 		Where("user_tunnel.user_id = ?", userID).
 		Order("user_tunnel.id ASC").
 		Find(&items).Error
@@ -132,15 +148,9 @@ func (r *Repository) CreateUserTunnel(ut *model.UserTunnel) (int64, error) {
 	return ut.ID, nil
 }
 
-func (r *Repository) UpdateUserTunnel(id int64, flow, flowMiB, flowResetTime, expTime int64, num, status int, speedID sql.NullInt64) error {
+func (r *Repository) UpdateUserTunnel(id int64, flow, flowMiB, flowResetTime, expTime int64, num, status int) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
-	}
-	var speedVal interface{}
-	if speedID.Valid && speedID.Int64 > 0 {
-		speedVal = speedID.Int64
-	} else {
-		speedVal = nil
 	}
 	return r.db.Model(&model.UserTunnel{}).Where("id = ?", id).Updates(map[string]interface{}{
 		"flow":            flow,
@@ -149,7 +159,6 @@ func (r *Repository) UpdateUserTunnel(id int64, flow, flowMiB, flowResetTime, ex
 		"exp_time":        expTime,
 		"num":             num,
 		"status":          status,
-		"speed_id":        speedVal,
 	}).Error
 }
 
@@ -315,19 +324,42 @@ func (r *Repository) ResetUserFlow(id int64, now int64) error {
 	}).Error
 }
 
-func (r *Repository) DeleteUserCascade(id int64) error {
+// DeleteUserCascade returns only this user's affected nodes, for dispatch
+// after commit. Keep port snapshots, accounting and the user in one transaction.
+func (r *Repository) DeleteUserCascade(id int64) ([]int64, error) {
 	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+		return nil, errors.New("repository not initialized")
 	}
-	return r.db.Transaction(func(tx *gorm.DB) error {
+	var nodeIDs []int64
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		owned := tx.Where("user_id = ?", id)
+		ids := owned.Session(&gorm.Session{}).Model(&model.Forward{}).Select("id")
+		if err := tx.Model(&model.ForwardPort{}).Where("forward_id IN (?)", ids).
+			Distinct("node_id").Order("node_id").Pluck("node_id", &nodeIDs).Error; err != nil {
+			return err
+		}
+		if err := deleteForwardsTx(tx, owned); err != nil {
+			return err
+		}
 		if err := tx.Where("user_id = ?", id).Delete(&model.UserTunnel{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("user_id = ?", id).Delete(&model.StatisticsFlow{}).Error; err != nil {
 			return err
 		}
-		return tx.Where("id = ?", id).Delete(&model.User{}).Error
+		result := tx.Where("id = ? AND role_id <> 0", id).Delete(&model.User{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return errors.New("用户不存在或已变更")
+		}
+		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
+	return nodeIDs, nil
 }
 
 func (r *Repository) CountForwardsByUser(userID int64) (int64, error) {
@@ -399,7 +431,8 @@ func (r *Repository) ReplaceUserTunnels(userID int64, tunnelIDs []int64) error {
 		for _, ut := range existing {
 			have[ut.TunnelID] = ut
 			if !want[ut.TunnelID] {
-				if err := queueForwardCleanupTx(tx, ut.TunnelID, userID, 0); err != nil {
+				ids := tx.Model(&model.Forward{}).Select("id").Where("tunnel_id = ? AND user_id = ?", ut.TunnelID, userID)
+				if err := queueForwardCleanupTx(tx, ids); err != nil {
 					return err
 				}
 				if err := tx.Model(&model.Forward{}).
@@ -454,30 +487,24 @@ func mapForwardToRecord(f model.Forward) model.ForwardRecord {
 		Name:                 f.Name,
 		TunnelID:             f.TunnelID,
 		RemoteAddr:           f.RemoteAddr,
-		Strategy:             defaultString(f.Strategy, "fifo"),
+		Strategy:             defaultString(f.Strategy, "round"),
 		Status:               f.Status,
 		PauseReason:          f.PauseReason,
 		PausePending:         f.PausePending,
 		ResumePending:        f.ResumePending,
-		SpeedID:              f.SpeedID,
-		MaxConn:              f.MaxConn,
-		IPMaxConn:            f.IPMaxConn,
-		IPSpeedID:            f.IPSpeedID,
 		ProxyProtocol:        f.ProxyProtocol,
 		ProxyProtocolReceive: proxyProtocolReceive,
 		ProxyProtocolSend:    proxyProtocolSend,
 	}
 }
 
-func (r *Repository) ListForwardsByUser(userID int64) ([]model.ForwardRecord, error) {
+func (r *Repository) ListForwardIDsByUser(userID int64) ([]int64, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
-	var rows []model.Forward
-	if err := r.db.Where("user_id = ?", userID).Order("id ASC").Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	return forwardRecordsFromModels(rows), nil
+	var ids []int64
+	err := r.db.Model(&model.Forward{}).Where("user_id = ?", userID).Order("id ASC").Pluck("id", &ids).Error
+	return ids, err
 }
 
 func (r *Repository) ListExpiredUsersWithActiveForwards(nowMs int64) ([]int64, error) {

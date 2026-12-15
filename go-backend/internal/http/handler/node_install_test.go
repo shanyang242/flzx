@@ -324,6 +324,10 @@ func TestDefaultNodeInstallScriptAndReleasePackaging(t *testing.T) {
 	for _, want := range []string{
 		`REPO="`,
 		`PINNED_VERSION=""`,
+		`PINNED_SHA256_AMD64=""`,
+		`PINNED_SHA256_ARM64=""`,
+		`verify_agent_binary`,
+		`CHECKSUM_URL="${direct_url}.sha256"`,
 		`PROXY_ENABLED`,
 		`PROXY_URL`,
 		`getopts "a:s:"`,
@@ -331,6 +335,9 @@ func TestDefaultNodeInstallScriptAndReleasePackaging(t *testing.T) {
 		if !strings.Contains(script, want) {
 			t.Fatalf("install.sh missing expected marker %q", want)
 		}
+	}
+	if strings.Contains(script, `CHECKSUM_URL="${DOWNLOAD_URL}.sha256"`) {
+		t.Fatal("install.sh must not default CHECKSUM_URL to proxied DOWNLOAD_URL")
 	}
 
 	workflowBytes, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "docker-build.yml"))
@@ -340,8 +347,12 @@ func TestDefaultNodeInstallScriptAndReleasePackaging(t *testing.T) {
 	workflow := string(workflowBytes)
 	for _, want := range []string{
 		`cp install.sh ./artifacts/install.sh`,
+		`PINNED_SHA256_AMD64=`,
+		`PINNED_SHA256_ARM64=`,
+		`sha256sum install.sh > install.sh.sha256`,
 		`./artifacts/install.sh`,
 		`gh release upload "${VERSION}" ./artifacts/install.sh --clobber`,
+		`gh release upload "${VERSION}" ./artifacts/install.sh.sha256 --clobber`,
 	} {
 		if !strings.Contains(workflow, want) {
 			t.Fatalf("docker-build.yml missing release packaging step %q", want)

@@ -178,9 +178,9 @@ build/
 *.so
 *.dylib
 go-backend/paneld
-go-gost/gost
+go-agent/flzx-agent
 # Release binaries copied in to build the node agent image
-go-gost/docker/gost-*
+go-agent/docker/flzx-agent-*
 
 # Go 测试二进制文件
 *.test
@@ -219,9 +219,8 @@ secrets.json
 *.p12
 *.pfx
 
-# Go-gost 特定配置文件
-go-gost/config.json
-go-gost/gost.json
+# Go-agent 特定配置文件
+go-agent/config.json
 
 # ==========================================
 # 备份和临时文件
@@ -262,9 +261,9 @@ device.id
 commit.sh
 .opencode/
 analysis/
-go-backend/gost.db-shm
+go-backend/flzx.db-shm
 .gitignore
-go-backend/gost.db-wal
+go-backend/flzx.db-wal
 go-backend/cmd/paneld/paneld
 
 # VitePress docs
@@ -281,4 +280,4 @@ __pycache__/
 
 # Keep build ignore rules in version control.
 !/.gitignore
-!/go-gost/.gitignore
+!/go-agent/.gitignore

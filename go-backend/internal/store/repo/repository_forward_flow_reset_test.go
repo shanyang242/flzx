@@ -20,8 +20,8 @@ func TestResetForwardFlowOnlyUpdatesSelectedForward(t *testing.T) {
 		t.Fatalf("insert user: %v", err)
 	}
 	if err := r.DB().Exec(`
-		INSERT INTO tunnel(id, name, traffic_ratio, type, protocol, flow, created_time, updated_time, status, in_ip, inx)
-		VALUES(1, 'tunnel', 1, 1, 'tls', 1, 1000, 1000, 1, NULL, 0)
+		INSERT INTO tunnel(id, name, traffic_ratio, type, flow, created_time, updated_time, status, in_ip, inx)
+		VALUES(1, 'tunnel', 1, 1, 1, 1000, 1000, 1, NULL, 0)
 	`).Error; err != nil {
 		t.Fatalf("insert tunnel: %v", err)
 	}

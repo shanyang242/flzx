@@ -169,6 +169,10 @@ type RealmEndpoint struct {
 	IPHash bool
 	// Interface binds outgoing connections to a network interface.
 	Interface string
+	// NoTCP / UseUDP override global [network] per endpoint (used when TCP and
+	// UDP bind different listen addresses on the same node).
+	NoTCP  bool
+	UseUDP *bool
 	// AcceptProxy / SendProxy: PROXY protocol from clients / to targets.
 	AcceptProxy bool
 	SendProxy   int // version, 0 = off
@@ -210,6 +214,9 @@ func RenderRealm(endpoints []RealmEndpoint) (Rendered, error) {
 		if sorted[i].ForwardID != sorted[j].ForwardID {
 			return sorted[i].ForwardID < sorted[j].ForwardID
 		}
+		if sorted[i].NoTCP != sorted[j].NoTCP {
+			return !sorted[i].NoTCP && sorted[j].NoTCP
+		}
 		return sorted[i].Listen < sorted[j].Listen
 	})
 	var b strings.Builder
@@ -236,13 +243,21 @@ func RenderRealm(endpoints []RealmEndpoint) (Rendered, error) {
 		if e.Interface != "" {
 			fmt.Fprintf(&b, "interface = %s\n", tomlString(e.Interface))
 		}
-		if e.AcceptProxy || e.SendProxy > 0 {
+		if e.NoTCP || e.UseUDP != nil || (!e.NoTCP && (e.AcceptProxy || e.SendProxy > 0)) {
 			var opts []string
-			if e.AcceptProxy {
-				opts = append(opts, "accept_proxy = true")
+			if e.NoTCP {
+				opts = append(opts, "no_tcp = true")
 			}
-			if e.SendProxy > 0 {
-				opts = append(opts, "send_proxy = true", fmt.Sprintf("send_proxy_version = %d", e.SendProxy))
+			if e.UseUDP != nil {
+				opts = append(opts, fmt.Sprintf("use_udp = %t", *e.UseUDP))
+			}
+			if !e.NoTCP {
+				if e.AcceptProxy {
+					opts = append(opts, "accept_proxy = true")
+				}
+				if e.SendProxy > 0 {
+					opts = append(opts, "send_proxy = true", fmt.Sprintf("send_proxy_version = %d", e.SendProxy))
+				}
 			}
 			fmt.Fprintf(&b, "network = { %s }\n", strings.Join(opts, ", "))
 		}

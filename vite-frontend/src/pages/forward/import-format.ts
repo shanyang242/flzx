@@ -263,6 +263,6 @@ export const convertNyItemToForwardInput = (item: NyImportItem) => {
     name: item.name.trim(),
     inPort: item.listen_port,
     remoteAddr: item.dest.join(","),
-    strategy: "fifo" as const,
+    strategy: "round" as const,
   };
 };

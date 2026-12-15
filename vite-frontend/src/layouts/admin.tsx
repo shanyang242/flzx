@@ -3,7 +3,6 @@ import { useNavigate, useLocation } from "react-router-dom";
 import {
   ChevronsLeft,
   ChevronsRight,
-  Gauge,
   GitBranch,
   LayoutGrid,
   Link2,
@@ -75,11 +74,6 @@ export default function AdminLayout({
           path: "/forward",
           label: t("转发"),
           icon: <Link2 className="h-4 w-4" strokeWidth={1.75} />,
-        },
-        {
-          path: "/limit",
-          label: t("限速"),
-          icon: <Gauge className="h-4 w-4" strokeWidth={1.75} />,
         },
         {
           path: "/user",

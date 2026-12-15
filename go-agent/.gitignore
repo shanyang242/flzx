@@ -1,0 +1,5 @@
+config.json
+flzx-agent
+flzx-agent-*
+!flzx-agent.service
+kernels/

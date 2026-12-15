@@ -1,16 +1,9 @@
 package handler
 
-// enforceFlowUploadBatch acts on an upload once it is counted: services no
-// forward owns go, and both user-level and per-tunnel quotas are enforced.
-func (h *Handler) enforceFlowUploadBatch(nodeID int64, batch flowUploadBatch) {
+// enforceFlowUploadBatch acts on a counted traffic batch: resuming any monthly
+// resets and enforcing both user-level and per-tunnel quotas.
+func (h *Handler) enforceFlowUploadBatch(_ int64, batch flowUploadBatch) {
 	h.resumeMonthlyFlows(batch.resets)
-	if len(batch.orphanServices) > 0 {
-		names := make([]string, 0, len(batch.orphanServices))
-		for name := range batch.orphanServices {
-			names = append(names, name)
-		}
-		h.sendDeleteOrphanedForwardServices(nodeID, names)
-	}
 	seenUsers := make(map[int64]struct{})
 	seenUserTunnels := make(map[int64]struct{})
 	for _, delta := range batch.flowDeltas {

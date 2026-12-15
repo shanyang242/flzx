@@ -298,7 +298,6 @@ export default MyAdminLayout;
 | `NodePage` | `/node` |
 | `UserPage` | `/user` |
 | `ProfilePage` | `/profile` |
-| `LimitPage` | `/limit` |
 | `ConfigPage` | `/config` |
 
 ### 生命周期钩子

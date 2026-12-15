@@ -7,13 +7,10 @@ FLZX — traffic forwarding panel: Go admin API + SQLite + Vite/React UI + Go ag
 | Dir | Role | Entry |
 |-----|------|-------|
 | `go-backend/` | Admin API (GORM + SQLite, net/http) | `cmd/paneld/main.go` |
-| `go-gost/` | Forwarding agent (forked GOST) | `main.go` |
-| `go-gost/x/` | Protocol handlers/dialers/listeners (own module) | — |
+| `go-agent/` | Pure Go node agent (manages `realm` + `nftables`) | `main.go` |
 | `vite-frontend/` | React dashboard (shadcn bridge + Tailwind v4) | `src/App.tsx` |
 | `doc/` | Current FLZX guides and release changelog (VitePress) | `.vitepress/config.mts` |
 | `skills/flzx-api/` | FLZX API operations skill and domain references | `SKILL.md` |
-
-`go-gost/go.mod` uses `replace github.com/go-gost/x => ./x`.
 
 ## Commands
 
@@ -30,7 +27,7 @@ FLZX — traffic forwarding panel: Go admin API + SQLite + Vite/React UI + Go ag
 (cd vite-frontend && pnpm run lint)            # eslint --fix (no typecheck command)
 
 # Agent
-(cd go-gost && go run .)
+(cd go-agent && go run .)
 
 # Docs
 (cd doc && npm ci && npm run dev)            # npm run build -> doc/.vitepress/dist
@@ -47,7 +44,7 @@ FLZX — traffic forwarding panel: Go admin API + SQLite + Vite/React UI + Go ag
 - **GORM models**: always define `TableName()` (GORM pluralizes by default).
 - **GORM tags**: no `type:jsonb` or `type:serial` (SQLite incompatible).
 - **Commits**: commit under the git identity of the person you are working for — whoever makes the change is the author. Never set `user.name` / `user.email` to someone else (e.g. the repo owner) and never impersonate another contributor. Don't add AI `Co-Authored-By` trailers (e.g. `Co-Authored-By: Claude …`), and don't use an AI tool's identity as the commit author.
-- **Go versions**: `go.mod` says 1.25.0 for all three modules; CI and the Docker images build with Go 1.25.
+- **Go versions**: `go.mod` says 1.25.0 for both Go modules (`go-backend`, `go-agent`); CI and the Docker images build with Go 1.25.
 
 ## Releases
 
@@ -59,7 +56,6 @@ FLZX — traffic forwarding panel: Go admin API + SQLite + Vite/React UI + Go ag
 ## Anti-patterns
 
 - `install.sh`: `REPO` defaults to `shanyang242/flzx`. The release job rewrites `REPO`, the version and `PINNED_VERSION` in the release copy, so don't hand-edit those for a release.
-- Don't edit `go-gost/x/internal/util/grpc/proto/*.pb.go` (generated).
 - Preserve existing tests. No Vitest/Jest runner is configured; `src/pages/forward/import-format.test.ts` uses Node's built-in test API.
 - Don't reintroduce `@heroui/*` or `@nextui-org/*` packages.
 
@@ -75,5 +71,5 @@ FLZX — traffic forwarding panel: Go admin API + SQLite + Vite/React UI + Go ag
 - `vite.config.ts`: build uses default minify and treeshake, no sourcemaps.
 - The backend image is built from the repo root (`docker build -f go-backend/Dockerfile .`, ignore file `go-backend/Dockerfile.dockerignore`). It builds the Go backend with CGO disabled and persists SQLite under `/app/data`.
 - SQLite: existing `node` / `tunnel` / `forward` tables are not AutoMigrated; `prepareSQLiteLegacyColumns` adds any model field missing from them.
-- The release workflow builds `go-gost` with `CGO_ENABLED=0` then compresses with UPX `--best --lzma`.
-- The release also pushes the node agent image `ghcr.io/<owner>/flzx-agent` from `go-gost/docker/` (same UPX binaries). In the container (`FLZX_AGENT_CONTAINER=1`) there is no systemd: upgrade/rollback swap the running agent binary (`/etc/flzx-agent/flzx-agent`) and stop the agent so the restart policy brings it back.
+- The release workflow builds `go-agent` with `CGO_ENABLED=0` (no UPX compression) as `flzx-agent-amd64` / `flzx-agent-arm64`.
+- The release also pushes the node agent image `ghcr.io/<owner>/flzx-agent` from `go-agent/docker/` with SHA256-verified `realm` pre-installed under `/etc/flzx-agent/kernels/realm/bin/`. In the container (`FLZX_AGENT_CONTAINER=1`) there is no systemd.

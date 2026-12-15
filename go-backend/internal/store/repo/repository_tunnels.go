@@ -2,8 +2,6 @@ package repo
 
 import (
 	"errors"
-	"fmt"
-	"sort"
 	"strings"
 
 	"go-backend/internal/portrange"
@@ -173,14 +171,11 @@ func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {
 	for _, t := range tunnels {
 		tunnelMap[t.ID] = map[string]interface{}{
 			"id": t.ID, "inx": t.Inx, "name": t.Name,
-			"type": t.Type, "flow": t.Flow, "trafficRatio": t.TrafficRatio,
+			"type": 1, "flow": t.Flow, "trafficRatio": t.TrafficRatio,
 			"status": t.Status, "createdTime": t.CreatedTime,
 			"inIp":         nullableString(t.InIP),
 			"ipPreference": t.IPPreference,
-			"engine":       t.Engine,
 			"inNodeId":     make([]map[string]interface{}, 0),
-			"outNodeId":    make([]map[string]interface{}, 0),
-			"chainNodes":   make([][]map[string]interface{}, 0),
 		}
 		orderedIDs = append(orderedIDs, t.ID)
 	}
@@ -194,13 +189,12 @@ func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {
 		}
 	}
 
-	// Load chain tunnels
+	// Load chain tunnels (entry nodes)
 	var chains []model.ChainTunnel
-	if err := r.db.Order("tunnel_id ASC, chain_type ASC, inx ASC, id ASC").Find(&chains).Error; err != nil {
+	if err := r.db.Where("chain_type = ?", "1").Order("tunnel_id ASC, inx ASC, id ASC").Find(&chains).Error; err != nil {
 		return nil, err
 	}
 
-	chainBucket := map[int64]map[int][]map[string]interface{}{}
 	inNodeIPs := map[int64][]string{}
 
 	for _, c := range chains {
@@ -209,9 +203,6 @@ func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {
 			continue
 		}
 
-		chainTypeInt := 0
-		fmt.Sscanf(c.ChainType, "%d", &chainTypeInt)
-
 		inx := int64(0)
 		if c.Inx.Valid {
 			inx = c.Inx.Int64
@@ -219,53 +210,26 @@ func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {
 
 		nodeObj := map[string]interface{}{
 			"nodeId":    c.NodeID,
-			"chainType": chainTypeInt,
+			"chainType": 1,
 			"inx":       inx,
-		}
-		if c.Protocol.Valid {
-			nodeObj["protocol"] = c.Protocol.String
 		}
 		if c.Strategy.Valid {
 			nodeObj["strategy"] = c.Strategy.String
 		}
-		if c.ConnectIP.Valid {
-			nodeObj["connectIp"] = c.ConnectIP.String
-		}
 
-		switch chainTypeInt {
-		case 1:
-			t["inNodeId"] = append(t["inNodeId"].([]map[string]interface{}), nodeObj)
-			if ip, ok := nodeIPMap[c.NodeID]; ok && ip != "" {
-				inNodeIPs[c.TunnelID] = append(inNodeIPs[c.TunnelID], ip)
-			}
-		case 2:
-			if _, ok := chainBucket[c.TunnelID]; !ok {
-				chainBucket[c.TunnelID] = map[int][]map[string]interface{}{}
-			}
-			chainBucket[c.TunnelID][int(inx)] = append(chainBucket[c.TunnelID][int(inx)], nodeObj)
-		case 3:
-			t["outNodeId"] = append(t["outNodeId"].([]map[string]interface{}), nodeObj)
+		t["inNodeId"] = append(t["inNodeId"].([]map[string]interface{}), nodeObj)
+		if ip, ok := nodeIPMap[c.NodeID]; ok && ip != "" {
+			inNodeIPs[c.TunnelID] = append(inNodeIPs[c.TunnelID], ip)
 		}
 	}
 
-	for tunnelID, groups := range chainBucket {
-		t := tunnelMap[tunnelID]
+	for _, id := range orderedIDs {
+		t := tunnelMap[id]
 		if t == nil {
 			continue
 		}
-		keys := make([]int, 0, len(groups))
-		for k := range groups {
-			keys = append(keys, k)
-		}
-		sort.Ints(keys)
-		ordered := make([][]map[string]interface{}, 0, len(keys))
-		for _, k := range keys {
-			ordered = append(ordered, groups[k])
-		}
-		t["chainNodes"] = ordered
-
 		if s, ok := t["inIp"].(string); !ok || strings.TrimSpace(s) == "" {
-			if ips := inNodeIPs[tunnelID]; len(ips) > 0 {
+			if ips := inNodeIPs[id]; len(ips) > 0 {
 				t["inIp"] = strings.Join(ips, ",")
 			}
 		}

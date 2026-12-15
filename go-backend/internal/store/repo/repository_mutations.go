@@ -1,15 +1,11 @@
 package repo
 
 import (
-	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
-	"math/big"
-	"strings"
 	"time"
 
-	"go-backend/internal/portrange"
 	"go-backend/internal/store/model"
 
 	"gorm.io/gorm"
@@ -22,7 +18,7 @@ func optionalFlowMiB(values []int64) int64 {
 	return 0
 }
 
-func (r *Repository) CreateUser(username, pwdHash string, roleID int, expTime, flow, flowResetTime int64, num, status, maxConn int, now int64, flowMiB ...int64) (int64, error) {
+func (r *Repository) CreateUser(username, pwdHash string, roleID int, expTime, flow, flowResetTime int64, num, status int, now int64, flowMiB ...int64) (int64, error) {
 	if r == nil || r.db == nil {
 		return 0, errors.New("repository not initialized")
 	}
@@ -38,7 +34,6 @@ func (r *Repository) CreateUser(username, pwdHash string, roleID int, expTime, f
 		FlowResetTime:     flowResetTime,
 		FlowResetAt:       now,
 		Num:               num,
-		MaxConn:           maxConn,
 		CreatedTime:       now,
 		UpdatedTime:       sql.NullInt64{Int64: now, Valid: true},
 		Status:            status,
@@ -87,7 +82,7 @@ func (r *Repository) GetUsernameByID(userID int64) string {
 	return user.User
 }
 
-func (r *Repository) CreateNode(name, secret, serverIP string, serverIPV4, serverIPV6, port, interfaceName, version, remark, expiryTime, renewalCycle interface{}, httpFlag, tlsFlag, socksFlag int, now int64, status int, tcpAddr, udpAddr string, inx, isRemote int, remoteURL, remoteToken, remoteConfig, extraIPs interface{}, forwardMode string) error {
+func (r *Repository) CreateNode(name, secret, serverIP string, serverIPV4, serverIPV6, port, interfaceName, version, remark, expiryTime, renewalCycle interface{}, now int64, status int, tcpAddr, udpAddr string, inx int, extraIPs interface{}) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
@@ -104,37 +99,17 @@ func (r *Repository) CreateNode(name, secret, serverIP string, serverIPV4, serve
 		Port:          stringFromInterface(port),
 		InterfaceName: nullStringFromInterface(interfaceName),
 		Version:       nullStringFromInterface(version),
-		HTTP:          httpFlag,
-		TLS:           tlsFlag,
-		Socks:         socksFlag,
 		CreatedTime:   now,
 		UpdatedTime:   sql.NullInt64{Int64: now, Valid: true},
 		Status:        status,
 		TCPListenAddr: tcpAddr,
 		UDPListenAddr: udpAddr,
 		Inx:           inx,
-		IsRemote:      isRemote,
-		ForwardMode:   defaultNodeForwardMode(forwardMode),
-		RemoteURL:     nullStringFromInterface(remoteURL),
-		RemoteToken:   nullStringFromInterface(remoteToken),
-		RemoteConfig:  nullStringFromInterface(remoteConfig),
 	}
 	return r.db.Create(&node).Error
 }
 
-func (r *Repository) GetNodeStatusFields(nodeID int64) (status, httpFlag, tlsFlag, socksFlag int, err error) {
-	if r == nil || r.db == nil {
-		return 0, 0, 0, 0, errors.New("repository not initialized")
-	}
-	var node model.Node
-	err = r.db.Select("status", "http", "tls", "socks").Where("id = ?", nodeID).First(&node).Error
-	if err != nil {
-		return 0, 0, 0, 0, normalizeNotFoundErr(err)
-	}
-	return node.Status, node.HTTP, node.TLS, node.Socks, nil
-}
-
-func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, serverIPV6, port, interfaceName, extraIPs, remark, expiryTime, renewalCycle interface{}, forwardMode string, httpFlag, tlsFlag, socksFlag int, tcpAddr, udpAddr string, now int64) error {
+func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, serverIPV6, port, interfaceName, extraIPs, remark, expiryTime, renewalCycle interface{}, tcpAddr, udpAddr string, now int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
@@ -149,24 +124,42 @@ func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, ser
 		"extra_ips":                 nullStringFromInterface(extraIPs),
 		"port":                      stringFromInterface(port),
 		"interface_name":            nullStringFromInterface(interfaceName),
-		"http":                      httpFlag,
-		"tls":                       tlsFlag,
-		"socks":                     socksFlag,
 		"tcp_listen_addr":           tcpAddr,
 		"udp_listen_addr":           udpAddr,
 		"updated_time":              sql.NullInt64{Int64: now, Valid: true},
 		"expiry_reminder_dismissed": 0,
-	}
-	if strings.TrimSpace(forwardMode) != "" {
-		updates["forward_mode"] = defaultNodeForwardMode(forwardMode)
 	}
 	return r.db.Model(&model.Node{}).
 		Where("id = ?", id).
 		Updates(updates).Error
 }
 
-func defaultNodeForwardMode(_ string) string {
-	return "agent"
+func (r *Repository) RestoreNode(old *model.Node) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	if old == nil || old.ID <= 0 {
+		return errors.New("invalid node snapshot")
+	}
+	updates := map[string]interface{}{
+		"name":                      old.Name,
+		"remark":                    old.Remark,
+		"expiry_time":               old.ExpiryTime,
+		"renewal_cycle":             old.RenewalCycle,
+		"server_ip":                 old.ServerIP,
+		"server_ip_v4":              old.ServerIPV4,
+		"server_ip_v6":              old.ServerIPV6,
+		"extra_ips":                 old.ExtraIPs,
+		"port":                      old.Port,
+		"interface_name":            old.InterfaceName,
+		"tcp_listen_addr":           old.TCPListenAddr,
+		"udp_listen_addr":           old.UDPListenAddr,
+		"updated_time":              old.UpdatedTime,
+		"expiry_reminder_dismissed": old.ExpiryReminderDismissed,
+	}
+	return r.db.Model(&model.Node{}).
+		Where("id = ?", old.ID).
+		Updates(updates).Error
 }
 
 func (r *Repository) GetNodeSecret(nodeID int64) (string, error) {
@@ -272,7 +265,7 @@ func (r *Repository) UpdateTunnelOrder(tunnelID int64, inx int, now int64) {
 		Updates(map[string]interface{}{"inx": inx, "updated_time": now}).Error
 }
 
-func (r *Repository) UpdateTunnelTx(tx *gorm.DB, tunnelID int64, name string, typeVal int, flow int64, trafficRatio float64, status int, inIP, ipPreference string, protocol string, now int64) error {
+func (r *Repository) UpdateTunnelTx(tx *gorm.DB, tunnelID int64, name string, flow int64, trafficRatio float64, status int, inIP, ipPreference string, now int64) error {
 	if tx == nil {
 		return errors.New("database unavailable")
 	}
@@ -280,23 +273,14 @@ func (r *Repository) UpdateTunnelTx(tx *gorm.DB, tunnelID int64, name string, ty
 		Where("id = ?", tunnelID).
 		Updates(map[string]interface{}{
 			"name":          name,
-			"type":          typeVal,
+			"type":          1,
 			"flow":          flow,
 			"traffic_ratio": trafficRatio,
 			"status":        status,
 			"in_ip":         nullStringFromInterface(inIP),
 			"ip_preference": ipPreference,
-			"protocol":      protocol,
 			"updated_time":  now,
 		}).Error
-}
-
-// SetTunnelEngineTx sets which engine runs a tunnel's forwards.
-func (r *Repository) SetTunnelEngineTx(tx *gorm.DB, tunnelID int64, engine string) error {
-	if tx == nil {
-		return errors.New("database unavailable")
-	}
-	return tx.Model(&model.Tunnel{}).Where("id = ?", tunnelID).Update("engine", engine).Error
 }
 
 func (r *Repository) DeleteChainTunnelsByTunnelTx(tx *gorm.DB, tunnelID int64) error {
@@ -323,105 +307,75 @@ func (r *Repository) CreateChainTunnelTx(tx *gorm.DB, tunnelID int64, chainType 
 	return tx.Create(&ct).Error
 }
 
-func (r *Repository) PickNodePortTx(tx *gorm.DB, nodeID int64, allocated map[int64]int, excludeTunnelID int64) (int, error) {
-	return r.pickNodePortTx(tx, nodeID, allocated, excludeTunnelID, false)
-}
-
-func (r *Repository) PickRandomNodePortTx(tx *gorm.DB, nodeID int64, allocated map[int64]int, excludeTunnelID int64) (int, error) {
-	return r.pickNodePortTx(tx, nodeID, allocated, excludeTunnelID, true)
-}
-
-func (r *Repository) pickNodePortTx(tx *gorm.DB, nodeID int64, allocated map[int64]int, excludeTunnelID int64, randomPick bool) (int, error) {
-	if tx == nil {
-		return 0, errors.New("database unavailable")
-	}
-	if nodeID <= 0 {
-		return 0, errors.New("服务器不存在")
-	}
-	if port, ok := allocated[nodeID]; ok && port > 0 {
-		return port, nil
-	}
-
-	var node model.Node
-	err := tx.Select("port").Where("id = ?", nodeID).First(&node).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return 0, errors.New("服务器不存在")
-	}
-	if err != nil {
-		return 0, err
-	}
-
-	candidates := portrange.Parse(node.Port).Ports()
-	if len(candidates) == 0 {
-		return 0, errors.New("服务器端口已满，无可用端口")
-	}
-
-	used := make(map[int]struct{})
-
-	chainQuery := tx.Model(&model.ChainTunnel{}).Where("node_id = ? AND port > 0 AND chain_type IN ('2', '3')", nodeID)
-	if excludeTunnelID > 0 {
-		chainQuery = chainQuery.Where("tunnel_id != ?", excludeTunnelID)
-	}
-	var chainPorts []int
-	if err := chainQuery.Pluck("port", &chainPorts).Error; err != nil {
-		return 0, err
-	}
-	for _, p := range chainPorts {
-		if p > 0 {
-			used[p] = struct{}{}
-		}
-	}
-
-	var forwardPorts []int
-	if err := tx.Model(&model.ForwardPort{}).
-		Where("node_id = ? AND port > 0", nodeID).
-		Pluck("port", &forwardPorts).Error; err != nil {
-		return 0, err
-	}
-	for _, p := range forwardPorts {
-		if p > 0 {
-			used[p] = struct{}{}
-		}
-	}
-
-	var available []int
-	for _, candidate := range candidates {
-		if candidate <= 0 {
-			continue
-		}
-		if _, ok := used[candidate]; ok {
-			continue
-		}
-		available = append(available, candidate)
-	}
-
-	if len(available) == 0 {
-		return 0, errors.New("服务器端口已满，无可用端口")
-	}
-	if !randomPick {
-		allocated[nodeID] = available[0]
-		return available[0], nil
-	}
-
-	idx, err := rand.Int(rand.Reader, big.NewInt(int64(len(available))))
-	if err != nil {
-		allocated[nodeID] = available[0]
-		return available[0], nil
-	}
-	port := available[idx.Int64()]
-	allocated[nodeID] = port
-	return port, nil
-}
-
-func (r *Repository) GetTunnelIPPreference(tunnelID int64) string {
+func (r *Repository) RollbackTunnelUpdate(oldTunnel *model.Tunnel, oldChains []model.ChainTunnel, oldForwardPorts map[int64][]model.ForwardPortRecord) error {
 	if r == nil || r.db == nil {
-		return ""
+		return errors.New("repository not initialized")
 	}
-	var tunnel model.Tunnel
-	if err := r.db.Select("ip_preference").Where("id = ?", tunnelID).First(&tunnel).Error; err != nil {
-		return ""
+	if oldTunnel == nil {
+		return nil
 	}
-	return tunnel.IPPreference
+	return r.Transaction(func(txRepo *Repository) error {
+		tx := txRepo.db
+		oldInIP := ""
+		if oldTunnel.InIP.Valid {
+			oldInIP = oldTunnel.InIP.String
+		}
+		if err := r.UpdateTunnelTx(
+			tx,
+			oldTunnel.ID,
+			oldTunnel.Name,
+			oldTunnel.Flow,
+			oldTunnel.TrafficRatio,
+			oldTunnel.Status,
+			oldInIP,
+			oldTunnel.IPPreference,
+			oldTunnel.UpdatedTime,
+		); err != nil {
+			return err
+		}
+		if err := r.DeleteChainTunnelsByTunnelTx(tx, oldTunnel.ID); err != nil {
+			return err
+		}
+		for _, ch := range oldChains {
+			strategy := ""
+			if ch.Strategy.Valid {
+				strategy = ch.Strategy.String
+			}
+			inx := 0
+			if ch.Inx.Valid {
+				inx = int(ch.Inx.Int64)
+			}
+			protocol := ""
+			if ch.Protocol.Valid {
+				protocol = ch.Protocol.String
+			}
+			connectIP := ""
+			if ch.ConnectIP.Valid {
+				connectIP = ch.ConnectIP.String
+			}
+			if err := r.CreateChainTunnelTx(tx, ch.TunnelID, ch.ChainType, ch.NodeID, ch.Port, strategy, inx, protocol, connectIP); err != nil {
+				return err
+			}
+		}
+		for fid, fps := range oldForwardPorts {
+			entries := make([]struct {
+				NodeID int64
+				Port   int
+				InIP   string
+			}, len(fps))
+			for i, fp := range fps {
+				entries[i] = struct {
+					NodeID int64
+					Port   int
+					InIP   string
+				}{NodeID: fp.NodeID, Port: fp.Port, InIP: fp.InIP}
+			}
+			if err := txRepo.ReplaceForwardPorts(fid, entries); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (r *Repository) DeleteTunnelCascade(tunnelID int64) error {
@@ -457,8 +411,7 @@ func (r *Repository) TunnelEntryNodeIDs(tunnelID int64) ([]int64, error) {
 	return ids, nil
 }
 
-// UpdateForward saves a forward. Speed and connection limits are gone: any an
-// older version stored are cleared.
+// UpdateForward saves a forward's editable fields.
 func (r *Repository) UpdateForward(id int64, name string, tunnelID int64, remoteAddr, strategy string, now int64, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
@@ -471,10 +424,6 @@ func (r *Repository) UpdateForward(id int64, name string, tunnelID int64, remote
 			"tunnel_id":              tunnelID,
 			"remote_addr":            remoteAddr,
 			"strategy":               strategy,
-			"speed_id":               nil,
-			"max_conn":               0,
-			"ip_max_conn":            0,
-			"ip_speed_id":            nil,
 			"proxy_protocol":         proxyProtocol,
 			"proxy_protocol_receive": proxyProtocolReceive,
 			"proxy_protocol_send":    proxyProtocolSend,
@@ -565,19 +514,7 @@ func (r *Repository) ReplaceForwardPorts(forwardID int64, entries []struct {
 	})
 }
 
-func (r *Repository) UpdateForwardPortBindIP(forwardID, nodeID int64, port int, inIP string) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	if forwardID <= 0 || nodeID <= 0 || port <= 0 {
-		return nil
-	}
-	return r.db.Model(&model.ForwardPort{}).
-		Where("forward_id = ? AND node_id = ? AND port = ?", forwardID, nodeID, port).
-		Update("in_ip", sql.NullString{String: inIP, Valid: strings.TrimSpace(inIP) != ""}).Error
-}
-
-func (r *Repository) RollbackForwardFields(id, userID int64, userName, name string, tunnelID int64, remoteAddr, strategy string, status int, speedID interface{}, maxConn int, ipMaxConn int, ipSpeedID interface{}, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int, now int64) error {
+func (r *Repository) RollbackForwardFields(id, userID int64, userName, name string, tunnelID int64, remoteAddr, strategy string, status int, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int, now int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
@@ -592,10 +529,6 @@ func (r *Repository) RollbackForwardFields(id, userID int64, userName, name stri
 			"remote_addr":            remoteAddr,
 			"strategy":               strategy,
 			"status":                 status,
-			"speed_id":               nullInt64FromInterface(speedID),
-			"max_conn":               maxConn,
-			"ip_max_conn":            ipMaxConn,
-			"ip_speed_id":            nullInt64FromInterface(ipSpeedID),
 			"proxy_protocol":         proxyProtocol,
 			"proxy_protocol_receive": proxyProtocolReceive,
 			"proxy_protocol_send":    proxyProtocolSend,
@@ -613,13 +546,6 @@ func (r *Repository) GetUsedPortsOnNodeAsMap(nodeID int64) (map[int]bool, error)
 		return nil, err
 	}
 	for _, p := range forwardPorts {
-		used[p] = true
-	}
-	var chainPorts []int
-	if err := r.db.Model(&model.ChainTunnel{}).Where("node_id = ? AND port > 0 AND chain_type IN ('2', '3')", nodeID).Pluck("port", &chainPorts).Error; err != nil {
-		return nil, err
-	}
-	for _, p := range chainPorts {
 		used[p] = true
 	}
 	return used, nil
@@ -708,13 +634,12 @@ func (r *Repository) CreateForwardTx(userID int64, userName, name string, tunnel
 	return forwardID, err
 }
 
-func (r *Repository) CreateTunnelTx(tx *gorm.DB, name string, trafficRatio float64, typeVal int, flow int64, now int64, status int, inIP interface{}, inx int, ipPreference string) (int64, error) {
+func (r *Repository) CreateTunnelTx(tx *gorm.DB, name string, trafficRatio float64, flow int64, now int64, status int, inIP interface{}, inx int, ipPreference string) (int64, error) {
 	inIPVal := nullStringFromInterface(inIP)
 	tunnel := model.Tunnel{
 		Name:         name,
 		TrafficRatio: trafficRatio,
-		Type:         typeVal,
-		Protocol:     "tls",
+		Type:         1,
 		Flow:         flow,
 		CreatedTime:  now,
 		UpdatedTime:  now,

@@ -3,12 +3,15 @@ package handler
 import (
 	"database/sql"
 	"fmt"
+	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
 
 	"go-backend/internal/http/response"
+	"go-backend/internal/kernel"
 	"go-backend/internal/portrange"
 	"go-backend/internal/store/model"
 )
@@ -41,7 +44,6 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UnixMilli()
 	inx := h.repo.NextIndex("node")
-	forwardMode := defaultNodeForwardMode(asString(req["forwardMode"]))
 	status := 0
 	if err := h.repo.CreateNode(
 		name,
@@ -55,20 +57,12 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		nullableText(strings.TrimSpace(asString(req["remark"]))),
 		nullableUnixMilli(asInt64(req["expiryTime"], 0)),
 		nullableText(normalizeNodeRenewalCycle(asString(req["renewalCycle"]))),
-		asInt(req["http"], 0),
-		asInt(req["tls"], 0),
-		asInt(req["socks"], 0),
 		now,
 		status,
 		defaultString(asString(req["tcpListenAddr"]), "[::]"),
 		defaultString(asString(req["udpListenAddr"]), "[::]"),
 		inx,
-		asInt(req["isRemote"], 0),
-		nullableText(asString(req["remoteUrl"])),
-		nullableText(asString(req["remoteToken"])),
-		nullableText(asString(req["remoteConfig"])),
 		nullableText(asString(req["extraIPs"])),
-		forwardMode,
 	); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -92,20 +86,16 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	currentStatus, currentHTTP, currentTLS, currentSocks, err := h.repo.GetNodeStatusFields(id)
+	oldNode, err := h.repo.GetNodeByID(id)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			response.WriteJSON(w, response.ErrDefault("服务器不存在"))
-			return
-		}
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	if oldNode == nil {
+		response.WriteJSON(w, response.ErrDefault("服务器不存在"))
+		return
+	}
 
-	newHTTP := asInt(req["http"], currentHTTP)
-	newTLS := asInt(req["tls"], currentTLS)
-	newSocks := asInt(req["socks"], currentSocks)
-	forwardMode := defaultNodeForwardMode(strings.TrimSpace(asString(req["forwardMode"])))
 	serverIP := asString(req["serverIp"])
 	if serverIP != "" {
 		if err := IsValidNodeAddress(serverIP); err != nil {
@@ -118,12 +108,28 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("端口格式错误，应为 1-65535 范围内的端口或区间"))
 		return
 	}
-	existingNode, _ := h.repo.GetNodeByID(id)
-	isRemoteNode := existingNode != nil && existingNode.IsRemote == 1
-	if !isRemoteNode && currentStatus == 1 && (newHTTP != currentHTTP || newTLS != currentTLS || newSocks != currentSocks) {
-		if err := h.applyNodeProtocolChange(id, newHTTP, newTLS, newSocks); err != nil {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
-			return
+	tcpListenAddr := defaultString(asString(req["tcpListenAddr"]), "[::]")
+	udpListenAddr := defaultString(asString(req["udpListenAddr"]), "[::]")
+	interfaceName := strings.TrimSpace(asString(req["interfaceName"]))
+
+	oldTCP := strings.TrimSpace(oldNode.TCPListenAddr)
+	if oldTCP == "" {
+		oldTCP = "[::]"
+	}
+	oldUDP := strings.TrimSpace(oldNode.UDPListenAddr)
+	if oldUDP == "" {
+		oldUDP = "[::]"
+	}
+	oldIface := ""
+	if oldNode.InterfaceName.Valid {
+		oldIface = strings.TrimSpace(oldNode.InterfaceName.String)
+	}
+	needRealmSync := oldTCP != tcpListenAddr || oldUDP != udpListenAddr || oldIface != interfaceName
+	if !needRealmSync {
+		if k, kErr := h.repo.GetNodeKernelByType(id, kernel.TypeRealm); kErr == nil && k != nil {
+			if k.Status == kernelStatusError || k.Status == kernelStatusPending || k.AppliedHash != k.ConfigHash {
+				needRealmSync = true
+			}
 		}
 	}
 
@@ -134,21 +140,38 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		nullableText(asString(req["serverIpV4"])),
 		nullableText(asString(req["serverIpV6"])),
 		portSpec,
-		nullableText(asString(req["interfaceName"])),
+		nullableText(interfaceName),
 		nullableText(asString(req["extraIPs"])),
 		nullableText(strings.TrimSpace(asString(req["remark"]))),
 		nullableUnixMilli(asInt64(req["expiryTime"], 0)),
 		nullableText(normalizeNodeRenewalCycle(asString(req["renewalCycle"]))),
-		forwardMode,
-		newHTTP,
-		newTLS,
-		newSocks,
-		defaultString(asString(req["tcpListenAddr"]), "[::]"),
-		defaultString(asString(req["udpListenAddr"]), "[::]"),
+		tcpListenAddr,
+		udpListenAddr,
 		now,
 	); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
+	}
+	if needRealmSync {
+		warnings, syncErr := h.syncRealmNodes([]int64{id}, realmRenderOptions{})
+		if syncErr != nil {
+			if rbErr := h.repo.RestoreNode(oldNode); rbErr != nil {
+				log.Printf("rollback node update failed node_id=%d err=%v", id, rbErr)
+				response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("%v（数据库回滚失败：%v）", syncErr, rbErr)))
+				return
+			}
+			if isNodeTimeoutError(syncErr) {
+				if rbSyncErr := h.syncRealmNodesBestEffort([]int64{id}, realmRenderOptions{}); rbSyncErr != nil {
+					log.Printf("rollback node update realm sync failed node_id=%d err=%v", id, rbSyncErr)
+				}
+			}
+			response.WriteJSON(w, response.ErrDefault(syncErr.Error()))
+			return
+		}
+		if len(warnings) > 0 {
+			response.WriteJSON(w, response.OK(map[string]interface{}{"warnings": warnings}))
+			return
+		}
 	}
 	response.WriteJSON(w, response.OKEmpty())
 }
@@ -218,16 +241,30 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	const version = "latest"
+	version := installReleaseVersion()
 	enabled, proxyURL := h.getGithubProxyConfig()
+	directScriptURL := fmt.Sprintf("https://github.com/%s/releases/latest/download/install.sh", githubRepo)
+	if version != "latest" {
+		directScriptURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/install.sh", githubRepo, version)
+	}
+	scriptURL := directScriptURL
+	proxyArgs := "PROXY_ENABLED=false"
+	if enabled {
+		scriptURL = fmt.Sprintf("%s/%s", proxyURL, directScriptURL)
+		proxyArgs = fmt.Sprintf("PROXY_ENABLED=true PROXY_URL=%s", proxyURL)
+	}
 
 	var cmd string
-	if enabled {
-		cmd = fmt.Sprintf("curl -L %s/https://github.com/%s/releases/latest/download/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=true PROXY_URL=%s ./install.sh -a %s -s %s",
-			proxyURL, githubRepo, proxyURL, address, secret)
+	if expectedSHA := trustedInstallScriptSHA256(); expectedSHA != "" {
+		// Verify against the trusted digest embedded in this panel build (or
+		// explicitly configured by the operator), independent of any download proxy.
+		cmd = fmt.Sprintf("curl -fsSL %s -o ./install.sh && printf '%%s  ./install.sh\\n' '%s' | sha256sum -c - && chmod +x ./install.sh && %s ./install.sh -a %s -s %s",
+			scriptURL, expectedSHA, proxyArgs, address, secret)
 	} else {
-		cmd = fmt.Sprintf("curl -L https://github.com/%s/releases/latest/download/install.sh -o ./install.sh && chmod +x ./install.sh && PROXY_ENABLED=false ./install.sh -a %s -s %s",
-			githubRepo, address, secret)
+		// Unpinned dev build: always fetch the checksum file directly from GitHub
+		// instead of from the download proxy so script and digest do not share a mirror.
+		cmd = fmt.Sprintf("curl -fsSL %s -o ./install.sh && curl -fsSL %s.sha256 -o ./install.sh.sha256 && sha256sum -c ./install.sh.sha256 && rm -f ./install.sh.sha256 && chmod +x ./install.sh && %s ./install.sh -a %s -s %s",
+			scriptURL, directScriptURL, proxyArgs, address, secret)
 	}
 	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
 	case "docker":
@@ -245,6 +282,36 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 	default:
 		response.WriteJSON(w, response.OK(cmd))
 	}
+}
+
+func installReleaseVersion() string {
+	if v := strings.TrimSpace(pinnedReleaseVersion); v != "" {
+		return v
+	}
+	return "latest"
+}
+
+func isValidSHA256Hex(v string) bool {
+	if len(v) != 64 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func trustedInstallScriptSHA256() string {
+	if env := strings.ToLower(strings.TrimSpace(os.Getenv("FLZX_INSTALL_SCRIPT_SHA256"))); isValidSHA256Hex(env) {
+		return env
+	}
+	if pinned := strings.ToLower(strings.TrimSpace(pinnedInstallScriptSHA256)); isValidSHA256Hex(pinned) {
+		return pinned
+	}
+	return ""
 }
 
 // Keep an explicitly selected transport in generated agent configurations.
@@ -518,8 +585,4 @@ func (h *Handler) uninstallNodeAgent(node *model.Node) nodeDeleteResult {
 // "<n>y"; "" for anything else (no cycle).
 func normalizeNodeRenewalCycle(v string) string {
 	return model.CanonicalRenewalCycle(model.RenewalCycleMonths(strings.ToLower(strings.TrimSpace(v))))
-}
-
-func defaultNodeForwardMode(_ string) string {
-	return "agent"
 }

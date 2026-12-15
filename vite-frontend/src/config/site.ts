@@ -1,5 +1,6 @@
 import { getConfigByName, getConfigs, getPublicConfigByName } from "@/api";
-import { isLoggedIn } from "@/utils/auth";
+import { isAdmin, isLoggedIn } from "@/utils/auth";
+import { getRequirePasswordChange } from "@/utils/session";
 
 export type SiteConfig = typeof siteConfig;
 
@@ -245,7 +246,7 @@ export const getCachedConfigs = async (): Promise<Record<string, string>> => {
     hasCachedData: hasPublicCachedData,
   } = readCachedConfigs(PUBLIC_BRAND_CONFIG_KEYS);
 
-  if (!isLoggedIn()) {
+  if (!isLoggedIn() || !isAdmin() || getRequirePasswordChange()) {
     const publicConfigs = await fetchPublicBrandConfigs();
 
     if (Object.keys(publicConfigs).length > 0) {

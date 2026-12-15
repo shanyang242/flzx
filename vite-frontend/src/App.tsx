@@ -14,7 +14,10 @@ import H5SimpleLayout from "@/layouts/h5-simple";
 import { isAdmin, isLoggedIn } from "@/utils/auth";
 import { siteConfig, updateSiteConfig } from "@/config/site";
 import { useH5Mode } from "@/hooks/useH5Mode";
-import { SESSION_UPDATED_EVENT } from "@/utils/session";
+import {
+  getRequirePasswordChange,
+  SESSION_UPDATED_EVENT,
+} from "@/utils/session";
 import { useThemeContext } from "@/themes/context";
 import { PageLoadingState } from "@/components/page-state";
 import { ErrorBoundary } from "@/components/error-boundary";
@@ -27,14 +30,12 @@ const loadDashboard = () => import("@/pages/dashboard");
 const loadNode = () => import("@/pages/node");
 const loadTunnel = () => import("@/pages/tunnel");
 const loadForward = () => import("@/pages/forward");
-const loadLimit = () => import("@/pages/limit");
 const loadConfig = () => import("@/pages/config");
 
 const DashboardPage = lazy(loadDashboard);
 const ForwardPage = lazy(loadForward);
 const TunnelPage = lazy(loadTunnel);
 const NodePage = lazy(loadNode);
-const LimitPage = lazy(loadLimit);
 const ProfilePage = lazy(() => import("@/pages/profile"));
 const ConfigPage = lazy(loadConfig);
 const UserPage = lazy(() => import("@/pages/user"));
@@ -53,14 +54,7 @@ function preloadPages() {
   pagesPreloaded = true;
   const run = () => {
     const pages = isAdmin()
-      ? [
-          loadDashboard,
-          loadNode,
-          loadTunnel,
-          loadForward,
-          loadLimit,
-          loadConfig,
-        ]
+      ? [loadDashboard, loadNode, loadTunnel, loadForward, loadConfig]
       : [loadDashboard, loadForward];
 
     for (const load of pages) void load().catch(() => {});
@@ -91,6 +85,9 @@ const ProtectedRoute = ({
 
   if (!authenticated) {
     return <Navigate replace to="/" />;
+  }
+  if (getRequirePasswordChange() && pathname !== "/change-password") {
+    return <Navigate replace to="/change-password" />;
   }
   if (adminOnly && !isAdmin()) {
     return <Navigate replace to="/dashboard" />;
@@ -125,12 +122,20 @@ const LoginRoute = () => {
 
   useEffect(() => {
     if (authenticated) {
-      navigate(defaultHomePath(), { replace: true });
+      navigate(
+        getRequirePasswordChange() ? "/change-password" : defaultHomePath(),
+        { replace: true },
+      );
     }
   }, [authenticated, navigate]);
 
   if (authenticated) {
-    return <Navigate replace to={defaultHomePath()} />;
+    return (
+      <Navigate
+        replace
+        to={getRequirePasswordChange() ? "/change-password" : defaultHomePath()}
+      />
+    );
   }
 
   return <IndexPage />;
@@ -269,14 +274,6 @@ function App() {
           </ProtectedRoute>
         }
         path="/node"
-      />
-      <Route
-        element={
-          <ProtectedRoute adminOnly useSimpleLayout={true}>
-            <LimitPage />
-          </ProtectedRoute>
-        }
-        path="/limit"
       />
       <Route
         element={

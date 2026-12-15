@@ -91,6 +91,30 @@ func (r *Repository) DeleteNftCounterStatesByForward(forwardID int64) error {
 	return r.db.Where("forward_id = ?", forwardID).Delete(&model.NftCounterState{}).Error
 }
 
+// ResetRemovedNftCounterStates resets baseline rows for realm forwards that are
+// no longer present in a node's applied port set, so re-adding a paused rule
+// within the same table epoch counts from zero without disturbing surviving rules.
+func (r *Repository) ResetRemovedNftCounterStates(nodeID int64, activeForwardIDs []int64, now int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	if nodeID <= 0 {
+		return nil
+	}
+	q := r.db.Model(&model.NftCounterState{}).
+		Where("node_id = ? AND rule_hash LIKE ? AND rule_hash <> ?", nodeID, "realm:%", "realm:removed")
+	if len(activeForwardIDs) > 0 {
+		q = q.Where("forward_id NOT IN ?", activeForwardIDs)
+	}
+	return q.Updates(map[string]interface{}{
+		"rule_hash":      "realm:removed",
+		"bytes":          0,
+		"packets":        0,
+		"collected_time": now,
+		"updated_time":   now,
+	}).Error
+}
+
 func nftCounterStateFromInput(input NftCounterStateInput, now int64) (model.NftCounterState, bool) {
 	protocol := strings.ToLower(strings.TrimSpace(input.Protocol))
 	direction := strings.ToLower(strings.TrimSpace(input.Direction))

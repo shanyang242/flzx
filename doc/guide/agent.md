@@ -13,7 +13,7 @@ agent 安装在实际承载转发的服务器上，负责连接面板、执行�
 
 ## 脚本安装
 
-使用 Release 中的 `install.sh`。脚本安装到 `/etc/flzx-agent`，服务名为 `flzx-agent`。支持 systemd；Alpine 使用 OpenRC，并由脚本准备 Bash、curl 和 CA 证书等运行依赖。
+使用 Release 中的 `install.sh`。脚本安装纯 Go 编写的 `flzx-agent`（无 UPX 加壳）到 `/etc/flzx-agent`，服务名为 `flzx-agent`，并在 `/etc/flzx-agent/kernels/realm/bin/` 预装经 SHA256 校验的 `realm` 二进制。支持 systemd；Alpine 使用 OpenRC，并由脚本准备 Bash、curl 和 CA 证书等运行依赖。卸载时会完整停止 `realm`、清理 `inet flzx_kernel` nftables 表、服务文件与 `/etc/flzx-agent` 目录。
 
 查看服务：
 
@@ -28,12 +28,12 @@ rc-service flzx-agent status
 
 ## Docker 安装
 
-使用面板生成的命令或 Compose 配置，保持节点配置目录的持久化挂载。镜像为 `ghcr.io/shanyang242/flzx-agent`；与宿主机共用网络以监听转发端口。
+使用面板生成的命令或 Compose 配置，保持节点配置目录的持久化挂载。镜像为 `ghcr.io/shanyang242/flzx-agent`（内置校验版 `realm` 与 `nftables`）；与宿主机共用网络以监听转发端口。
 
-生成窗口同时提供普通与特权模式。按实际引擎和所需系统能力选择，不需要额外系统能力时使用普通模式。修改或重建已有节点容器前，沿用它的配置目录和密钥。
+生成窗口同时提供普通（`NET_ADMIN`）与特权模式。需要通过 `nftables` 统计流量时至少具备 `NET_ADMIN` 权限，不需要额外系统能力时使用普通模式。修改或重建已有节点容器前，沿用它的配置目录和密钥。
 
 ## 连接协议
 
 `https://` / `wss://` 使用 TLS，`http://` / `ws://` 明确使用明文连接；没有协议的地址默认使用 TLS。证书验证或连接失败时不会自动降级为明文。
 
-在 HTTP 测试环境中，应把地址明确写成 `http://IP:端口`。使用 HTTPS 时确保域名证书有效，反向代理能转发 `/system-info` WebSocket 与 `/flow/` 请求。
+在 HTTP 测试环境中，应把地址明确写成 `http://IP:端口`。使用 HTTPS 时确保域名证书有效，反向代理能转发 `/system-info` WebSocket 请求。

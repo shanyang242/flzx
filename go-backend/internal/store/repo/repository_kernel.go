@@ -75,8 +75,8 @@ func deleteNodeKernelsTx(tx *gorm.DB, nodeID int64) error {
 	return tx.Where("node_id = ?", nodeID).Delete(&model.NodeKernel{}).Error
 }
 
-// ListRealmForwardsByNode lists the forwards, paused ones included, with a
-// port on the node in tunnels run by realm.
+// ListRealmForwardsByNode lists all forwards (paused ones included) that have
+// an entry port on nodeID.
 func (r *Repository) ListRealmForwardsByNode(nodeID int64) ([]model.ForwardRecord, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
@@ -84,8 +84,7 @@ func (r *Repository) ListRealmForwardsByNode(nodeID int64) ([]model.ForwardRecor
 	var forwards []model.Forward
 	err := r.db.Model(&model.Forward{}).
 		Joins("JOIN forward_port ON forward_port.forward_id = forward.id").
-		Joins("JOIN tunnel ON tunnel.id = forward.tunnel_id").
-		Where("forward_port.node_id = ? AND LOWER(TRIM(COALESCE(tunnel.engine, ''))) = ?", nodeID, "realm").
+		Where("forward_port.node_id = ?", nodeID).
 		Order("forward.id ASC").
 		Distinct("forward.*").
 		Find(&forwards).Error

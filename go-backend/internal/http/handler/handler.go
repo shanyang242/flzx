@@ -38,6 +38,7 @@ type Handler struct {
 	forwardSaveVersion    atomic.Uint64
 	forwardPortMu         sync.Mutex
 	forwardCleanupMu      sync.Mutex
+	realmDNS              realmDNSCache
 	reservedTunnelSlotsMu sync.Mutex
 	reservedTunnelSlots   map[userTunnelSlotKey]int64
 	captchaMu             sync.Mutex
@@ -49,11 +50,10 @@ type Handler struct {
 	jobsStarted bool
 	jobsWG      sync.WaitGroup
 
-	upgradeMu                   sync.Mutex
-	nodeOnlineRedeployAt        map[int64]time.Time
-	nodeOnlineRedeployQueued    map[int64]struct{}
-	nodeOnlineRedeploying       map[int64]struct{}
-	nodeLocalRuntimeRetryQueued map[int64]struct{}
+	upgradeMu                sync.Mutex
+	nodeOnlineRedeployAt     map[int64]time.Time
+	nodeOnlineRedeployQueued map[int64]struct{}
+	nodeOnlineRedeploying    map[int64]struct{}
 }
 
 type loginRequest struct {
@@ -81,12 +81,6 @@ type changePasswordRequest struct {
 	CurrentPassword string `json:"currentPassword"`
 	NewPassword     string `json:"newPassword"`
 	ConfirmPassword string `json:"confirmPassword"`
-}
-
-type flowItem struct {
-	N string `json:"n"`
-	U int64  `json:"u"`
-	D int64  `json:"d"`
 }
 
 const (
@@ -193,18 +187,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/tunnel/user/list", h.userTunnelList)
 	mux.HandleFunc("/api/v1/tunnel/user/update", h.userTunnelUpdate)
 	mux.HandleFunc("/api/v1/tunnel/user/remove", h.userTunnelRemove)
-	mux.HandleFunc("/api/v1/speed-limit/list", h.speedLimitList)
-	mux.HandleFunc("/api/v1/speed-limit/create", h.speedLimitCreate)
-	mux.HandleFunc("/api/v1/speed-limit/update", h.speedLimitUpdate)
-	mux.HandleFunc("/api/v1/speed-limit/delete", h.speedLimitDelete)
-	mux.HandleFunc("/api/v1/speed-limit/tunnels", h.speedLimitTunnels)
 	mux.HandleFunc("/api/v1/flow/statistics", h.flowStatistics)
 	mux.HandleFunc("/api/v1/open_api/sub_store", h.openAPISubStore)
 
 	mux.HandleFunc("/flow/test", h.flowTest)
-	mux.HandleFunc("/flow/config", h.flowConfig)
-	mux.HandleFunc("/flow/upload", h.flowUpload)
-	mux.HandleFunc("/flow/upload/v2", func(w http.ResponseWriter, r *http.Request) { h.serveFlowUpload(w, r, true) })
 	mux.HandleFunc("/error", h.errorPage)
 }
 
@@ -292,7 +278,10 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	requirePasswordChange := req.Username == "admin_user" || req.Password == "admin_user"
+	requirePasswordChange := user.MustChangePassword != 0 || (user.RoleID == 0 && (user.User == "admin_user" || req.Password == "admin_user"))
+	if requirePasswordChange && user.MustChangePassword == 0 {
+		_ = h.repo.SetUserMustChangePassword(user.ID, true)
+	}
 	response.WriteJSON(w, response.OK(map[string]interface{}{
 		"token":                 token,
 		"name":                  user.User,
@@ -322,14 +311,20 @@ func (h *Handler) getConfigByName(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(403, "禁止访问系统授权凭据"))
 		return
 	}
-	if repo.IsSensitiveConfigKey(configName) && !isAdminRequest(r) {
-		response.WriteJSON(w, response.Err(403, "禁止访问敏感配置"))
-		return
-	}
-
-	if _, ok := r.Context().Value(middleware.ClaimsContextKey).(auth.Claims); !ok && !repo.IsPublicConfigKey(configName) {
-		response.WriteJSON(w, response.Err(401, "未登录或token已过期"))
-		return
+	if !isAdminRequest(r) {
+		if _, authenticated := r.Context().Value(middleware.ClaimsContextKey).(auth.Claims); !authenticated {
+			if repo.IsSensitiveConfigKey(configName) {
+				response.WriteJSON(w, response.Err(403, "禁止访问敏感配置"))
+				return
+			}
+			if !repo.IsPublicConfigKey(configName) {
+				response.WriteJSON(w, response.Err(401, "未登录或token已过期"))
+				return
+			}
+		} else if !repo.IsUserReadableConfigKey(configName) {
+			response.WriteJSON(w, response.Err(403, "禁止访问敏感配置"))
+			return
+		}
 	}
 
 	cfg, err := h.repo.GetConfigByName(configName)
@@ -455,7 +450,7 @@ func (h *Handler) finishForwardSave(id int64) {
 }
 
 func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
 	}
@@ -464,9 +459,45 @@ func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username := strings.TrimSpace(r.URL.Query().Get("user"))
-	password := strings.TrimSpace(r.URL.Query().Get("pwd"))
-	tunnel := strings.TrimSpace(r.URL.Query().Get("tunnel"))
+	query := r.URL.Query()
+	if query.Has("pwd") {
+		response.WriteJSON(w, response.Err(400, "出于安全考虑，请勿在 URL 参数中传递密码，请使用 POST 请求体或 HTTP Basic Auth"))
+		return
+	}
+
+	var username, password string
+	tunnel := strings.TrimSpace(query.Get("tunnel"))
+
+	if basicUser, basicPwd, ok := r.BasicAuth(); ok {
+		username = strings.TrimSpace(basicUser)
+		password = strings.TrimSpace(basicPwd)
+	} else if r.Method == http.MethodPost {
+		ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+		if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+			if err := r.ParseForm(); err == nil {
+				username = strings.TrimSpace(r.PostFormValue("user"))
+				password = strings.TrimSpace(r.PostFormValue("pwd"))
+				if v := strings.TrimSpace(r.PostFormValue("tunnel")); v != "" {
+					tunnel = v
+				}
+			}
+		} else {
+			var body struct {
+				User   string `json:"user"`
+				Pwd    string `json:"pwd"`
+				Tunnel string `json:"tunnel"`
+			}
+			if err := decodeJSON(r.Body, &body); err != nil {
+				response.WriteJSON(w, response.ErrDefault("请求参数错误"))
+				return
+			}
+			username = strings.TrimSpace(body.User)
+			password = strings.TrimSpace(body.Pwd)
+			if v := strings.TrimSpace(body.Tunnel); v != "" {
+				tunnel = v
+			}
+		}
+	}
 	if tunnel == "" {
 		tunnel = "-1"
 	}
@@ -496,6 +527,10 @@ func (h *Handler) openAPISubStore(w http.ResponseWriter, r *http.Request) {
 	}
 	if user.Status == 0 {
 		response.WriteJSON(w, response.ErrDefault("账号被停用"))
+		return
+	}
+	if user.MustChangePassword != 0 {
+		response.WriteJSON(w, response.Err(403, "请先修改默认用户名和密码"))
 		return
 	}
 	if passwordWasLegacy {
@@ -634,27 +669,6 @@ func (h *Handler) captchaVerify(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) flowTest(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write([]byte("test"))
-}
-
-func (h *Handler) flowConfig(w http.ResponseWriter, r *http.Request) {
-	secret := r.URL.Query().Get("secret")
-	node, err := h.repo.GetNodeBySecret(secret)
-	if err != nil || node == nil {
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write([]byte("ok"))
-		return
-	}
-
-	rawData, err := readAndDecryptFlowBody(r.Body, secret)
-	if err == nil && strings.TrimSpace(rawData) != "" {
-		h.cleanNodeConfigs(node.ID, rawData)
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte("ok"))
-}
-
-func (h *Handler) flowUpload(w http.ResponseWriter, r *http.Request) {
-	h.serveFlowUpload(w, r, false)
 }
 
 func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
@@ -815,7 +829,8 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if strings.TrimSpace(req.NewUsername) == "" {
+	req.NewUsername = strings.TrimSpace(req.NewUsername)
+	if req.NewUsername == "" {
 		response.WriteJSON(w, response.ErrDefault("新用户名不能为空"))
 		return
 	}
@@ -825,6 +840,10 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.TrimSpace(req.NewPassword) == "" {
 		response.WriteJSON(w, response.ErrDefault("新密码不能为空"))
+		return
+	}
+	if len(req.NewPassword) < 6 {
+		response.WriteJSON(w, response.ErrDefault("新密码长度不能少于6位"))
 		return
 	}
 	if strings.TrimSpace(req.ConfirmPassword) == "" {
@@ -850,6 +869,17 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 	if !passwordMatched {
 		response.WriteJSON(w, response.ErrDefault("当前密码错误"))
 		return
+	}
+
+	if user.MustChangePassword != 0 || (user.RoleID == 0 && user.User == "admin_user") {
+		if req.NewUsername == "admin_user" {
+			response.WriteJSON(w, response.ErrDefault("首次修改时不能继续使用默认用户名 admin_user"))
+			return
+		}
+		if req.NewPassword == "admin_user" || req.NewPassword == req.CurrentPassword {
+			response.WriteJSON(w, response.ErrDefault("首次修改时不能继续使用默认密码或当前密码"))
+			return
+		}
 	}
 
 	exists, err := h.repo.UsernameExistsExceptID(req.NewUsername, userID)
@@ -991,52 +1021,6 @@ func userRoleFromRequest(r *http.Request) (int64, int, error) {
 		return 0, 0, err
 	}
 	return userID, claims.RoleID, nil
-}
-
-// flowCryptoCache caches AES crypto instances by secret to avoid per-request SHA256+GCM init.
-var flowCryptoCache sync.Map
-
-func getOrCreateFlowCrypto(secret string) *security.AESCrypto {
-	if v, ok := flowCryptoCache.Load(secret); ok {
-		return v.(*security.AESCrypto)
-	}
-	c, err := security.NewAESCrypto(secret)
-	if err != nil {
-		return nil
-	}
-	flowCryptoCache.Store(secret, c)
-	return c
-}
-
-func readAndDecryptFlowBody(body io.ReadCloser, secret string) (string, error) {
-	defer body.Close()
-	raw, err := io.ReadAll(body)
-	if err != nil {
-		return "", err
-	}
-	text := strings.TrimSpace(string(raw))
-	if text == "" {
-		return "", nil
-	}
-
-	var wrap struct {
-		Encrypted bool   `json:"encrypted"`
-		Data      string `json:"data"`
-		Timestamp int64  `json:"timestamp"`
-	}
-	if err := json.Unmarshal(raw, &wrap); err != nil || !wrap.Encrypted || strings.TrimSpace(wrap.Data) == "" {
-		return text, nil
-	}
-
-	crypto := getOrCreateFlowCrypto(secret)
-	if crypto == nil {
-		return text, nil
-	}
-	plain, err := crypto.Decrypt(wrap.Data)
-	if err != nil {
-		return text, nil
-	}
-	return string(plain), nil
 }
 
 func (h *Handler) verifyCloudflareTurnstile(token, secretKey string) bool {

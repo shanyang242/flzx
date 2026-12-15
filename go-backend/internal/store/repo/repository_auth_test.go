@@ -14,7 +14,7 @@ func TestGetUserAuthStateReturnsPasswordChangedAt(t *testing.T) {
 	defer r.Close()
 
 	now := time.Now().UnixMilli()
-	userID, err := r.CreateUser("admin_user", "pwd", 0, 2727251700000, 99999, 1, 99999, 1, 0, now)
+	userID, err := r.CreateUser("admin_user", "pwd", 0, 2727251700000, 99999, 1, 99999, 1, now)
 	if err != nil {
 		t.Fatalf("CreateUser() error = %v", err)
 	}

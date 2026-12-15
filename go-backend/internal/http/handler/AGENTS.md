@@ -6,19 +6,18 @@ The admin API uses Go 1.25, net/http and GORM through the Repository layer.
 
 | File | Responsibility |
 |------|----------------|
-| `handler.go` | Handler setup, route registration, login/captcha and compatibility traffic endpoint |
+| `handler.go` | Handler setup, route registration, login/captcha and `/flow/test` healthcheck |
 | `users.go`, `user_tunnel.go` | Users, quotas and tunnel grants |
 | `node_mutations.go` | Server CRUD, installation commands and agent uninstall |
-| `tunnel_mutations.go`, `tunnel_delete_resolution.go` | Tunnel CRUD, batch operations and deletion with existing forwards |
-| `tunnel_state.go`, `tunnel_runtime.go` | Tunnel validation and agent runtime reconciliation |
-| `forward_mutations.go`, `forward_services.go` | Forward CRUD, service deployment and limits |
+| `tunnel_mutations.go`, `tunnel_delete_resolution.go` | Port-forwarding tunnel CRUD, batch operations and deletion with existing forwards |
+| `tunnel_state.go` | Tunnel entry validation |
+| `forward_mutations.go`, `forward_services.go`, `forward_cleanup.go` | Forward CRUD, pure `realm` deployment and pending cleanup retries |
 | `control_plane.go` | Record lookups, access checks and node commands |
 | `diagnosis.go`, `diagnosis_stream.go` | Forward/tunnel diagnosis |
-| `flow_upload_*.go`, `flow_policy.go`, `statistics_flow.go` | Traffic reports, quotas and charts |
-| `speed_limit.go` | Speed limit rules |
+| `flow_upload_batch.go`, `flow_upload_enforcement.go`, `statistics_flow.go` | Traffic billing, quota enforcement and charts |
 | `config_access.go` | Configuration visibility and updates |
 | `jobs.go`, `upgrade.go` | Scheduled work, node reconnect reconciliation and release download configuration |
-| `realm.go`, `kernel.go`, `nftables_traffic.go` | Agent kernel state and traffic reconciliation |
+| `realm.go`, `kernel.go`, `nftables_traffic.go` | `realm` rendering, agent kernel polling and `nftables` traffic accounting |
 
 ## Conventions
 

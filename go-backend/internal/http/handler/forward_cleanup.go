@@ -44,31 +44,12 @@ func (h *Handler) flushForwardCleanups(nodeID int64) error {
 		if len(rows) == 0 {
 			return nil
 		}
-		var bases []string
-		realm := false
-		for _, row := range rows {
-			if row.Realm {
-				realm = true
-				continue
-			}
-			for _, base := range buildForwardServiceBaseCandidates(row.ForwardID, row.UserID, row.UserTunnelID, nil) {
-				if row.LiveGrantID.Valid && base == buildForwardServiceBase(row.ForwardID, row.UserID, row.LiveGrantID.Int64) {
-					continue
-				}
-				bases = append(bases, base)
-			}
-		}
-		if err := h.deleteForwardServiceBasesOnNode(nodeID, bases); err != nil {
+		warnings, err := h.syncRealmNodes([]int64{nodeID}, realmRenderOptions{})
+		if err != nil {
 			return err
 		}
-		if realm {
-			warnings, err := h.syncRealmNodes([]int64{nodeID}, nil)
-			if err != nil {
-				return err
-			}
-			if len(warnings) > 0 {
-				return errors.New(warnings[0])
-			}
+		if len(warnings) > 0 {
+			return errors.New(warnings[0])
 		}
 		if err := h.repo.FinishForwardCleanups(nodeID, rows[len(rows)-1].ID); err != nil {
 			return err

@@ -146,8 +146,6 @@ export default function NodePage({
   const [deleteLoading, setDeleteLoading] = useState(false);
   const isActive = active;
   const [nodeToDelete, setNodeToDelete] = useState<Node | null>(null);
-  const [protocolDisabled, setProtocolDisabled] = useState(false);
-  const [protocolDisabledReason, setProtocolDisabledReason] = useState("");
   const [form, setForm] = useState<NodeForm>({
     id: null,
     name: "",
@@ -162,14 +160,8 @@ export default function NodePage({
     udpListenAddr: "[::]",
     interfaceName: "",
     extraIPs: "",
-    http: 0,
-    tls: 0,
-    socks: 0,
   });
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const protocolControlsDisabled = protocolDisabled;
-  const protocolControlsReason =
-    protocolDisabledReason || "等待服务器上线后再设置";
 
   const [selectMode, setSelectMode] = useState(false);
   const [sheetNodeId, setSheetNodeId] = useState<number | null>(null);
@@ -226,17 +218,8 @@ export default function NodePage({
           const seen = new Set<number>();
 
           if (tun.entryNodeId) seen.add(tun.entryNodeId);
-          if (tun.exitNodeId) seen.add(tun.exitNodeId);
           for (const n of tun.inNodeId ?? []) {
             if (n.nodeId) seen.add(n.nodeId);
-          }
-          for (const n of tun.outNodeId ?? []) {
-            if (n.nodeId) seen.add(n.nodeId);
-          }
-          for (const hop of tun.chainNodes ?? []) {
-            for (const n of hop) {
-              if (n.nodeId) seen.add(n.nodeId);
-            }
           }
           for (const id of seen) bump(id);
         }
@@ -515,8 +498,6 @@ export default function NodePage({
     setIsEdit(false);
     setDialogVisible(true);
     resetForm();
-    setProtocolDisabled(true);
-    setProtocolDisabledReason("服务器未在线，等待服务器上线后再设置");
   };
 
   useEffect(() => {
@@ -551,16 +532,7 @@ export default function NodePage({
       udpListenAddr: node.udpListenAddr || "[::]",
       interfaceName: (node as any).interfaceName || "",
       extraIPs: node.extraIPs || "",
-      http: typeof node.http === "number" ? node.http : 1,
-      tls: typeof node.tls === "number" ? node.tls : 1,
-      socks: typeof node.socks === "number" ? node.socks : 1,
     });
-    const offline = node.connectionStatus !== "online";
-
-    setProtocolDisabled(offline);
-    setProtocolDisabledReason(
-      offline ? "服务器未在线，等待服务器上线后再设置" : "",
-    );
     setDialogVisible(true);
   }, []);
 
@@ -679,7 +651,21 @@ export default function NodePage({
       const res = await apiCall(data);
 
       if (res.code === 0) {
-        toast.success(isEdit ? "更新成功" : "创建成功");
+        const rawWarnings = (res.data as { warnings?: unknown } | undefined)
+          ?.warnings;
+        const warnings: string[] = Array.isArray(rawWarnings)
+          ? rawWarnings.filter(
+              (item: unknown): item is string =>
+                typeof item === "string" && item.trim().length > 0,
+            )
+          : [];
+
+        if (warnings.length > 0) {
+          toast.success(isEdit ? "配置已保存（待节点上线后同步）" : "创建成功");
+          toast(warnings.join("；"), { icon: "⚠️", duration: 6000 });
+        } else {
+          toast.success(isEdit ? "更新成功" : "创建成功");
+        }
         setDialogVisible(false);
 
         if (isEdit) {
@@ -703,9 +689,6 @@ export default function NodePage({
                     tcpListenAddr: form.tcpListenAddr,
                     udpListenAddr: form.udpListenAddr,
                     interfaceName: form.interfaceName,
-                    http: form.http,
-                    tls: form.tls,
-                    socks: form.socks,
                   }
                 : n,
             ),
@@ -739,9 +722,6 @@ export default function NodePage({
       udpListenAddr: "[::]",
       interfaceName: "",
       extraIPs: "",
-      http: 0,
-      tls: 0,
-      socks: 0,
     });
     setErrors({});
   };
@@ -1438,6 +1418,14 @@ export default function NodePage({
                     </span>
                   </div>
                 ))}
+                {node.nftError?.trim() && (
+                  <Alert
+                    color="warning"
+                    description={node.nftError.trim()}
+                    title="nftables 流量统计异常"
+                    variant="flat"
+                  />
+                )}
                 {node.remark?.trim() && (
                   <p className="whitespace-pre-wrap break-all text-xs text-default-500">
                     {node.remark.trim()}
@@ -1455,8 +1443,6 @@ export default function NodePage({
         errors={errors}
         form={form}
         handleSubmit={handleSubmit}
-        protocolControlsDisabled={protocolControlsDisabled}
-        protocolControlsReason={protocolControlsReason}
         setDialogVisible={setDialogVisible}
         setForm={setForm}
         submitLoading={submitLoading}

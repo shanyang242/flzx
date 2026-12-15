@@ -1,0 +1,69 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestAgentConfigRequiresPanelAddress(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"addr":""}`, `{"addr":" \t\n ","secret":"node-secret"}`} {
+		path := filepath.Join(t.TempDir(), "config.json")
+		if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadConfig(path); err == nil || !strings.Contains(err.Error(), "FLZX_AGENT_ADDR") {
+			t.Fatalf("config %s: error = %v", raw, err)
+		}
+	}
+}
+
+func TestAgentEnvBootstrapsDockerConfig(t *testing.T) {
+	t.Setenv("FLZX_AGENT_ADDR", "panel.example.com:6365")
+	t.Setenv("FLZX_AGENT_SECRET", "node-secret")
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := ApplyEnvConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Addr != "panel.example.com:6365" || cfg.Secret != "node-secret" {
+		t.Fatalf("configuration = %+v", cfg)
+	}
+}
+
+func TestAgentEnvPreservesSavedConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"addr":"saved","secret":"saved-secret"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FLZX_AGENT_ADDR", "canonical")
+	t.Setenv("FLZX_AGENT_SECRET", "canonical-secret")
+	if err := ApplyEnvConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := os.ReadFile(path)
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Addr != "canonical" || cfg.Secret != "canonical-secret" {
+		t.Fatalf("configuration = %+v", cfg)
+	}
+	t.Setenv("FLZX_AGENT_ADDR", "")
+	t.Setenv("FLZX_AGENT_SECRET", "")
+	if err := ApplyEnvConfig(path); err != nil {
+		t.Fatal(err)
+	}
+	data, _ = os.ReadFile(path)
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Addr != "canonical" || cfg.Secret != "canonical-secret" {
+		t.Fatalf("empty env overwrote config: %+v", cfg)
+	}
+}

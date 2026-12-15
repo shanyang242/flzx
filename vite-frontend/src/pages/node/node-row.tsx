@@ -80,15 +80,30 @@ const NodeRowContent = memo(function NodeRowContent({
   return (
     <ListRow
       badges={
-        showExpiry ? (
-          <Chip
-            className="shrink-0"
-            color={expiryMeta.tone}
-            size="sm"
-            variant="flat"
-          >
-            {expiryMeta.label}
-          </Chip>
+        showExpiry || Boolean(node.nftError?.trim()) ? (
+          <div className="flex shrink-0 items-center gap-1">
+            {node.nftError?.trim() && (
+              <Chip
+                className="shrink-0"
+                color="warning"
+                size="sm"
+                title={node.nftError.trim()}
+                variant="flat"
+              >
+                {t("统计异常")}
+              </Chip>
+            )}
+            {showExpiry && (
+              <Chip
+                className="shrink-0"
+                color={expiryMeta.tone}
+                size="sm"
+                variant="flat"
+              >
+                {expiryMeta.label}
+              </Chip>
+            )}
+          </div>
         ) : undefined
       }
       footer={

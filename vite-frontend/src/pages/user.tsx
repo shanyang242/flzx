@@ -1,5 +1,4 @@
 import type {
-  SpeedLimitApiItem,
   TunnelApiItem,
   UserTunnelPermissionApiItem,
 } from "@/api/types";
@@ -12,7 +11,6 @@ import {
   assignUserTunnel,
   createUser,
   deleteUser,
-  getSpeedLimitList,
   getTunnelList,
   getUserList,
   getUserTunnelList,
@@ -77,7 +75,6 @@ interface UserTunnelFormState {
   flowResetTime: string;
   num: string;
   expDate: string;
-  speedId: string;
 }
 
 function emptyForm(): UserFormState {
@@ -103,7 +100,6 @@ function emptyUserTunnelForm(): UserTunnelFormState {
     flowResetTime: "0",
     num: "0",
     expDate: "",
-    speedId: "",
   };
 }
 
@@ -157,7 +153,6 @@ export default function UserPage() {
   const { t } = useI18n();
   const [users, setUsers] = useState<UserApiItem[]>([]);
   const [tunnels, setTunnels] = useState<TunnelApiItem[]>([]);
-  const [speedLimits, setSpeedLimits] = useState<SpeedLimitApiItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [sheetUser, setSheetUser] = useState<UserApiItem | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -182,20 +177,13 @@ export default function UserPage() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [uRes, tRes, sRes] = await Promise.all([
-        getUserList(),
-        getTunnelList(),
-        getSpeedLimitList().catch(() => null),
-      ]);
+      const [uRes, tRes] = await Promise.all([getUserList(), getTunnelList()]);
 
       if (uRes.code === 0 && Array.isArray(uRes.data)) {
         setUsers(uRes.data);
       }
       if (tRes.code === 0 && Array.isArray(tRes.data)) {
         setTunnels(tRes.data);
-      }
-      if (sRes && sRes.code === 0 && Array.isArray(sRes.data)) {
-        setSpeedLimits(sRes.data);
       }
     } catch {
       toast.error(t("加载用户列表失败"));
@@ -389,7 +377,13 @@ export default function UserPage() {
 
         return;
       }
-      toast.success(t("用户已删除"));
+      const warnings = res.data?.warnings;
+
+      if (warnings?.length) {
+        toast(warnings.join("\n"), { icon: "⚠️", duration: 10000 });
+      } else {
+        toast.success(t("用户已删除"));
+      }
       setDeleteTarget(null);
       setSheetUser(null);
       await loadAll();
@@ -425,7 +419,6 @@ export default function UserPage() {
       flowResetTime: String(ut.flowResetTime || 0),
       num: String(ut.num || 0),
       expDate: msToDateInput(ut.expTime),
-      speedId: ut.speedId ? String(ut.speedId) : "",
     });
     setPermFormOpen(true);
   };
@@ -456,9 +449,6 @@ export default function UserPage() {
       }
       flowMiB = Math.round(parsed);
     }
-    const speedIdNum = Number(permForm.speedId);
-    const speedId =
-      Number.isFinite(speedIdNum) && speedIdNum > 0 ? speedIdNum : null;
 
     setPermSaving(true);
     try {
@@ -470,7 +460,6 @@ export default function UserPage() {
             num,
             expTime: dateInputToEndOfDayMs(permForm.expDate),
             flowResetTime: resetDay,
-            speedId,
             status: permForm.enabled ? 1 : 0,
           })
         : await assignUserTunnel({
@@ -481,7 +470,6 @@ export default function UserPage() {
             num,
             expTime: dateInputToEndOfDayMs(permForm.expDate),
             flowResetTime: resetDay,
-            speedId,
             status: permForm.enabled ? 1 : 0,
           });
 
@@ -1004,42 +992,14 @@ export default function UserPage() {
                   />
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
-                  <Select
-                    label={t("限速规则")}
-                    placeholder={t("不限速")}
-                    selectedKeys={[permForm.speedId || "__none__"]}
-                    variant="bordered"
-                    onSelectionChange={(keys) => {
-                      const selected = Array.from(keys)[0] as string;
-
-                      setPermForm((prev) => ({
-                        ...prev,
-                        speedId:
-                          !selected || selected === "__none__" ? "" : selected,
-                      }));
-                    }}
-                  >
-                    <SelectItem key="__none__">{t("不限速")}</SelectItem>
-                    {speedLimits.map((rule) => (
-                      <SelectItem
-                        key={String(rule.id)}
-                        textValue={`${rule.name} (${rule.speed} Mbps)`}
-                      >
-                        {`${rule.name} (${rule.speed} Mbps)`}
-                      </SelectItem>
-                    ))}
-                  </Select>
-
-                  <div className="flex items-center justify-between px-1 py-2">
-                    <span className="text-sm font-medium">{t("启用权限")}</span>
-                    <Switch
-                      isSelected={permForm.enabled}
-                      onValueChange={(v) =>
-                        setPermForm((prev) => ({ ...prev, enabled: v }))
-                      }
-                    />
-                  </div>
+                <div className="flex items-center justify-between px-1 py-2">
+                  <span className="text-sm font-medium">{t("启用权限")}</span>
+                  <Switch
+                    isSelected={permForm.enabled}
+                    onValueChange={(v) =>
+                      setPermForm((prev) => ({ ...prev, enabled: v }))
+                    }
+                  />
                 </div>
 
                 <div className="flex justify-end gap-2 pt-1">
@@ -1111,17 +1071,6 @@ export default function UserPage() {
                               {t("已超额")}
                             </Chip>
                           )}
-                          <Chip
-                            color={ut.speedId ? "primary" : "default"}
-                            size="sm"
-                            variant="flat"
-                          >
-                            {ut.speedLimitName
-                              ? ut.speed
-                                ? `${ut.speedLimitName} (${ut.speed} Mbps)`
-                                : ut.speedLimitName
-                              : t("不限速")}
-                          </Chip>
                         </div>
 
                         <div className="flex items-center gap-1">

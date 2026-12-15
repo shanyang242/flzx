@@ -20,7 +20,7 @@ func TestReviewForwardCreateAndUpdateValidation(t *testing.T) {
 	seedSecurityUser(t, r)
 	for _, value := range []interface{}{
 		&model.Node{ID: 11, Name: "review-node", Secret: "review-node-secret", ServerIP: "192.0.2.10", Port: "30000-30010", Status: 0},
-		&model.Tunnel{ID: 11, Name: "review-tunnel", Type: 1, Protocol: "tls", Flow: 1, Status: 1},
+		&model.Tunnel{ID: 11, Name: "review-tunnel", Type: 1, Flow: 1, Status: 1},
 		&model.ChainTunnel{TunnelID: 11, ChainType: "1", NodeID: 11},
 		&model.UserTunnel{UserID: 2, TunnelID: 11, Status: 1},
 	} {
