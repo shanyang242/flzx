@@ -32,12 +32,14 @@ type instance struct {
 type Manager struct {
 	baseDir string
 
-	applyMu     sync.Mutex
-	mu          sync.Mutex
-	instances   map[string]*instance
-	nft         *nftCounters
-	lastNftErr  string
-	restoreOnce sync.Once
+	applyMu            sync.Mutex
+	mu                 sync.Mutex
+	instances          map[string]*instance
+	nft                *nftCounters
+	lastNftErr         string
+	nftSyncPending     bool
+	nftSnapshotPending bool
+	restoreOnce        sync.Once
 }
 
 var (
@@ -103,7 +105,9 @@ func (m *Manager) persist() {
 	reqs := make([]ApplyRequest, 0, len(m.instances))
 	for _, inst := range m.instances {
 		if inst.req.Type != "" {
-			reqs = append(reqs, inst.req)
+			r := inst.req
+			r.SnapshotCounters = false
+			reqs = append(reqs, r)
 		}
 	}
 	m.mu.Unlock()
@@ -129,25 +133,34 @@ func (m *Manager) allPorts() []Port {
 }
 
 // syncNft updates nftables traffic counters; counter failures are logged once
-// and reported via Status without blocking kernel startup.
-func (m *Manager) syncNft() ([]Counter, string) {
-	flushed, flushedEpoch, err := m.nft.sync(m.allPorts())
+// and reported via Status/State without blocking kernel startup.
+func (m *Manager) syncNft(snapshotCounters bool) nftSyncResult {
+	m.mu.Lock()
+	needSnapshot := snapshotCounters || m.nftSnapshotPending
+	m.mu.Unlock()
+	res, err := m.nft.syncDetailed(m.allPorts(), needSnapshot)
 	if err == nil {
 		m.mu.Lock()
 		m.lastNftErr = ""
+		m.nftSyncPending = false
+		m.nftSnapshotPending = false
 		m.mu.Unlock()
-		return flushed, flushedEpoch
+		return res
 	}
 	m.mu.Lock()
 	logIt := err.Error() != m.lastNftErr
 	m.lastNftErr = err.Error()
+	m.nftSyncPending = true
+	if snapshotCounters {
+		m.nftSnapshotPending = true
+	}
 	if logIt {
 		for _, inst := range m.instances {
 			inst.logs.add("[flzx] nftables 规则同步失败: " + err.Error())
 		}
 	}
 	m.mu.Unlock()
-	return nil, ""
+	return nftSyncResult{}
 }
 
 // ensureBinary installs a binary into dir unless a runnable copy is already
@@ -242,7 +255,7 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 	if !req.Enabled || changed || !running {
 		m.stopProcess(inst)
 	}
-	flushed, flushedEpoch := m.syncNft()
+	syncRes := m.syncNft(req.SnapshotCounters)
 	if req.Enabled && (changed || !running) {
 		m.startProcess(inst)
 		time.Sleep(startupProbeIn)
@@ -266,8 +279,11 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 
 	m.persist()
 	st := m.state(req.Type, false)
-	st.FlushedCounters = flushed
-	st.FlushedEpoch = flushedEpoch
+	st.FlushedCounters = syncRes.flushed
+	st.FlushedEpoch = syncRes.flushedEpoch
+	if failure == nil {
+		st.NewCounters = syncRes.newCounters
+	}
 	return st, failure
 }
 
@@ -297,7 +313,7 @@ func (m *Manager) rollback(inst *instance, runDir string, prev prevApply) error 
 	inst.bin = prev.bin
 	inst.version = prev.version
 	m.mu.Unlock()
-	m.syncNft()
+	m.syncNft(false)
 	m.startProcess(inst)
 	time.Sleep(startupProbeIn)
 	return nil
@@ -387,8 +403,8 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 			_ = os.RemoveAll(filepath.Join(m.baseDir, kernelType))
 		}
 		m.persist()
-		m.syncNft()
-		return State{Type: kernelType}, nil
+		m.syncNft(false)
+		return m.state(kernelType, false), nil
 	}
 	if inst == nil {
 		return State{Type: kernelType}, fmt.Errorf("内核 %s 未部署", kernelType)
@@ -406,7 +422,7 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 		inst.req.Enabled = true
 		inst.err = ""
 		m.mu.Unlock()
-		m.syncNft()
+		m.syncNft(false)
 		m.startProcess(inst)
 		time.Sleep(startupProbeIn)
 	default:
@@ -420,7 +436,11 @@ func (m *Manager) state(kernelType string, withLogs bool) State {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	inst := m.instances[kernelType]
-	st := State{Type: kernelType}
+	st := State{
+		Type:           kernelType,
+		NftSyncPending: m.nftSyncPending,
+		NftError:       m.lastNftErr,
+	}
 	if inst == nil {
 		return st
 	}
@@ -461,7 +481,21 @@ func (m *Manager) Status(logsFor string) Status {
 	for _, t := range types {
 		out.Kernels = append(out.Kernels, m.state(t, t == logsFor))
 	}
-	if len(m.allPorts()) == 0 {
+	m.mu.Lock()
+	nftSyncPending := m.nftSyncPending
+	lastNftErr := m.lastNftErr
+	var ports []Port
+	for _, inst := range m.instances {
+		ports = append(ports, inst.req.Ports...)
+	}
+	m.mu.Unlock()
+	if nftSyncPending || lastNftErr != "" {
+		out.NftAvailable = false
+		out.NftError = lastNftErr
+		out.NftSyncPending = nftSyncPending
+		return out
+	}
+	if len(ports) == 0 {
 		if err := nftAvailable(); err != nil {
 			out.NftError = nftUnavailableText(err)
 		} else {
@@ -470,6 +504,16 @@ func (m *Manager) Status(logsFor string) Status {
 		return out
 	}
 	counters, epoch, err := m.nft.read()
+	m.mu.Lock()
+	nftSyncPending = m.nftSyncPending
+	lastNftErr = m.lastNftErr
+	m.mu.Unlock()
+	if nftSyncPending || lastNftErr != "" {
+		out.NftAvailable = false
+		out.NftError = lastNftErr
+		out.NftSyncPending = nftSyncPending
+		return out
+	}
 	if err != nil {
 		out.NftError = err.Error()
 		return out
@@ -483,7 +527,15 @@ func (m *Manager) Status(logsFor string) Status {
 // Uninstall stops every kernel and removes the agent's nftables table.
 func (m *Manager) Uninstall() error {
 	m.Shutdown()
-	return m.nft.removeTables()
+	if err := m.nft.removeTables(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	m.lastNftErr = ""
+	m.nftSyncPending = false
+	m.nftSnapshotPending = false
+	m.mu.Unlock()
+	return nil
 }
 
 // Shutdown stops every kernel process; persisted state is kept so the next

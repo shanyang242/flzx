@@ -38,25 +38,12 @@ PINNED_SHA256_ARM64=""
 
 # 获取系统架构
 get_architecture() {
-    ARCH=$(uname -m)
-    case $ARCH in
-        x86_64)
-            echo "amd64"
-            ;;
-        aarch64|arm64)
-            echo "arm64"
-            ;;
-        *)
-            echo "amd64"  # 默认使用 amd64
-            ;;
-    esac
+  case "$(uname -m)" in
+    x86_64) echo amd64 ;;
+    aarch64|arm64) echo arm64 ;;
+    *) echo "❌ 仅支持 Linux AMD64 和 ARM64。" >&2; return 1 ;;
+  esac
 }
-
-# 安装目录
-INSTALL_DIR="/etc/flzx-agent"
-AGENT_NAME="flzx-agent"
-AGENT_SYSTEMD_SERVICE_FILE="/etc/systemd/system/flzx-agent.service"
-AGENT_OPENRC_SERVICE_FILE="/etc/init.d/flzx-agent"
 
 resolve_agent_installation() {
   local etc_root="${AGENT_ETC_ROOT:-/etc}"
@@ -99,54 +86,8 @@ ensure_alpine_runtime_dependencies() {
   fi
 }
 
-resolve_latest_release_tag() {
-  local effective_url tag api_tag latest_url api_url
-
-  latest_url="https://github.com/${REPO}/releases/latest"
-  api_url="https://api.github.com/repos/${REPO}/releases/latest"
-
-  effective_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' -L "$latest_url" 2>/dev/null || true)
-  tag="${effective_url##*/}"
-  if [[ -n "$tag" && "$tag" != "latest" ]]; then
-    echo "$tag"
-    return 0
-  fi
-
-  api_tag=$(curl -fsSL "$api_url" 2>/dev/null | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' || true)
-  if [[ -n "$api_tag" ]]; then
-    echo "$api_tag"
-    return 0
-  fi
-
-  return 1
-}
-
-resolve_version() {
-  if [[ -n "${VERSION:-}" ]]; then
-    echo "$VERSION"
-    return 0
-  fi
-  if [[ -n "${FLZX_VERSION:-}" ]]; then
-    echo "$FLZX_VERSION"
-    return 0
-  fi
-  if [[ -n "${PINNED_VERSION:-}" ]]; then
-    echo "$PINNED_VERSION"
-    return 0
-  fi
-
-  if resolve_latest_release_tag; then
-    return 0
-  fi
-
-  echo "❌ 无法获取最新版本号。你可以手动指定版本，例如：VERSION=<版本号> ./install.sh" >&2
-  return 1
-}
-
-# 构建下载地址
-build_download_url() {
-    local ARCH=$(get_architecture)
-    echo "https://github.com/${REPO}/releases/download/${RESOLVED_VERSION}/flzx-agent-${ARCH}"
+curl_https() {
+  curl --proto '=https' --proto-redir '=https' "$@"
 }
 
 REALM_VERSION="2.9.6"
@@ -171,11 +112,11 @@ sha256_file() {
 
 verify_agent_binary() {
   local binary_path="$1"
-  local arch expected_sha256 actual_sha256 checksum_url checksum_raw
-  arch=$(get_architecture)
+  local arch expected_sha256 checksum_raw
+  arch=$(get_architecture) || return 1
 
   expected_sha256=""
-  if [[ -n "$PINNED_VERSION" && "${RESOLVED_VERSION:-}" == "$PINNED_VERSION" && -z "${FLZX_CUSTOM_DOWNLOAD_URL:-}" ]]; then
+  if [[ -n "$PINNED_VERSION" ]]; then
     case "$arch" in
       amd64) expected_sha256="$PINNED_SHA256_AMD64" ;;
       arm64) expected_sha256="$PINNED_SHA256_ARM64" ;;
@@ -183,16 +124,8 @@ verify_agent_binary() {
   fi
 
   if [[ -z "$expected_sha256" ]]; then
-    if [[ -n "${CHECKSUM_URL:-}" ]]; then
-      checksum_url="$CHECKSUM_URL"
-    elif [[ -n "${FLZX_CUSTOM_DOWNLOAD_URL:-}" ]]; then
-      checksum_url="${DOWNLOAD_URL}.sha256"
-    else
-      # Unpinned fallback: fetch checksum directly from GitHub instead of the mirror.
-      checksum_url="$(build_download_url).sha256"
-    fi
     echo "🔐 正在获取并校验 SHA-256 摘要..."
-    checksum_raw=$(curl -fsSL "$checksum_url" 2>/dev/null || true)
+    checksum_raw=$(curl_https -fsSL "$CHECKSUM_URL") || return 1
     expected_sha256=$(printf '%s\n' "$checksum_raw" | awk 'NR==1 {print tolower($1)}')
   fi
 
@@ -238,7 +171,7 @@ install_realm_binary() {
   archive_url="https://github.com/zhboner/realm/releases/download/v${REALM_VERSION}/realm-${realm_arch}.tar.gz"
   tmp_dir=$(mktemp -d)
   echo "⬇️ 下载 realm ${REALM_VERSION} 中..."
-  if ! curl -fsSL "$archive_url" -o "$tmp_dir/realm.tar.gz"; then
+  if ! curl_https -fsSL "$archive_url" -o "$tmp_dir/realm.tar.gz"; then
     rm -rf "$tmp_dir"
     echo "⚠️ realm 预装下载失败，将在首次下发规则时自动重试。"
     return 0
@@ -268,43 +201,16 @@ install_realm_binary() {
 
 ensure_download_url_initialized() {
   ensure_alpine_runtime_dependencies || return 1
-
-  if [[ -n "${DOWNLOAD_URL:-}" ]]; then
-    FLZX_CUSTOM_DOWNLOAD_URL=1
-    return 0
+  local arch version direct_url
+  arch=$(get_architecture) || return 1
+  version="${PINNED_VERSION:-${FLZX_VERSION:-${VERSION:-}}}"
+  if [[ -n "$version" && "$version" != latest ]]; then
+    direct_url="https://github.com/$REPO/releases/download/$version/flzx-agent-$arch"
+  else
+    direct_url="https://github.com/$REPO/releases/latest/download/flzx-agent-$arch"
   fi
-
-  RESOLVED_VERSION=$(resolve_version) || return 1
-  local direct_url
-  direct_url=$(build_download_url)
   DOWNLOAD_URL="$direct_url"
-  if [[ -z "${CHECKSUM_URL:-}" ]]; then
-    CHECKSUM_URL="${direct_url}.sha256"
-  fi
-}
-
-
-
-# 显示菜单
-show_menu() {
-  echo "==============================================="
-  echo "              管理脚本"
-  echo "==============================================="
-  echo "请选择操作："
-  echo "1. 安装"
-  echo "2. 更新"  
-  echo "3. 卸载"
-  echo "4. 退出"
-  echo "==============================================="
-}
-
-# 删除脚本自身
-delete_self() {
-  echo ""
-  echo "🗑️ 操作已完成，正在清理脚本文件..."
-  SCRIPT_PATH="$(readlink -f "$0" 2>/dev/null || realpath "$0" 2>/dev/null || echo "$0")"
-  sleep 1
-  rm -f "$SCRIPT_PATH" && echo "✅ 脚本文件已删除" || echo "❌ 删除脚本文件失败"
+  CHECKSUM_URL="${direct_url}.sha256"
 }
 
 json_escape() {
@@ -319,9 +225,19 @@ json_escape() {
 
 write_agent_config() {
   local path="$1"
-  printf '{\n  "addr": "%s",\n  "secret": "%s"\n}\n' \
-    "$(json_escape "$SERVER_ADDR")" \
-    "$(json_escape "$SECRET")" > "$path"
+  local tmp_path="${path}.tmp"
+  local trimmed_addr
+  trimmed_addr=$(trim_whitespace "$SERVER_ADDR")
+  (
+    umask 077
+    printf '{\n  "addr": "%s",\n  "secret": "%s"\n}\n' \
+      "$(json_escape "$trimmed_addr")" \
+      "$(json_escape "$SECRET")" > "$tmp_path"
+  ) || {
+    rm -f "$tmp_path"
+    return 1
+  }
+  chmod 600 "$tmp_path" && mv -f "$tmp_path" "$path"
 }
 
 ensure_service_manager() {
@@ -374,10 +290,10 @@ stop_agent_service() {
 
   case "$SERVICE_MANAGER" in
     systemd)
-      systemctl stop "$AGENT_NAME" 2>/dev/null || true
+      systemctl stop "$AGENT_NAME" 2>/dev/null
       ;;
     openrc)
-      rc-service "$AGENT_NAME" stop 2>/dev/null || true
+      rc-service "$AGENT_NAME" stop 2>/dev/null
       ;;
   esac
 }
@@ -446,26 +362,13 @@ enable_and_start_agent_service() {
 
   case "$SERVICE_MANAGER" in
     systemd)
-      systemctl daemon-reload
-      systemctl enable "$AGENT_NAME"
-      systemctl start "$AGENT_NAME"
+      systemctl daemon-reload &&
+        systemctl enable "$AGENT_NAME" &&
+        systemctl start "$AGENT_NAME"
       ;;
     openrc)
-      rc-update add "$AGENT_NAME" default
-      rc-service "$AGENT_NAME" start
-      ;;
-  esac
-}
-
-start_agent_service() {
-  ensure_service_manager || return 1
-
-  case "$SERVICE_MANAGER" in
-    systemd)
-      systemctl start "$AGENT_NAME"
-      ;;
-    openrc)
-      rc-service "$AGENT_NAME" start
+      rc-update add "$AGENT_NAME" default &&
+        rc-service "$AGENT_NAME" start
       ;;
   esac
 }
@@ -522,19 +425,68 @@ agent_service_status_hint() {
       ;;
   esac
 }
+agent_service_file_path() {
+  ensure_service_manager || return 1
 
+  case "$SERVICE_MANAGER" in
+    systemd)
+      echo "$AGENT_SYSTEMD_SERVICE_FILE"
+      ;;
+    openrc)
+      echo "$AGENT_OPENRC_SERVICE_FILE"
+      ;;
+  esac
+}
 
-
-validate_server_addr() {
-  local lower_addr
-  lower_addr=$(printf '%s' "$SERVER_ADDR" | tr '[:upper:]' '[:lower:]')
-  if [[ "$lower_addr" == *"://"* ]]; then
-    if [[ "$lower_addr" != https://* && "$lower_addr" != wss://* ]]; then
-      echo "❌ 面板地址仅支持 HTTPS/WSS 加密连接，禁止使用明文 HTTP/WS: $SERVER_ADDR" >&2
-      return 1
+wait_for_agent_service_active() {
+  local attempt
+  for attempt in 1 2 3; do
+    if agent_service_is_active; then
+      return 0
     fi
+    if [[ $attempt -lt 3 ]]; then
+      sleep 1
+    fi
+  done
+  return 1
+}
+
+trim_whitespace() {
+  local value="$1"
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s' "$value"
+}
+
+# Keep this early check cheap. The verified replacement binary validates
+# the actual JSON and address with the same parser it uses at startup.
+validate_server_addr() {
+  local addr
+  addr=$(trim_whitespace "$SERVER_ADDR")
+  if [[ -z "$addr" || "$addr" =~ [[:space:]] ]]; then
+    echo "❌ 面板地址为空或包含空白字符。" >&2
+    return 1
   fi
-  return 0
+  if [[ "$addr" == *"://"* && "${addr,,}" != https://* && "${addr,,}" != wss://* ]]; then
+    echo "❌ 面板地址仅支持 HTTPS/WSS 加密连接。" >&2
+    return 1
+  fi
+}
+
+stage_agent_binary() {
+  local binary="$1" config="$2"
+  rm -f "$binary"
+  if ! curl_https -fsSL "$DOWNLOAD_URL" -o "$binary" || [[ ! -s "$binary" ]] ||
+     ! verify_agent_binary "$binary" || ! chmod +x "$binary"; then
+    rm -f "$binary"
+    echo "❌ 下载或校验失败，当前服务未改动。" >&2
+    return 1
+  fi
+  if ! "$binary" -check-config "$config"; then
+    rm -f "$binary"
+    echo "❌ 配置预检未通过，当前服务未改动。请确认节点密钥，并将 addr 改为 HTTPS/WSS 地址后重试。" >&2
+    return 1
+  fi
 }
 
 # 获取用户输入的配置参数
@@ -543,19 +495,19 @@ get_config_params() {
     echo "请输入配置参数："
     
     if [[ -z "$SERVER_ADDR" ]]; then
-      read -p "服务器地址 (仅支持 https:// 或 域名:端口): " SERVER_ADDR
+      read -r -p "服务器地址 (仅支持 https://、wss://、域名:端口 或 IPv6): " SERVER_ADDR || return 1
     fi
     
     if [[ -z "$SECRET" ]]; then
-      read -p "密钥: " SECRET
+      read -r -p "密钥: " SECRET || return 1
     fi
     
     if [[ -z "$SERVER_ADDR" || -z "$SECRET" ]]; then
-      echo "❌ 参数不完整，操作取消。"
-      exit 1
+      echo "❌ 参数不完整，操作取消。" >&2
+      return 1
     fi
   fi
-  validate_server_addr || exit 1
+  validate_server_addr || return 1
 }
 
 # 解析命令行参数
@@ -563,7 +515,7 @@ while getopts "a:s:" opt; do
   case $opt in
     a) SERVER_ADDR="$OPTARG" ;;
     s) SECRET="$OPTARG" ;;
-    *) echo "❌ 无效参数"; exit 1 ;;
+    *) echo "❌ 无效参数" >&2; exit 1 ;;
   esac
 done
 
@@ -571,122 +523,146 @@ done
 install_agent() {
   echo "🚀 开始安装 FLZX agent..."
 
-  ensure_download_url_initialized || exit 1
+  get_config_params || return 1
+  ensure_service_manager || return 1
+  ensure_download_url_initialized || return 1
 
-  get_config_params
+  if ! mkdir -p "$INSTALL_DIR"; then
+    echo "❌ 无法创建安装目录: $INSTALL_DIR" >&2
+    return 1
+  fi
 
-  ensure_service_manager || exit 1
-
-  mkdir -p "$INSTALL_DIR"
-
+  local target_binary="$INSTALL_DIR/$AGENT_NAME"
   local tmp_binary="$INSTALL_DIR/$AGENT_NAME.new"
+  local backup_binary="$INSTALL_DIR/$AGENT_NAME.bak"
+  local config_file="$INSTALL_DIR/config.json"
+  local backup_config="$INSTALL_DIR/config.json.bak"
+  local service_file=""
+  local backup_service="$INSTALL_DIR/$AGENT_NAME.service.bak"
+  service_file=$(agent_service_file_path) || return 1
 
-  # 停止并禁用已有服务
+  # Check the proposed configuration without touching the running installation.
+  local proposed
+  proposed=$(mktemp "$INSTALL_DIR/.config-check.XXXXXX") || return 1
+  if ! write_agent_config "$proposed" || ! stage_agent_binary "$tmp_binary" "$proposed"; then
+    rm -f "$proposed"
+    return 1
+  fi
+  rm -f "$proposed"
+  install_realm_binary
+
+  local has_backup_binary=0
+  local has_backup_config=0
+  local has_backup_service=0
+  local had_existing_service=0
+  rm -f "$backup_binary" "$backup_config" "$backup_service"
+
+  if [[ -f "$target_binary" ]]; then
+    if ! cp "$target_binary" "$backup_binary" || ! chmod +x "$backup_binary"; then
+      rm -f "$tmp_binary" "$backup_binary"
+      echo "❌ 备份已有程序失败，已中止安装并保留当前服务。" >&2
+      return 1
+    fi
+    has_backup_binary=1
+  fi
+  if [[ -f "$config_file" ]]; then
+    if ! ( umask 077 && cp "$config_file" "$backup_config" && chmod 600 "$backup_config" ); then
+      rm -f "$tmp_binary" "$backup_binary" "$backup_config"
+      echo "❌ 备份已有配置失败，已中止安装并保留当前服务。" >&2
+      return 1
+    fi
+    has_backup_config=1
+  fi
+  if [[ -f "$service_file" ]]; then
+    if ! cp "$service_file" "$backup_service"; then
+      rm -f "$tmp_binary" "$backup_binary" "$backup_config" "$backup_service"
+      echo "❌ 备份已有服务文件失败，已中止安装并保留当前服务。" >&2
+      return 1
+    fi
+    has_backup_service=1
+  fi
+
+  local was_active=0
+  rollback_install() {
+    rm -f "$tmp_binary"
+    stop_agent_service >/dev/null 2>&1 || true
+    local failed=0
+    if [[ $has_backup_binary -eq 1 ]]; then
+      mv -f "$backup_binary" "$target_binary" || failed=1
+    else
+      rm -f "$target_binary"
+    fi
+    if [[ $has_backup_config -eq 1 ]]; then
+      mv -f "$backup_config" "$config_file" || failed=1
+    else
+      rm -f "$config_file"
+    fi
+    if [[ $has_backup_service -eq 1 ]]; then
+      mv -f "$backup_service" "$service_file" || failed=1
+    elif [[ $had_existing_service -eq 0 ]]; then
+      disable_agent_service >/dev/null 2>&1 || true
+      rm -f "$service_file"
+    fi
+    if [[ $failed -ne 0 ]]; then
+      echo "⚠️ 恢复文件失败，请检查 $INSTALL_DIR 中的备份。" >&2
+      return 1
+    fi
+    if [[ $was_active -eq 1 ]]; then
+      if ! enable_and_start_agent_service || ! wait_for_agent_service_active; then
+        echo "⚠️ 已恢复原文件，但原服务重启失败。" >&2
+        return 1
+      fi
+    fi
+  }
+
   if agent_service_exists; then
-    echo "🔍 检测到已存在的FLZX agent服务"
-    stop_agent_service
-    echo "🛑 停止服务"
-    disable_agent_service
-    echo "🚫 禁用自启"
+    had_existing_service=1
+    if agent_service_is_active; then
+      was_active=1
+      stop_agent_service || { echo "❌ 停止服务失败，已取消替换。" >&2; return 1; }
+    fi
   fi
 
-  # 下载 FLZX agent
-  echo "⬇️ 下载 FLZX agent 中..."
-  rm -f "$tmp_binary"
-  if ! curl -fsSL "$DOWNLOAD_URL" -o "$tmp_binary" || [[ ! -s "$tmp_binary" ]]; then
-    rm -f "$tmp_binary"
-    echo "❌ 下载失败，请检查网络或下载链接。"
-    exit 1
+  if ! mv -f "$tmp_binary" "$target_binary" || ! chmod +x "$target_binary"; then
+    echo "❌ 替换 FLZX agent 程序失败。" >&2
+    rollback_install
+    return 1
   fi
-  if ! verify_agent_binary "$tmp_binary"; then
-    rm -f "$tmp_binary"
-    exit 1
-  fi
-  mv "$tmp_binary" "$INSTALL_DIR/$AGENT_NAME"
-  chmod +x "$INSTALL_DIR/$AGENT_NAME"
-  echo "✅ 下载完成"
 
   # 打印版本
-  echo "🔎 FLZX agent 版本：$($INSTALL_DIR/$AGENT_NAME -V)"
-
-  # 在 agent 目录内预装 realm
-  install_realm_binary
+  local installed_version=""
+  installed_version=$("$target_binary" -V 2>/dev/null || true)
+  echo "🔎 FLZX agent 版本：${installed_version}"
 
   # 写入 config.json (安装时总是创建新的)
-  CONFIG_FILE="$INSTALL_DIR/config.json"
   echo "📄 创建新配置: config.json"
-  write_agent_config "$CONFIG_FILE"
-
-  # 加强权限
-  chmod 600 "$INSTALL_DIR/config.json"
+  if ! write_agent_config "$config_file"; then
+    echo "❌ 写入配置文件失败。" >&2
+    rollback_install
+    return 1
+  fi
 
   # 创建 systemd 或 OpenRC 服务
-  write_agent_service
-
-  # 启动服务
-  enable_and_start_agent_service
-
-  # 检查状态
-  echo "🔄 检查服务状态..."
-  if agent_service_is_active; then
-    echo "✅ 安装完成，FLZX agent服务已启动并设置为开机启动。"
-    echo "📁 配置目录: $INSTALL_DIR"
-    echo "🔧 服务状态: $(agent_service_status)"
-  else
-    echo "❌ FLZX agent服务启动失败，请执行以下命令查看状态："
-    agent_service_status_hint
-  fi
-}
-
-# 更新功能
-update_agent() {
-  echo "🔄 开始更新 FLZX agent..."
-  
-  if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "❌ FLZX agent 未安装，请先选择安装。"
+  if ! write_agent_service; then
+    echo "❌ 写入服务文件失败。" >&2
+    rollback_install
     return 1
   fi
 
-  ensure_download_url_initialized || return 1
-  
-  echo "📥 使用下载地址: $DOWNLOAD_URL"
-  
-  ensure_service_manager || return 1
-  
-  # 先下载新版本
-  echo "⬇️ 下载最新版本..."
-  rm -f "$INSTALL_DIR/$AGENT_NAME.new"
-  if ! curl -fsSL "$DOWNLOAD_URL" -o "$INSTALL_DIR/$AGENT_NAME.new" || [[ ! -s "$INSTALL_DIR/$AGENT_NAME.new" ]]; then
-    rm -f "$INSTALL_DIR/$AGENT_NAME.new"
-    echo "❌ 下载失败。"
-    return 1
-  fi
-  if ! verify_agent_binary "$INSTALL_DIR/$AGENT_NAME.new"; then
-    rm -f "$INSTALL_DIR/$AGENT_NAME.new"
+  # 启动服务并验证状态
+  echo "🔄 启动并检查服务状态..."
+  if ! enable_and_start_agent_service || ! wait_for_agent_service_active; then
+    echo "❌ FLZX agent 服务启动失败，请执行以下命令查看状态：" >&2
+    agent_service_status_hint >&2
+    rollback_install
     return 1
   fi
 
-  # 停止服务
-  if agent_service_exists; then
-    echo "🛑 停止 FLZX agent 服务..."
-    stop_agent_service
-  fi
-
-  # 替换文件
-  mv "$INSTALL_DIR/$AGENT_NAME.new" "$INSTALL_DIR/$AGENT_NAME"
-  chmod +x "$INSTALL_DIR/$AGENT_NAME"
-  
-  # 打印版本
-  echo "🔎 新版本：$($INSTALL_DIR/$AGENT_NAME -V)"
-
-  # 确保 realm 已安装
-  install_realm_binary
-
-  # 重启服务
-  echo "🔄 重启服务..."
-  start_agent_service
-  
-  echo "✅ 更新完成，服务已重新启动。"
+  rm -f "$backup_binary" "$backup_config" "$backup_service"
+  echo "✅ 安装完成，FLZX agent 服务已启动并设置为开机启动。"
+  echo "📁 配置目录: $INSTALL_DIR"
+  echo "🔧 服务状态: $(agent_service_status)"
+  return 0
 }
 
 # 卸载功能
@@ -694,11 +670,11 @@ uninstall_agent() {
   echo "🗑️ 开始卸载 FLZX agent..."
   ensure_service_manager || return 1
   if [[ ! -d "$INSTALL_DIR" ]]; then
-    echo "❌ FLZX agent 未安装。"
+    echo "❌ FLZX agent 未安装。" >&2
     return 1
   fi
 
-  read -p "确认卸载 FLZX agent 吗？此操作将删除所有相关文件 (y/N): " confirm
+  read -r -p "确认卸载 FLZX agent 吗？此操作将删除所有相关文件 (y/N): " confirm || return 1
   if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
     echo "❌ 取消卸载"
     return 0
@@ -732,51 +708,22 @@ uninstall_agent() {
   echo "✅ 卸载完成"
 }
 
-# 主逻辑
 main() {
   resolve_agent_installation || return 1
-  # 如果提供了命令行参数，直接执行安装
-  if [[ -n "$SERVER_ADDR" && -n "$SECRET" ]]; then
+  if [[ -n "$SERVER_ADDR" || -n "$SECRET" ]]; then
     install_agent
-    delete_self
-    exit 0
+    return $?
   fi
 
-  # 显示交互式菜单
-  while true; do
-    show_menu
-    read -p "请输入选项 (1-4): " choice
-    
-    case $choice in
-      1)
-        get_config_params
-        resolve_agent_installation || exit 1
-        install_agent
-        delete_self
-        exit 0
-        ;;
-      2)
-        update_agent
-        delete_self
-        exit 0
-        ;;
-      3)
-        uninstall_agent
-        delete_self
-        exit 0
-        ;;
-      4)
-        echo "👋 退出脚本"
-        delete_self
-        exit 0
-        ;;
-      *)
-        echo "❌ 无效选项，请输入 1-4"
-        echo ""
-        ;;
-    esac
-  done
+  local choice
+  echo "1. 安装或重装   2. 卸载   3. 退出"
+  read -r -p "请选择操作 (1-3): " choice || return 1
+  case "$choice" in
+    1) install_agent ;;
+    2) uninstall_agent ;;
+    3) return 0 ;;
+    *) echo "❌ 无效选项" >&2; return 1 ;;
+  esac
 }
 
-# 执行主函数
 main

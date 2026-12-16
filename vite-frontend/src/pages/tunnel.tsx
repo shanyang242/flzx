@@ -970,32 +970,27 @@ export default function TunnelPage({
 
       if (res.code === 0) {
         const result = res.data;
+        const pending = result.pendingCount ?? 0;
+        const summary = `成功 ${result.successCount} 项，待同步 ${pending} 项，失败 ${result.failCount} 项`;
 
-        if (result.failCount === 0) {
+        if (result.failCount === 0 && pending > 0) {
+          toast([summary, result.warnings?.[0]].filter(Boolean).join("\n"));
+        } else if (result.failCount === 0) {
           toast.success(`成功重新下发 ${result.successCount} 项`);
         } else {
           const failures = extractBatchFailures(result);
 
           if (failures.length > 0) {
-            openBatchResultModal(
-              "批量下发结果",
-              `成功 ${result.successCount} 项，失败 ${result.failCount} 项`,
-              failures,
-            );
+            openBatchResultModal("批量下发结果", summary, failures);
           } else {
-            toast.error(
-              buildBatchFailureMessage(
-                result,
-                `成功 ${result.successCount} 项，失败 ${result.failCount} 项`,
-              ),
-            );
+            toast.error(buildBatchFailureMessage(result, summary));
           }
         }
         setSelectedIds(new Set());
         setSelectMode(false);
         setBatchProgress({
           active: true,
-          label: `重新下发完成：成功 ${result.successCount} 项，正在刷新列表...`,
+          label: `${summary}，正在刷新列表...`,
           percent: 100,
         });
         await refreshTunnelList(false);
@@ -1586,7 +1581,9 @@ export default function TunnelPage({
       {tunnels.length === 0 ? (
         <EmptyHint
           action={addAction}
-          text={tr("还没有隧道。新建一条并选择入口服务器，就能在上面添加转发规则")}
+          text={tr(
+            "还没有隧道。新建一条并选择入口服务器，就能在上面添加转发规则",
+          )}
         />
       ) : sortedTunnels.length === 0 ? (
         <EmptyHint text={tr("没有匹配的隧道")} />

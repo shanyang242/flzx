@@ -45,14 +45,15 @@ type Port struct {
 
 // ApplyRequest is the KernelApply command body.
 type ApplyRequest struct {
-	Type     string    `json:"type"`
-	Version  string    `json:"version"`
-	Download *Download `json:"download"`
-	Files    []File    `json:"files"`
-	Args     []string  `json:"args"`
-	Hash     string    `json:"hash"`
-	Enabled  bool      `json:"enabled"`
-	Ports    []Port    `json:"ports"`
+	Type             string    `json:"type"`
+	Version          string    `json:"version"`
+	Download         *Download `json:"download"`
+	Files            []File    `json:"files"`
+	Args             []string  `json:"args"`
+	Hash             string    `json:"hash"`
+	Enabled          bool      `json:"enabled"`
+	Ports            []Port    `json:"ports"`
+	SnapshotCounters bool      `json:"snapshotCounters,omitempty"`
 }
 
 type State struct {
@@ -68,6 +69,9 @@ type State struct {
 	Logs            []string  `json:"logs,omitempty"`
 	FlushedCounters []Counter `json:"flushedCounters,omitempty"`
 	FlushedEpoch    string    `json:"flushedEpoch,omitempty"`
+	NewCounters     []Counter `json:"newCounters,omitempty"`
+	NftSyncPending  bool      `json:"nftSyncPending,omitempty"`
+	NftError        string    `json:"nftError,omitempty"`
 }
 
 type Counter struct {
@@ -79,11 +83,12 @@ type Counter struct {
 }
 
 type Status struct {
-	Kernels      []State   `json:"kernels"`
-	Counters     []Counter `json:"counters"`
-	Epoch        string    `json:"epoch"`
-	NftAvailable bool      `json:"nftAvailable"`
-	NftError     string    `json:"nftError,omitempty"`
+	Kernels        []State   `json:"kernels"`
+	Counters       []Counter `json:"counters"`
+	Epoch          string    `json:"epoch"`
+	NftAvailable   bool      `json:"nftAvailable"`
+	NftError       string    `json:"nftError,omitempty"`
+	NftSyncPending bool      `json:"nftSyncPending,omitempty"`
 }
 
 type adapter struct {

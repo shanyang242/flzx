@@ -8,7 +8,7 @@ import { Input } from "@/shadcn-bridge/heroui/input";
 import { Spinner } from "@/shadcn-bridge/heroui/spinner";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
-import { updateConfigs } from "@/api";
+import { getConfigs, updateConfigs } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
 import { PageHeader } from "@/components/page-kit";
 import { ThemeSettings } from "@/components/theme-settings";
@@ -33,7 +33,8 @@ import {
   Field,
 } from "@/pages/config/section";
 import { isAdmin } from "@/utils/auth";
-import { getCachedConfigs, configCache, updateSiteConfig } from "@/config/site";
+import { PUBLIC_BRAND_CONFIG_KEYS } from "@/config/public-cache";
+import { configCache, updateSiteConfig } from "@/config/site";
 import {
   convertBrandAssetToPngDataURL,
   isPngDataURL,
@@ -143,25 +144,11 @@ const CONFIG_ITEMS: ConfigItem[] = [
 const getInitialConfigs = (): Record<string, string> => {
   if (typeof window === "undefined") return {};
 
-  const configKeys = [
-    "app_name",
-    "captcha_enabled",
-    "cloudflare_site_key",
-    "cloudflare_secret_key",
-    "forward_compact_mode",
-    "ip",
-    "app_logo",
-    "app_favicon",
-    "app_bg_image",
-    "app_bg_image_light",
-    "app_bg_image_dark",
-    "hide_footer_brand",
-  ];
   const initialConfigs: Record<string, string> = {};
 
   try {
-    configKeys.forEach((key) => {
-      const cachedValue = localStorage.getItem("vite_config_" + key);
+    PUBLIC_BRAND_CONFIG_KEYS.forEach((key) => {
+      const cachedValue = configCache.get(key);
 
       if (cachedValue) {
         initialConfigs[key] = cachedValue;
@@ -343,7 +330,12 @@ export default function ConfigPage() {
     }
 
     try {
-      const configData = await getCachedConfigs();
+      const response = await getConfigs();
+
+      if (response.code !== 0 || !response.data) {
+        throw new Error(response.msg || "加载配置失败");
+      }
+      const configData = response.data;
 
       // 只有在数据有变化时才更新
       const hasDataChanged =
@@ -353,13 +345,9 @@ export default function ConfigPage() {
         setConfigs(configData);
         setOriginalConfigs({ ...configData });
         setHasChanges(false);
-      } else {
       }
     } catch {
-      // 只有在没有缓存数据时才显示错误
-      if (!hasInitialData) {
-        toast.error("加载配置出错，请重试");
-      }
+      toast.error("加载配置出错，请重试");
     } finally {
       setLoading(false);
     }

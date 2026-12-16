@@ -34,17 +34,3 @@ export const formatUptime = (seconds: number): string => {
 export const formatFlow = (bytes: number): string => {
   return formatTraffic(bytes);
 };
-
-export const formatChainType = (chainType: number, hopInx: number) => {
-  if (chainType === 1) {
-    return "入口服务器";
-  }
-  if (chainType === 2) {
-    return `中继跳点 #${hopInx}`;
-  }
-  if (chainType === 3) {
-    return "出口服务器";
-  }
-
-  return "未知链路";
-};

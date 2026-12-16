@@ -15,6 +15,8 @@ agent 安装在实际承载转发的服务器上，负责连接面板、执行�
 
 使用 Release 中的 `install.sh`。脚本安装纯 Go 编写的 `flzx-agent`（无 UPX 加壳）到 `/etc/flzx-agent`，服务名为 `flzx-agent`，并在 `/etc/flzx-agent/kernels/realm/bin/` 预装经 SHA256 校验的 `realm` 二进制。支持 systemd；Alpine 使用 OpenRC，并由脚本准备 Bash、curl 和 CA 证书等运行依赖。卸载时会完整停止 `realm`、清理 `inet flzx_kernel` nftables 表、服务文件与 `/etc/flzx-agent` 目录。
 
+安装或重装时，直接运行该节点在面板中生成的命令。脚本先校验程序摘要和配置，再替换程序。若新服务启动失败，会尝试恢复原程序、配置和服务文件。手动运行脚本时可选择安装或卸载。
+
 查看服务：
 
 ```bash

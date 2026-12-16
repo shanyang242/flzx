@@ -37,7 +37,7 @@ export default defineConfig({
       {
         text: "维护与集成",
         items: [
-          { text: "升级与数据备份", link: "/guide/upgrade" },
+          { text: "数据备份与恢复", link: "/guide/upgrade" },
           { text: "FLZX AI Skill", link: "/ai-skill" },
           { text: "常见问题", link: "/guide/faq" },
           { text: "更新日志", link: "/changelog" },

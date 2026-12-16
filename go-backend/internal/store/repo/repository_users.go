@@ -57,13 +57,18 @@ func (r *Repository) UpdateUserNameAndPassword(userID int64, username, passwordH
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
-	if err := r.db.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
-		"user":                 username,
-		"pwd":                  passwordHash,
-		"password_changed_at":  now,
-		"must_change_password": 0,
-		"updated_time":         now,
-	}).Error; err != nil {
+	if err := r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
+			"user":                 username,
+			"pwd":                  passwordHash,
+			"password_changed_at":  now,
+			"must_change_password": 0,
+			"updated_time":         now,
+		}).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.Forward{}).Where("user_id = ? AND user_name <> ?", userID, username).Update("user_name", username).Error
+	}); err != nil {
 		return err
 	}
 	if userID == 1 {
@@ -309,7 +314,12 @@ func (r *Repository) UpdateUser(id int64, username, pwdHash string, expTime, flo
 		updates["pwd"] = pwdHash
 		updates["password_changed_at"] = now
 	}
-	return r.db.Model(&model.User{}).Where("id = ?", id).Updates(updates).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.User{}).Where("id = ?", id).Updates(updates).Error; err != nil {
+			return err
+		}
+		return tx.Model(&model.Forward{}).Where("user_id = ? AND user_name <> ?", id, username).Update("user_name", username).Error
+	})
 }
 
 func (r *Repository) ResetUserFlow(id int64, now int64) error {
@@ -338,7 +348,13 @@ func (r *Repository) DeleteUserCascade(id int64) ([]int64, error) {
 			Distinct("node_id").Order("node_id").Pluck("node_id", &nodeIDs).Error; err != nil {
 			return err
 		}
-		if err := deleteForwardsTx(tx, owned); err != nil {
+		if err := queueForwardCleanupTx(tx, ids); err != nil {
+			return err
+		}
+		if err := tx.Model(&model.PendingForwardCleanup{}).Where("previous_user_id = ?", id).Update("previous_user_id", 0).Error; err != nil {
+			return err
+		}
+		if err := deleteForwardRowsTx(tx, owned); err != nil {
 			return err
 		}
 		if err := tx.Where("user_id = ?", id).Delete(&model.UserTunnel{}).Error; err != nil {
@@ -432,7 +448,7 @@ func (r *Repository) ReplaceUserTunnels(userID int64, tunnelIDs []int64) error {
 			have[ut.TunnelID] = ut
 			if !want[ut.TunnelID] {
 				ids := tx.Model(&model.Forward{}).Select("id").Where("tunnel_id = ? AND user_id = ?", ut.TunnelID, userID)
-				if err := queueForwardCleanupTx(tx, ids); err != nil {
+				if err := queueForwardAccountingTx(tx, ids); err != nil {
 					return err
 				}
 				if err := tx.Model(&model.Forward{}).
@@ -446,10 +462,22 @@ func (r *Repository) ReplaceUserTunnels(userID int64, tunnelIDs []int64) error {
 				}
 			}
 		}
+		toAdd := make([]int64, 0, len(dedup))
 		for _, tid := range dedup {
-			if _, ok := have[tid]; ok {
-				continue
+			if _, ok := have[tid]; !ok {
+				toAdd = append(toAdd, tid)
 			}
+		}
+		if len(toAdd) > 0 {
+			var existingTunnels int64
+			if err := tx.Model(&model.Tunnel{}).Where("id IN ?", toAdd).Count(&existingTunnels).Error; err != nil {
+				return err
+			}
+			if existingTunnels != int64(len(toAdd)) {
+				return ErrTunnelNotFound
+			}
+		}
+		for _, tid := range toAdd {
 			row := model.UserTunnel{
 				UserID:        userID,
 				TunnelID:      tid,

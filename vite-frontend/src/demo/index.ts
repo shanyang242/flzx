@@ -190,18 +190,18 @@ async function answer(config: InternalAxiosRequestConfig) {
   }
 
   if (bare === "node/install") {
-    const addr = "panel.demo.flzx.dev:6365";
+    const addr = "https://panel.demo.flzx.dev";
     const secret = "demo8f2c4a9e1b7d3f6a0c5e2b8d4f1a";
     const makeDocker = (priv: boolean) =>
-      `sh -c 'set -eu\nname=flzx-agent\ndata=/etc/flzx-agent\nimage=ghcr.io/shanyang242/flzx-agent:latest\ndocker pull "$image"\ndocker rm -f "$name" 2>/dev/null || true\ndocker run -d --name "$name" --restart unless-stopped \\\n  --network host --cap-add NET_ADMIN${priv ? " --privileged" : ""} \\\n  -v "$data:/etc/flzx-agent" \\\n  -e FLZX_AGENT_ADDR="${addr}" \\\n  -e FLZX_AGENT_SECRET="${secret}" "$image"'`;
+      `sh -c 'set -eu\nname=flzx-agent\ndata=/etc/flzx-agent\nimage=ghcr.io/shanyang242/flzx-agent:latest\ndocker pull "$image"\ndocker rm -f "$name" 2>/dev/null || true\ndocker run --rm -v "$data:/etc/flzx-agent" --entrypoint /bin/sh "$image" -c "rm -f /etc/flzx-agent/.uninstalled"\ndocker run -d --name "$name" --restart unless-stopped \\\n  --network host --cap-add NET_ADMIN${priv ? " --privileged" : ""} \\\n  -v "$data:/etc/flzx-agent" \\\n  -e FLZX_AGENT_ADDR="${addr}" \\\n  -e FLZX_AGENT_SECRET="${secret}" "$image"'`;
     const makeCompose = (priv: boolean) =>
-      `mkdir -p /opt/docker/flzx-agent\ncat <<'EOF' > /opt/docker/flzx-agent/docker-compose.yaml\nservices:\n  flzx-agent:\n    image: ghcr.io/shanyang242/flzx-agent:latest\n    container_name: flzx-agent\n    restart: unless-stopped\n    network_mode: host\n    cap_add:\n      - NET_ADMIN\n${priv ? "    privileged: true\n" : ""}    volumes:\n      - /etc/flzx-agent:/etc/flzx-agent\n    environment:\n      FLZX_AGENT_ADDR: "${addr}"\n      FLZX_AGENT_SECRET: "${secret}"\nEOF\nchmod 600 /opt/docker/flzx-agent/docker-compose.yaml\ndocker compose -f /opt/docker/flzx-agent/docker-compose.yaml up -d`;
+      `(set -eu\numask 077\nmkdir -p /opt/docker/flzx-agent\ncat <<'EOF' > /opt/docker/flzx-agent/docker-compose.yaml.new\nservices:\n  flzx-agent:\n    image: ghcr.io/shanyang242/flzx-agent:latest\n    container_name: flzx-agent\n    restart: unless-stopped\n    network_mode: host\n    cap_add:\n      - NET_ADMIN\n${priv ? "    privileged: true\n" : ""}    volumes:\n      - /etc/flzx-agent:/etc/flzx-agent\n    environment:\n      FLZX_AGENT_ADDR: "${addr}"\n      FLZX_AGENT_SECRET: "${secret}"\nEOF\ncd /opt/docker/flzx-agent\ndocker compose -f docker-compose.yaml.new pull\nmv docker-compose.yaml.new docker-compose.yaml\ndocker compose run --rm --no-deps --entrypoint /bin/sh flzx-agent -c "rm -f /etc/flzx-agent/.uninstalled"\ndocker compose up -d\n)`;
 
     return {
       code: 0,
       msg: "操作成功",
       data: {
-        script: `curl -L https://github.com/shanyang242/flzx/releases/latest/download/install.sh -o ./install.sh && chmod +x ./install.sh && ./install.sh -a ${addr} -s ${secret}`,
+        script: `curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/shanyang242/flzx/releases/latest/download/install.sh -o ./install.sh && curl -fsSL --proto '=https' --proto-redir '=https' https://github.com/shanyang242/flzx/releases/latest/download/install.sh.sha256 -o ./install.sh.sha256 && sha256sum -c ./install.sh.sha256 && chmod +x ./install.sh && ./install.sh -a '${addr}' -s '${secret}'`,
         docker: makeDocker(false),
         dockerPrivileged: makeDocker(true),
         dockerCompose: makeCompose(false),
@@ -214,6 +214,14 @@ async function answer(config: InternalAxiosRequestConfig) {
   if (entries?.length && !write) {
     const hit = entries.find((e) => e.key === key) ?? entries[0];
     const cloned = structuredClone(hit.res);
+
+    // This demo uses unscaled traffic examples for both counters.
+    if (bare === "forward/list" && Array.isArray(cloned.data)) {
+      for (const row of cloned.data) {
+        row.rawInFlow ??= row.inFlow;
+        row.rawOutFlow ??= row.outFlow;
+      }
+    }
 
     // Scope forwards & authorized tunnels when browsing as the demo user (xiaoming, id=2).
     if (role === "user" && Array.isArray(cloned.data)) {

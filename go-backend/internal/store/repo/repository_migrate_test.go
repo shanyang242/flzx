@@ -1,6 +1,7 @@
 package repo
 
 import (
+	"errors"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -11,7 +12,7 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-func TestPrepareSQLiteLegacyColumnsAddsNodeMetadataColumns(t *testing.T) {
+func TestFreshSchemaRefusesUnversionedNodeWithoutChangingIt(t *testing.T) {
 	db, err := gorm.Open(gsqlite.Open(":memory:"), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
 	})
@@ -45,19 +46,15 @@ func TestPrepareSQLiteLegacyColumnsAddsNodeMetadataColumns(t *testing.T) {
 		t.Fatalf("create legacy node table: %v", err)
 	}
 
-	if err := prepareSQLiteLegacyColumns(db); err != nil {
-		t.Fatalf("prepareSQLiteLegacyColumns: %v", err)
+	if err := initializeSchema(db); !errors.Is(err, ErrIncompatibleSchema) {
+		t.Fatalf("expected incompatible schema, got %v", err)
 	}
-
-	m := db.Migrator()
-	for _, field := range []string{"Remark", "ExpiryTime", "RenewalCycle", "NftError"} {
-		if !m.HasColumn(&model.Node{}, field) {
-			t.Fatalf("expected node.%s column to exist", field)
-		}
+	if db.Migrator().HasColumn(&model.Node{}, "nft_error") || db.Migrator().HasTable(&model.User{}) {
+		t.Fatal("an unversioned database was modified")
 	}
 }
 
-func TestOpenBackfillsSQLiteLegacyForwardColumns(t *testing.T) {
+func TestOpenPreservesUnsupportedForwardDatabase(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy-forward.db")
 	db, err := gorm.Open(gsqlite.Open(dbPath), &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Silent),
@@ -95,25 +92,24 @@ func TestOpenBackfillsSQLiteLegacyForwardColumns(t *testing.T) {
 		_ = sqlDB.Close()
 	}
 
-	r, err := Open(dbPath)
-	if err != nil {
-		t.Fatalf("open migrated sqlite: %v", err)
-	}
-	t.Cleanup(func() { _ = r.Close() })
-
-	m := r.DB().Migrator()
-	for _, field := range []string{"ProxyProtocol", "ProxyProtocolReceive", "ProxyProtocolSend", "PauseReason", "PausePending", "ResumePending"} {
-		if !m.HasColumn(&model.Forward{}, field) {
-			t.Fatalf("expected forward.%s column to exist", field)
+	if r, err := Open(dbPath); !errors.Is(err, ErrIncompatibleSchema) {
+		if r != nil {
+			_ = r.Close()
 		}
+		t.Fatalf("expected incompatible schema, got %v", err)
 	}
-
-	var proxyProtocol, proxyReceive, proxySend, pausePending, resumePending int
-	if err := r.DB().Raw(`SELECT proxy_protocol, proxy_protocol_receive, proxy_protocol_send, pause_pending, resume_pending FROM forward WHERE id = 1`).Row().Scan(&proxyProtocol, &proxyReceive, &proxySend, &pausePending, &resumePending); err != nil {
-		t.Fatalf("query forward defaults: %v", err)
+	check, err := gorm.Open(gsqlite.Open(dbPath), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if proxyProtocol != 0 || proxyReceive != 0 || proxySend != 0 || pausePending != 0 || resumePending != 0 {
-		t.Fatalf("expected default forward columns 0/0/0/0/0, got proxy_protocol=%d receive=%d send=%d pause_pending=%d resume_pending=%d", proxyProtocol, proxyReceive, proxySend, pausePending, resumePending)
+	sqlDB, err := check.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sqlDB.Close()
+	var name string
+	if err := check.Raw("SELECT name FROM forward WHERE id=1").Scan(&name).Error; err != nil || name != "legacy-forward" || check.Migrator().HasColumn(&model.Forward{}, "raw_in_flow") {
+		t.Fatalf("existing data or schema modified: name=%q err=%v", name, err)
 	}
 }
 
@@ -140,6 +136,7 @@ func TestOpenCreatesOnlyCoreSQLiteTables(t *testing.T) {
 		"node_kernel",
 		"node_uninstall",
 		"pending_forward_cleanup",
+		"pending_kernel_settlement",
 		"schema_version",
 		"statistics_flow",
 		"tunnel",
@@ -152,16 +149,14 @@ func TestOpenCreatesOnlyCoreSQLiteTables(t *testing.T) {
 	}
 }
 
-// A panel whose node table predates nft_error (every column but that one)
-// must be able to add a server after upgrading.
-func TestOpenAddsMissingNodeColumnsSoNodesCanBeCreated(t *testing.T) {
-	dbPath := filepath.Join(t.TempDir(), "legacy.db")
+func TestOpenRestartsCurrentSchemaAndRejectsDifferentVersion(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "restart.db")
 	r, err := Open(dbPath)
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
-	if err := r.DB().Exec("ALTER TABLE node DROP COLUMN nft_error").Error; err != nil {
-		t.Fatalf("drop column: %v", err)
+	if !r.DB().Migrator().HasColumn(&model.Node{}, "nft_error") {
+		t.Fatal("new node table missing nft_error")
 	}
 	_ = r.Close()
 
@@ -171,11 +166,20 @@ func TestOpenAddsMissingNodeColumnsSoNodesCanBeCreated(t *testing.T) {
 	}
 	defer r.Close()
 	if !r.DB().Migrator().HasColumn(&model.Node{}, "nft_error") {
-		t.Fatal("node.nft_error was not added back")
+		t.Fatal("restart lost node.nft_error")
 	}
 	if err := r.CreateNode("n1", "secret", "203.0.113.1", "203.0.113.1", nil, "1000-2000", nil, nil, nil, nil, nil,
 		0, 1, "[::]", "[::]", 0, nil); err != nil {
 		t.Fatalf("create node: %v", err)
+	}
+	if err := r.DB().Exec("UPDATE schema_version SET version=?", currentSchemaVersion-1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if other, err := Open(dbPath); !errors.Is(err, ErrIncompatibleSchema) {
+		if other != nil {
+			_ = other.Close()
+		}
+		t.Fatalf("unsupported schema opened: %v", err)
 	}
 }
 
@@ -188,6 +192,12 @@ func TestGetUsedPortsOnNodeAsMapIncludesForwardPorts(t *testing.T) {
 
 	if err := r.DB().Exec(`INSERT INTO forward_port(forward_id, node_id, port) VALUES(1, 9, 44322)`).Error; err != nil {
 		t.Fatalf("seed forward_port: %v", err)
+	}
+	if err := r.DB().Exec("INSERT INTO forward_port(forward_id, node_id, port) VALUES(2, 9, 44322)").Error; err == nil {
+		t.Fatal("two rules claimed the same node and port")
+	}
+	if err := r.DB().Exec("INSERT INTO forward_port(forward_id, node_id, port) VALUES(2, 10, 44322)").Error; err != nil {
+		t.Fatalf("same port on different nodes must be allowed: %v", err)
 	}
 
 	used, err := r.GetUsedPortsOnNodeAsMap(9)

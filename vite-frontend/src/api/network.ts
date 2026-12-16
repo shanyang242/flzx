@@ -1,4 +1,4 @@
-import axios, { AxiosResponse } from "axios";
+import axios from "axios";
 
 import {
   extractApiErrorMessage,
@@ -29,7 +29,7 @@ function getWebViewPanelAddress() {
 
 let baseURL: string = "";
 
-export const reinitializeBaseURL = () => {
+const initializeBaseURL = () => {
   if (isWebViewFunc()) {
     getWebViewPanelAddress();
   } else {
@@ -40,7 +40,7 @@ export const reinitializeBaseURL = () => {
   }
 };
 
-reinitializeBaseURL();
+initializeBaseURL();
 
 interface ApiResponse<T = unknown> {
   code: number;
@@ -89,116 +89,40 @@ function handlePasswordChangeRequired() {
 }
 
 const Network = {
-  get: function <T = unknown>(
-    path: string = "",
+  async post<T = unknown>(
+    path: string,
     data: unknown = {},
     options: RequestOptions = {},
   ): Promise<ApiResponse<T>> {
-    return new Promise(function (resolve) {
-      // 如果baseURL是默认值且是WebView环境，说明没有设置面板地址
-      if (baseURL === "") {
-        resolve({ code: -1, msg: " - 请先设置面板地址", data: null as T });
+    if (!baseURL) {
+      return { code: -1, msg: "请先设置面板地址", data: null as T };
+    }
 
-        return;
+    try {
+      const response = await axios.post<ApiResponse<T>>(path, data, {
+        timeout: options.timeout ?? 30000,
+        headers: {
+          Authorization: getToken(),
+          "Content-Type": "application/json",
+        },
+      });
+
+      if (isTokenExpired(response.data)) {
+        handleTokenExpired();
+      } else if (isPasswordChangeRequired(response.data)) {
+        handlePasswordChangeRequired();
       }
 
-      axios
-        .get(path, {
-          params: data,
-          timeout: options.timeout ?? 30000,
-          headers: {
-            Authorization: getToken(),
-          },
-        })
-        .then(function (response: AxiosResponse<ApiResponse<T>>) {
-          // 检查是否token失效
-          if (isTokenExpired(response.data)) {
-            handleTokenExpired();
-          } else if (isPasswordChangeRequired(response.data)) {
-            handlePasswordChangeRequired();
-          }
+      return response.data;
+    } catch (error) {
+      if (isUnauthorizedError(error)) {
+        handleTokenExpired();
 
-          resolve(response.data);
-        })
-        .catch(function (error: unknown) {
-          const errorMessage = extractApiErrorMessage(error);
-
-          // 检查是否是401错误（token失效）
-          if (isUnauthorizedError(error)) {
-            handleTokenExpired();
-
-            resolve({
-              code: 401,
-              msg: "未登录或token已过期",
-              data: null as T,
-            });
-
-            return;
-          }
-
-          resolve({
-            code: -1,
-            msg: errorMessage,
-            data: null as T,
-          });
-        });
-    });
-  },
-
-  post: function <T = unknown>(
-    path: string = "",
-    data: unknown = {},
-    options: RequestOptions = {},
-  ): Promise<ApiResponse<T>> {
-    return new Promise(function (resolve) {
-      // 如果baseURL是默认值且是WebView环境，说明没有设置面板地址
-      if (baseURL === "") {
-        resolve({ code: -1, msg: " - 请先设置面板地址", data: null as T });
-
-        return;
+        return { code: 401, msg: "未登录或token已过期", data: null as T };
       }
 
-      axios
-        .post(path, data, {
-          timeout: options.timeout ?? 30000,
-          headers: {
-            Authorization: getToken(),
-            "Content-Type": "application/json",
-          },
-        })
-        .then(function (response: AxiosResponse<ApiResponse<T>>) {
-          // 检查是否token失效
-          if (isTokenExpired(response.data)) {
-            handleTokenExpired();
-          } else if (isPasswordChangeRequired(response.data)) {
-            handlePasswordChangeRequired();
-          }
-
-          resolve(response.data);
-        })
-        .catch(function (error: unknown) {
-          const errorMessage = extractApiErrorMessage(error);
-
-          // 检查是否是401错误（token失效）
-          if (isUnauthorizedError(error)) {
-            handleTokenExpired();
-
-            resolve({
-              code: 401,
-              msg: "未登录或token已过期",
-              data: null as T,
-            });
-
-            return;
-          }
-
-          resolve({
-            code: -1,
-            msg: errorMessage,
-            data: null as T,
-          });
-        });
-    });
+      return { code: -1, msg: extractApiErrorMessage(error), data: null as T };
+    }
   },
 };
 

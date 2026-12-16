@@ -14,7 +14,7 @@ RUN apt-get update \
        *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
      esac \
   && mkdir -p /usr/local/share/flzx-agent \
-  && curl -fsSL "https://github.com/zhboner/realm/releases/download/v${REALM_VERSION}/realm-${REALM_ARCH}.tar.gz" -o /tmp/realm.tar.gz \
+  && curl --proto '=https' --proto-redir '=https' -fsSL "https://github.com/zhboner/realm/releases/download/v${REALM_VERSION}/realm-${REALM_ARCH}.tar.gz" -o /tmp/realm.tar.gz \
   && echo "${REALM_SHA256}  /tmp/realm.tar.gz" | sha256sum -c - \
   && tar -xzf /tmp/realm.tar.gz -C /usr/local/share/flzx-agent realm \
   && chmod 755 /usr/local/share/flzx-agent/realm \

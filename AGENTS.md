@@ -70,6 +70,6 @@ FLZX — traffic forwarding panel: Go admin API + SQLite + Vite/React UI + Go ag
 - `vite-frontend` uses `rolldown-vite` (Rust bundler), not standard Vite.
 - `vite.config.ts`: build uses default minify and treeshake, no sourcemaps.
 - The backend image is built from the repo root (`docker build -f go-backend/Dockerfile .`, ignore file `go-backend/Dockerfile.dockerignore`). It builds the Go backend with CGO disabled and persists SQLite under `/app/data`.
-- SQLite: existing `node` / `tunnel` / `forward` tables are not AutoMigrated; `prepareSQLiteLegacyColumns` adds any model field missing from them.
+- SQLite uses `initializeSchema` to create tables on an empty volume. Restarts reuse a matching schema. Incompatible databases are left intact.
 - The release workflow builds `go-agent` with `CGO_ENABLED=0` (no UPX compression) as `flzx-agent-amd64` / `flzx-agent-arm64`.
 - The release also pushes the node agent image `ghcr.io/<owner>/flzx-agent` from `go-agent/docker/` with SHA256-verified `realm` pre-installed under `/etc/flzx-agent/kernels/realm/bin/`. In the container (`FLZX_AGENT_CONTAINER=1`) there is no systemd.

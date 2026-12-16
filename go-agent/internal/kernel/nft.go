@@ -254,29 +254,68 @@ func (n *nftCounters) removeTables() error {
 	return nil
 }
 
+type nftSyncResult struct {
+	flushed      []Counter
+	flushedEpoch string
+	newCounters  []Counter
+}
+
 func (n *nftCounters) sync(ports []Port) ([]Counter, string, error) {
+	res, err := n.syncDetailed(ports, false)
+	return res.flushed, res.flushedEpoch, err
+}
+
+func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSyncResult, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if err := nftAvailable(); err != nil {
 		n.lastErr = nftUnavailableText(err)
 		if errors.Is(err, errNftDenied) {
-			return nil, "", err
+			return nftSyncResult{}, err
 		}
-		return nil, "", fmt.Errorf("未安装 nftables: %w", err)
+		return nftSyncResult{}, fmt.Errorf("未安装 nftables: %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	exists, err := n.tableExists(ctx)
 	if err != nil {
 		n.lastErr = err.Error()
-		return nil, "", err
+		return nftSyncResult{}, err
 	}
 	rules := expandPorts(ports)
 	sig := hashString(nftScript(rules))
 
 	if sig == n.state.Signature && (len(rules) == 0 || exists) {
+		if snapshotCounters && exists && n.state.Epoch != "" {
+			out, readErr := nftRunner(ctx, "", "list", "counters", "table", "inet", nftTable)
+			if readErr != nil {
+				err := fmt.Errorf("读取 nft 计数失败: %w", readErr)
+				n.lastErr = err.Error()
+				return nftSyncResult{}, err
+			}
+			values, parseErr := parseCounterListing(out)
+			if parseErr != nil {
+				n.lastErr = parseErr.Error()
+				return nftSyncResult{}, parseErr
+			}
+			var (
+				flushed      []Counter
+				flushedEpoch string
+			)
+			parsed := countersFromListing(values)
+			if len(parsed) > 0 {
+				n.attachRuleEpochs(parsed)
+				flushed = parsed
+				flushedEpoch = n.state.Epoch
+			}
+			n.lastErr = ""
+			return nftSyncResult{
+				flushed:      flushed,
+				flushedEpoch: flushedEpoch,
+			}, nil
+		}
 		n.lastErr = ""
-		return nil, "", nil
+		return nftSyncResult{}, nil
 	}
 
 	var (
@@ -286,37 +325,48 @@ func (n *nftCounters) sync(ports []Port) ([]Counter, string, error) {
 		flushedEpoch string
 		keepEpoch    bool
 	)
-	if exists && n.state.Epoch != "" {
-		if out, readErr := nftRunner(ctx, "", "list", "counters", "table", "inet", nftTable); readErr == nil {
-			if values, parseErr := parseCounterListing(out); parseErr == nil {
-				preserved = make(map[string]nftCounterValue, len(values))
-				for _, v := range values {
-					if v.table == nftTable {
-						preserved[v.name] = v
-					}
+	if exists {
+		out, readErr := nftRunner(ctx, "", "list", "counters", "table", "inet", nftTable)
+		if readErr != nil {
+			err := fmt.Errorf("读取 nft 计数失败: %w", readErr)
+			n.lastErr = err.Error()
+			return nftSyncResult{}, err
+		}
+		values, parseErr := parseCounterListing(out)
+		if parseErr != nil {
+			n.lastErr = parseErr.Error()
+			return nftSyncResult{}, parseErr
+		}
+		if n.state.Epoch != "" {
+			preserved = make(map[string]nftCounterValue, len(values))
+			for _, v := range values {
+				if v.table == nftTable {
+					preserved[v.name] = v
 				}
-				if parsed, cErr := parseCounters(out); cErr == nil && len(parsed) > 0 {
-					preservedIDs = make(map[int64]bool, len(parsed))
-					for _, c := range parsed {
-						preservedIDs[c.InboundID] = true
-					}
-					n.attachRuleEpochs(parsed)
-					flushed = parsed
-					flushedEpoch = n.state.Epoch
-				}
-				keepEpoch = true
 			}
+			parsed := countersFromListing(values)
+			if len(parsed) > 0 {
+				preservedIDs = make(map[int64]bool, len(parsed))
+				for _, c := range parsed {
+					preservedIDs[c.InboundID] = true
+				}
+				n.attachRuleEpochs(parsed)
+				flushed = parsed
+				flushedEpoch = n.state.Epoch
+			}
+			keepEpoch = true
 		}
 	}
 
 	script := nftScriptWithPreserved(rules, preserved)
 	if _, err := nftRunner(ctx, script, "-f", "-"); err != nil {
 		n.lastErr = err.Error()
-		return nil, "", err
+		return nftSyncResult{}, err
 	}
 	n.lastErr = ""
 	nextEpoch := newEpoch()
 	var nextRuleEpochs map[int64]string
+	var newCounters []Counter
 	if len(rules) == 0 {
 		nextEpoch = ""
 	} else {
@@ -335,12 +385,33 @@ func (n *nftCounters) sync(ports []Port) ([]Counter, string, error) {
 				nextRuleEpochs[r.InboundID] = newEpoch()
 			}
 		}
+		for _, r := range rules {
+			ep := nextRuleEpochs[r.InboundID]
+			for _, dir := range []string{"in", "out"} {
+				if keepEpoch {
+					if _, existed := preserved[r.name(dir)]; existed {
+						continue
+					}
+				}
+				newCounters = append(newCounters, Counter{
+					InboundID: r.InboundID,
+					Proto:     r.Proto,
+					Dir:       dir,
+					Bytes:     0,
+					Epoch:     ep,
+				})
+			}
+		}
 	}
 	n.state = nftState{Signature: sig, Epoch: nextEpoch, RuleEpochs: nextRuleEpochs}
 	if b, err := json.Marshal(n.state); err == nil {
 		_ = writeFileAtomic(n.statePath, b, 0o600)
 	}
-	return flushed, flushedEpoch, nil
+	return nftSyncResult{
+		flushed:      flushed,
+		flushedEpoch: flushedEpoch,
+		newCounters:  newCounters,
+	}, nil
 }
 
 // read returns the current counters together with the epoch they belong to.
@@ -369,6 +440,40 @@ type nftCounterValue struct {
 	bytes       int64
 }
 
+func parseCounterFields(table, counter, trimmed string, fields []string) (nftCounterValue, bool, error) {
+	var packets, bytes int64
+	var hasBytes bool
+	for i := 0; i < len(fields); i++ {
+		switch fields[i] {
+		case "packets":
+			if i+1 >= len(fields) {
+				return nftCounterValue{}, false, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
+			}
+			p, err := strconv.ParseInt(fields[i+1], 10, 64)
+			if err != nil || p < 0 {
+				return nftCounterValue{}, false, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
+			}
+			packets = p
+			i++
+		case "bytes":
+			if i+1 >= len(fields) {
+				return nftCounterValue{}, false, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
+			}
+			b, err := strconv.ParseInt(fields[i+1], 10, 64)
+			if err != nil || b < 0 {
+				return nftCounterValue{}, false, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
+			}
+			bytes = b
+			hasBytes = true
+			i++
+		}
+	}
+	if !hasBytes {
+		return nftCounterValue{}, false, nil
+	}
+	return nftCounterValue{table: table, name: counter, packets: packets, bytes: bytes}, true, nil
+}
+
 // parseCounterListing reads `nft list counters` text:
 //
 //	table inet flzx_kernel {
@@ -379,48 +484,108 @@ type nftCounterValue struct {
 func parseCounterListing(raw []byte) ([]nftCounterValue, error) {
 	var values []nftCounterValue
 	var table, counter string
+	var inTable, inCounter, counterDone bool
 	for _, line := range strings.Split(string(raw), "\n") {
-		fields := strings.Fields(line)
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		fields := strings.Fields(trimmed)
 		switch {
-		case len(fields) == 0:
-		case fields[0] == "table" && len(fields) >= 3:
-			table, counter = strings.Trim(fields[2], `"`), ""
+		case fields[0] == "table" && len(fields) >= 4:
+			if inCounter || inTable {
+				return nil, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
+			}
+			name := strings.Trim(fields[2], `"`)
+			last := fields[len(fields)-1]
+			if last == "{}" || (len(fields) >= 5 && fields[len(fields)-2] == "{" && last == "}") {
+				continue
+			}
+			if last != "{" {
+				return nil, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
+			}
+			table = name
+			inTable = true
 		case fields[0] == "counter" && len(fields) >= 2 && fields[1] != "{":
+			if !inTable || inCounter {
+				return nil, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
+			}
 			counter = strings.Trim(fields[1], `"`)
-		case fields[0] == "}":
-			counter = ""
-		case counter != "":
-			var packets, bytes int64
-			var hasBytes bool
-			for i := 0; i+1 < len(fields); i++ {
-				switch fields[i] {
-				case "packets":
-					if p, err := strconv.ParseInt(fields[i+1], 10, 64); err == nil && p >= 0 {
-						packets = p
+			last := fields[len(fields)-1]
+			if len(fields) == 3 && last == "{" {
+				inCounter = true
+				counterDone = false
+				continue
+			}
+			if len(fields) > 3 && fields[2] == "{" {
+				val, ok, err := parseCounterFields(table, counter, trimmed, fields[3:])
+				if err != nil {
+					return nil, err
+				}
+				if ok {
+					values = append(values, val)
+					if last == "}" {
+						counter = ""
+					} else {
+						inCounter = true
+						counterDone = true
 					}
-				case "bytes":
-					b, err := strconv.ParseInt(fields[i+1], 10, 64)
-					if err != nil {
-						return nil, fmt.Errorf("解析 nft 计数失败: %q", strings.TrimSpace(line))
-					}
-					bytes = b
-					hasBytes = true
+					continue
+				}
+				if last != "}" {
+					inCounter = true
+					counterDone = false
+					continue
 				}
 			}
-			if hasBytes {
-				values = append(values, nftCounterValue{table: table, name: counter, packets: packets, bytes: bytes})
+			return nil, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
+		case fields[0] == "}" && len(fields) == 1:
+			if inCounter {
+				if !counterDone {
+					return nil, fmt.Errorf("解析 nft 计数失败: 计数器 %q 缺少数值", counter)
+				}
+				inCounter = false
 				counter = ""
+				counterDone = false
+			} else if inTable {
+				inTable = false
+				table = ""
+			} else {
+				return nil, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
 			}
+		case inCounter:
+			if fields[0] == "comment" {
+				continue
+			}
+			if counterDone {
+				return nil, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
+			}
+			val, ok, err := parseCounterFields(table, counter, trimmed, fields)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
+			}
+			values = append(values, val)
+			if fields[len(fields)-1] == "}" {
+				inCounter = false
+				counter = ""
+				counterDone = false
+			} else {
+				counterDone = true
+			}
+		default:
+			return nil, fmt.Errorf("解析 nft 计数失败: %q", trimmed)
 		}
+	}
+	if inCounter || inTable {
+		return nil, fmt.Errorf("解析 nft 计数失败: 输出不完整")
 	}
 	return values, nil
 }
 
-func parseCounters(raw []byte) ([]Counter, error) {
-	values, err := parseCounterListing(raw)
-	if err != nil {
-		return nil, err
-	}
+func countersFromListing(values []nftCounterValue) []Counter {
 	var counters []Counter
 	for _, c := range values {
 		if c.table != nftTable {
@@ -436,7 +601,15 @@ func parseCounters(raw []byte) ([]Counter, error) {
 		}
 		counters = append(counters, Counter{InboundID: id, Proto: parts[2], Dir: parts[0], Bytes: c.bytes})
 	}
-	return counters, nil
+	return counters
+}
+
+func parseCounters(raw []byte) ([]Counter, error) {
+	values, err := parseCounterListing(raw)
+	if err != nil {
+		return nil, err
+	}
+	return countersFromListing(values), nil
 }
 
 func newEpoch() string {

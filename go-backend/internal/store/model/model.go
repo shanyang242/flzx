@@ -53,6 +53,8 @@ type Forward struct {
 	Strategy             string `gorm:"type:varchar(100);not null;default:'round'"`
 	InFlow               int64  `gorm:"not null;default:0"`
 	OutFlow              int64  `gorm:"column:out_flow;not null;default:0"`
+	RawInFlow            int64  `gorm:"column:raw_in_flow;not null;default:0"`
+	RawOutFlow           int64  `gorm:"column:raw_out_flow;not null;default:0"`
 	CreatedTime          int64  `gorm:"column:created_time;not null"`
 	UpdatedTime          int64  `gorm:"column:updated_time;not null"`
 	Status               int    `gorm:"not null"`
@@ -73,15 +75,33 @@ type PendingForwardCleanup struct {
 	ID        int64 `gorm:"primaryKey;autoIncrement"`
 	NodeID    int64 `gorm:"index;not null"`
 	ForwardID int64
+	// Preserve prior ownership until the node confirms a migration or
+	// removal and its final counters have been committed.
+	PreviousUserID       int64
+	PreviousUserTunnelID int64
+	PreviousTunnelID     int64
+	PreviousTrafficRatio float64
+	PreviousTunnelFlow   int64
 }
 
 func (PendingForwardCleanup) TableName() string { return "pending_forward_cleanup" }
 
+// PendingKernelSettlement is an immutable receipt from a successful kernel
+// apply. The ledger transaction consumes it together with the counter states.
+type PendingKernelSettlement struct {
+	ID         int64  `gorm:"primaryKey;autoIncrement"`
+	NodeID     int64  `gorm:"not null;index"`
+	ReceivedAt int64  `gorm:"not null"`
+	Payload    []byte `gorm:"not null"`
+}
+
+func (PendingKernelSettlement) TableName() string { return "pending_kernel_settlement" }
+
 type ForwardPort struct {
 	ID        int64          `gorm:"primaryKey;autoIncrement"`
 	ForwardID int64          `gorm:"column:forward_id;not null;index"`
-	NodeID    int64          `gorm:"column:node_id;not null;index"`
-	Port      int            `gorm:"not null"`
+	NodeID    int64          `gorm:"column:node_id;not null;uniqueIndex:idx_forward_listener"`
+	Port      int            `gorm:"not null;uniqueIndex:idx_forward_listener"`
 	InIP      sql.NullString `gorm:"column:in_ip;type:text"`
 }
 

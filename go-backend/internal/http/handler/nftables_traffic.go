@@ -37,34 +37,6 @@ type nftCounterStateKey struct {
 	direction string
 }
 
-// accountForwardCounterSamples turns per-forward byte counters (realm ports)
-// into forward traffic, quota usage and flow policies.
-// hashes identify each forward's counter generation: a change restarts it.
-func (h *Handler) accountForwardCounterSamples(nodeID int64, samples []forwardCounterSample, hashes map[int64]string, now time.Time) {
-	seq, err := h.repo.NextCounterSnapshot(nodeID, "forward")
-	if err != nil {
-		log.Printf("counter sequence failed: %v", err)
-		return
-	}
-	h.accountForwardCounterSamplesOrdered(nodeID, samples, hashes, now, "forward", seq, "")
-}
-
-func (h *Handler) accountForwardCounterSamplesOrdered(nodeID int64, samples []forwardCounterSample, hashes map[int64]string, now time.Time, source string, sequence int64, epoch string) {
-	var batch flowUploadBatch
-	applied, err := h.repo.ApplyCounterSnapshot(nodeID, source, sequence, epoch, func(tx *repo.Repository) error {
-		var err error
-		batch, err = (&Handler{repo: tx}).accountForwardCounterSamplesTx(nodeID, samples, hashes, now)
-		return err
-	})
-	if err != nil {
-		log.Printf("counter accounting failed node_id=%d err=%v", nodeID, err)
-		return
-	}
-	if applied {
-		h.enforceFlowUploadBatch(nodeID, batch)
-	}
-}
-
 func (h *Handler) accountForwardCounterSamplesTx(nodeID int64, samples []forwardCounterSample, hashes map[int64]string, now time.Time) (flowUploadBatch, error) {
 	oldStates, err := h.repo.GetNftCounterStatesByNode(nodeID)
 	if err != nil {
@@ -88,7 +60,7 @@ func (h *Handler) accountForwardCounterSamplesTx(nodeID int64, samples []forward
 		}
 	}
 	if len(deltas) != 0 {
-		metas, err = h.repo.GetFlowUploadForwardMetas(forwardIDs)
+		metas, err = h.repo.NodeAccountingMetas(nodeID, forwardIDs)
 		if err != nil {
 			log.Printf("forward counter accounting failed op=load_flow_metas node_id=%d err=%v", nodeID, err)
 			return flowUploadBatch{}, err
@@ -321,6 +293,8 @@ func buildNftFlowUploadBatch(deltas []nftTrafficDelta, metas map[int64]repo.Flow
 			UserTunnelID: meta.UserTunnelID,
 			InFlow:       billedIn,
 			OutFlow:      billedOut,
+			RawInFlow:    raw.bytesIn,
+			RawOutFlow:   raw.bytesOut,
 		})
 	}
 	return batch

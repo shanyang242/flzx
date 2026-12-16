@@ -1,80 +1,21 @@
-import { getConfigByName, getConfigs, getPublicConfigByName } from "@/api";
-import { isAdmin, isLoggedIn } from "@/utils/auth";
-import { getRequirePasswordChange } from "@/utils/session";
+import {
+  CACHE_PREFIX,
+  PUBLIC_BRAND_CONFIG_KEYS,
+  purgePrivateConfigCache,
+  shouldPersistConfigKey,
+} from "./public-cache";
+
+import { getPublicConfigByName } from "@/api";
 
 export type SiteConfig = typeof siteConfig;
 
 // 缓存相关常量
-const CACHE_PREFIX = "vite_config_";
 const VERSION = import.meta.env.VITE_APP_VERSION || "dev";
 const APP_VERSION = VERSION;
 const DEFAULT_FAVICON = `${import.meta.env.BASE_URL}favicon.ico`;
 const FAVICON_LINK_ID = "app-favicon";
-const PUBLIC_BRAND_CONFIG_KEYS = [
-  "app_name",
-  "app_logo",
-  "app_favicon",
-  "app_bg_image",
-  "app_bg_image_light",
-  "app_bg_image_dark",
-  "hide_footer_brand",
-] as const;
-const SENSITIVE_CONFIG_KEYS = new Set([
-  "jwt_secret",
-  "cloudflare_secret_key",
-]);
 const GITHUB_REPO =
   import.meta.env.VITE_GITHUB_REPO || "https://github.com/shanyang242/flzx";
-
-const shouldPersistConfigKey = (key: string) => {
-  return !SENSITIVE_CONFIG_KEYS.has(key.trim().toLowerCase());
-};
-
-const purgeSensitiveConfigCache = () => {
-  SENSITIVE_CONFIG_KEYS.forEach((key) => {
-    localStorage.removeItem(CACHE_PREFIX + key);
-  });
-};
-
-const readCachedConfigs = (keys: readonly string[]) => {
-  const cachedConfigs: Record<string, string> = {};
-  let hasCachedData = false;
-
-  keys.forEach((key) => {
-    const cachedValue = configCache.get(key);
-
-    if (cachedValue !== null) {
-      cachedConfigs[key] = cachedValue;
-      hasCachedData = true;
-    }
-  });
-
-  return { cachedConfigs, hasCachedData };
-};
-
-const readAllCachedSafeConfigs = () => {
-  const cachedConfigs: Record<string, string> = {};
-
-  Object.keys(localStorage).forEach((storageKey) => {
-    if (!storageKey.startsWith(CACHE_PREFIX)) {
-      return;
-    }
-
-    const key = storageKey.slice(CACHE_PREFIX.length).trim().toLowerCase();
-
-    if (!key || SENSITIVE_CONFIG_KEYS.has(key)) {
-      return;
-    }
-
-    const value = localStorage.getItem(storageKey);
-
-    if (value !== null) {
-      cachedConfigs[key] = value;
-    }
-  });
-
-  return cachedConfigs;
-};
 
 const fetchPublicBrandConfigs = async (): Promise<Record<string, string>> => {
   const publicConfigMap: Record<string, string> = {};
@@ -119,7 +60,7 @@ const getInitialConfig = () => {
     };
   }
 
-  purgeSensitiveConfigCache();
+  purgePrivateConfigCache();
 
   const cachedAppName = localStorage.getItem(CACHE_PREFIX + "app_name");
   const cachedAppLogo = localStorage.getItem(CACHE_PREFIX + "app_logo") || "";
@@ -169,6 +110,8 @@ export const siteConfig = getInitialConfig();
 export const configCache = {
   // 获取缓存的配置
   get: (key: string): string | null => {
+    if (!shouldPersistConfigKey(key)) return null;
+
     const cacheKey = CACHE_PREFIX + key;
 
     return localStorage.getItem(cacheKey);
@@ -195,18 +138,6 @@ export const configCache = {
 
     localStorage.removeItem(cacheKey);
   },
-
-  // 清空所有配置缓存
-  clear: (): void => {
-    // 获取所有localStorage的key
-    const keys = Object.keys(localStorage);
-
-    keys.forEach((key) => {
-      if (key.startsWith(CACHE_PREFIX)) {
-        localStorage.removeItem(key);
-      }
-    });
-  },
 };
 
 // 获取单个配置（优先从缓存）
@@ -217,7 +148,9 @@ export const getCachedConfig = async (key: string): Promise<string | null> => {
     return cachedValue;
   }
 
-  const response = await getConfigByName(key);
+  if (!shouldPersistConfigKey(key)) return null;
+
+  const response = await getPublicConfigByName(key);
 
   if (
     response.code === 0 &&
@@ -226,9 +159,7 @@ export const getCachedConfig = async (key: string): Promise<string | null> => {
   ) {
     const value = response.data.value;
 
-    if (shouldPersistConfigKey(key)) {
-      configCache.set(key, value);
-    }
+    configCache.set(key, value);
 
     return value;
   }
@@ -236,70 +167,17 @@ export const getCachedConfig = async (key: string): Promise<string | null> => {
   return null;
 };
 
-// 获取所有配置（优先从缓存）
+// Public branding should never require downloading the admin settings.
 export const getCachedConfigs = async (): Promise<Record<string, string>> => {
-  const {
-    cachedConfigs: publicCachedConfigs,
-    hasCachedData: hasPublicCachedData,
-  } = readCachedConfigs(PUBLIC_BRAND_CONFIG_KEYS);
+  const cached: Record<string, string> = {};
 
-  if (!isLoggedIn() || !isAdmin() || getRequirePasswordChange()) {
-    const publicConfigs = await fetchPublicBrandConfigs();
+  for (const key of PUBLIC_BRAND_CONFIG_KEYS) {
+    const value = configCache.get(key);
 
-    if (Object.keys(publicConfigs).length > 0) {
-      return { ...publicCachedConfigs, ...publicConfigs };
-    }
-
-    return publicCachedConfigs;
+    if (value !== null) cached[key] = value;
   }
 
-  const cachedConfigs = readAllCachedSafeConfigs();
-  const hasCachedData = Object.keys(cachedConfigs).length > 0;
-
-  // 从API获取最新配置
-  try {
-    const response = await getConfigs();
-
-    if (response.code === 0 && response.data) {
-      const configs = response.data;
-
-      // 仅将安全配置存入缓存，敏感项会从 localStorage 中移除
-      Object.entries(configs).forEach(([key, value]) => {
-        const normalizedKey = key.trim().toLowerCase();
-
-        if (SENSITIVE_CONFIG_KEYS.has(normalizedKey)) {
-          configCache.remove(normalizedKey);
-
-          return;
-        }
-
-        if (shouldPersistConfigKey(normalizedKey)) {
-          configCache.set(normalizedKey, value as string);
-        }
-      });
-
-      return configs;
-    }
-
-    if (hasCachedData) {
-      return cachedConfigs;
-    }
-
-    const publicConfigs = await fetchPublicBrandConfigs();
-
-    return { ...publicCachedConfigs, ...publicConfigs };
-  } catch {
-    // API失败时返回缓存的数据
-    if (hasCachedData) {
-      return cachedConfigs;
-    }
-
-    const publicConfigs = await fetchPublicBrandConfigs();
-
-    return hasPublicCachedData
-      ? { ...publicCachedConfigs, ...publicConfigs }
-      : publicConfigs;
-  }
+  return { ...cached, ...(await fetchPublicBrandConfigs()) };
 };
 
 const updateDocumentFavicon = (faviconUrl: string) => {
@@ -357,17 +235,7 @@ export const updateSiteConfig = async (configMap?: Record<string, string>) => {
   const resolvedConfigMap = configMap ?? (await getCachedConfigs());
 
   Object.entries(resolvedConfigMap).forEach(([key, value]) => {
-    const normalizedKey = key.trim().toLowerCase();
-
-    if (SENSITIVE_CONFIG_KEYS.has(normalizedKey)) {
-      configCache.remove(normalizedKey);
-
-      return;
-    }
-
-    if (shouldPersistConfigKey(normalizedKey)) {
-      configCache.set(normalizedKey, String(value));
-    }
+    configCache.set(key, String(value));
   });
 
   const hasAppName = Object.prototype.hasOwnProperty.call(
@@ -432,17 +300,6 @@ export const updateSiteConfig = async (configMap?: Record<string, string>) => {
     window.dispatchEvent(new Event("site-config-updated"));
   }
   updateDocumentFavicon(siteConfig.app_favicon);
-};
-
-// 清除配置缓存的工具函数（用于需要强制重拉配置的场景）
-export const clearConfigCache = (keys?: string[]) => {
-  if (keys && keys.length > 0) {
-    // 删除指定的配置缓存
-    keys.forEach((key) => configCache.remove(key));
-  } else {
-    // 清空所有配置缓存
-    configCache.clear();
-  }
 };
 
 // 在页面加载时异步更新配置（如果有更新的话）

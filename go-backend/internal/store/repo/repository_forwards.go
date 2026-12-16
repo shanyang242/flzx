@@ -31,6 +31,8 @@ func (r *Repository) ListForwards(userID int64) ([]map[string]interface{}, error
 		Strategy             string
 		InFlow               int64
 		OutFlow              int64
+		RawInFlow            int64
+		RawOutFlow           int64
 		CreatedTime          int64
 		UpdatedTime          int64
 		Status               int
@@ -46,8 +48,9 @@ func (r *Repository) ListForwards(userID int64) ([]map[string]interface{}, error
 		query = query.Where("forward.user_id = ?", userID)
 	}
 	err := query.
-		Select("forward.id, forward.user_id, forward.user_name, forward.name, forward.tunnel_id, COALESCE(tunnel.name, '') AS tunnel_name, COALESCE(tunnel.ip_preference, '') AS ip_preference, COALESCE(tunnel.traffic_ratio, 1.0) AS traffic_ratio, forward.remote_addr, COALESCE(forward.strategy, 'round') AS strategy, forward.in_flow, forward.out_flow, forward.created_time, forward.updated_time, forward.status, forward.inx, forward.proxy_protocol, forward.proxy_protocol_receive, forward.proxy_protocol_send").
+		Select(`forward.id, forward.user_id, COALESCE(NULLIF("user"."user", ''), forward.user_name) AS user_name, forward.name, forward.tunnel_id, COALESCE(tunnel.name, '') AS tunnel_name, COALESCE(tunnel.ip_preference, '') AS ip_preference, COALESCE(tunnel.traffic_ratio, 1.0) AS traffic_ratio, forward.remote_addr, COALESCE(forward.strategy, 'round') AS strategy, forward.in_flow, forward.out_flow, forward.raw_in_flow, forward.raw_out_flow, forward.created_time, forward.updated_time, forward.status, forward.inx, forward.proxy_protocol, forward.proxy_protocol_receive, forward.proxy_protocol_send`).
 		Joins("LEFT JOIN tunnel ON tunnel.id = forward.tunnel_id").
+		Joins(`LEFT JOIN "user" ON "user".id = forward.user_id`).
 		Order("forward.inx ASC, forward.id ASC").
 		Find(&rows).Error
 	if err != nil {
@@ -73,6 +76,7 @@ func (r *Repository) ListForwards(userID int64) ([]map[string]interface{}, error
 			"inIp":               nullableForwardIngress(inIP), "inPort": nullableInt64(inPort),
 			"remoteAddr": row.RemoteAddr, "strategy": row.Strategy,
 			"inFlow": row.InFlow, "outFlow": row.OutFlow,
+			"rawInFlow": row.RawInFlow, "rawOutFlow": row.RawOutFlow,
 			"createdTime": row.CreatedTime, "updatedTime": row.UpdatedTime, "status": row.Status, "inx": int64(row.Inx),
 			"proxyProtocol":        row.ProxyProtocol,
 			"proxyProtocolReceive": proxyProtocolReceive,

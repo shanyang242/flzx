@@ -380,60 +380,6 @@ func (h *Handler) syncRealmForwardControlNodes(forward *forwardRecord, action fo
 	return rollbackNodes, errors.Join(failures...)
 }
 
-// accountRealmCounters commits counter deltas to the database without running
-// quota enforcement (safe when called under quotaControlMu or kernel apply locks).
-func (h *Handler) accountRealmCounters(nodeID int64, epoch string, counters []agentKernelCounter, now time.Time) (flowUploadBatch, bool) {
-	sequence, err := h.repo.NextCounterSnapshot(nodeID, "kernel")
-	if err != nil {
-		return flowUploadBatch{}, false
-	}
-	var batch flowUploadBatch
-	applied, err := h.repo.ApplyCounterSnapshot(nodeID, "kernel", sequence, epoch, func(tx *repo.Repository) error {
-		var err error
-		batch, err = (&Handler{repo: tx}).applyRealmCountersTx(nodeID, epoch, counters, now)
-		return err
-	})
-	if err != nil {
-		log.Printf("realm accounting failed: %v", err)
-		return flowUploadBatch{}, false
-	}
-	return batch, applied
-}
-
-// commitKernelApplyCounters atomically accounts any flushed pre-rebuild counters
-// and resets baseline rows for forwards removed from the node's active port set.
-func (h *Handler) commitKernelApplyCounters(nodeID int64, activeForwardIDs []int64, flushedEpoch string, flushedCounters []agentKernelCounter, now time.Time) (flowUploadBatch, bool) {
-	sequence, err := h.repo.NextCounterSnapshot(nodeID, "kernel")
-	if err != nil {
-		log.Printf("realm counter sequence failed node_id=%d err=%v", nodeID, err)
-		return flowUploadBatch{}, false
-	}
-	var batch flowUploadBatch
-	epoch := strings.TrimSpace(flushedEpoch)
-	applied, err := h.repo.ApplyCounterSnapshot(nodeID, "kernel", sequence, epoch, func(tx *repo.Repository) error {
-		if len(flushedCounters) > 0 && epoch != "" {
-			var err error
-			batch, err = (&Handler{repo: tx}).applyRealmCountersTx(nodeID, epoch, flushedCounters, now)
-			if err != nil {
-				return err
-			}
-		}
-		return tx.ResetRemovedNftCounterStates(nodeID, activeForwardIDs, now.UnixMilli())
-	})
-	if err != nil {
-		log.Printf("realm post-apply counter commit failed node_id=%d err=%v", nodeID, err)
-		return flowUploadBatch{}, false
-	}
-	return batch, applied
-}
-
-// applyRealmCounters credits realm forwards with the traffic the agent
-// counted on their ports, the same way nftables forwards are accounted.
-func (h *Handler) applyRealmCounters(nodeID int64, epoch string, counters []agentKernelCounter, now time.Time) {
-	if batch, applied := h.accountRealmCounters(nodeID, epoch, counters, now); applied {
-		h.enforceFlowUploadBatch(nodeID, batch)
-	}
-}
 func (h *Handler) applyRealmCountersTx(nodeID int64, epoch string, counters []agentKernelCounter, now time.Time) (flowUploadBatch, error) {
 	samples := make([]forwardCounterSample, 0, len(counters))
 	hashes := map[int64]string{}

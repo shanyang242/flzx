@@ -86,7 +86,6 @@ type Server struct {
 	mu      sync.RWMutex
 	admins  map[*adminSession]struct{}
 	nodes   map[int64]*nodeSession
-	byConn  map[*websocket.Conn]*nodeSession
 	pending map[string]pendingRequest
 	// lastMetric holds each online node's latest broadcast metric message, so
 	// a page that connects between agent reports shows metrics right away
@@ -169,7 +168,6 @@ func NewServer(repo *repo.Repository, jwtSecret string) *Server {
 		},
 		admins:     make(map[*adminSession]struct{}),
 		nodes:      make(map[int64]*nodeSession),
-		byConn:     make(map[*websocket.Conn]*nodeSession),
 		pending:    make(map[string]pendingRequest),
 		lastMetric: make(map[int64]string),
 	}
@@ -332,7 +330,6 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	s.mu.Lock()
 	if old, ok := s.nodes[nodeID]; ok {
 		_ = old.conn.conn.Close()
-		delete(s.byConn, old.conn.conn)
 	}
 	// 初始化 AES 加密器并缓存（仅创建一次）
 	var nodeCrypto *security.AESCrypto
@@ -341,7 +338,6 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	}
 	ns := &nodeSession{nodeID: nodeID, secret: secret, conn: cw, crypto: nodeCrypto}
 	s.nodes[nodeID] = ns
-	s.byConn[conn] = ns
 	s.mu.Unlock()
 
 	_ = s.repo.UpdateNodeOnline(nodeID, 1, version)
@@ -363,7 +359,6 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 			delete(s.nodes, nodeID)
 			needOfflineBroadcast = true
 		}
-		delete(s.byConn, conn)
 		if needOfflineBroadcast {
 			delete(s.lastMetric, nodeID)
 		}

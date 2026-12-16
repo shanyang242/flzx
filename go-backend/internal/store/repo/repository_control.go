@@ -164,19 +164,26 @@ func (r *Repository) ListChainTunnelsByTunnel(tunnelID int64) ([]model.ChainTunn
 	return rows, nil
 }
 
-func (r *Repository) HasOtherForwardOnNodePort(nodeID int64, port int, currentForwardID int64) (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("repository not initialized")
+func hasOtherForwardOnNodePortTx(tx *gorm.DB, nodeID int64, port int, currentForwardID int64) (bool, error) {
+	if tx == nil {
+		return false, errors.New("database unavailable")
 	}
 	if nodeID <= 0 || port <= 0 {
 		return false, nil
 	}
 	var count int64
-	err := r.db.Model(&model.ForwardPort{}).
+	err := tx.Model(&model.ForwardPort{}).
 		Where("node_id = ? AND port = ? AND forward_id <> ?", nodeID, port, currentForwardID).
 		Limit(1).
 		Count(&count).Error
 	return count > 0, err
+}
+
+func (r *Repository) HasOtherForwardOnNodePort(nodeID int64, port int, currentForwardID int64) (bool, error) {
+	if r == nil || r.db == nil {
+		return false, errors.New("repository not initialized")
+	}
+	return hasOtherForwardOnNodePortTx(r.db, nodeID, port, currentForwardID)
 }
 
 func (r *Repository) GetNodeRecord(nodeID int64) (*model.NodeRecord, error) {

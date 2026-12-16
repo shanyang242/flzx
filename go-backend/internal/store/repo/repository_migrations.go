@@ -2,121 +2,59 @@ package repo
 
 import (
 	"errors"
-	"fmt"
-	"strings"
+
+	"go-backend/internal/store/model"
 
 	"gorm.io/gorm"
-
-	"go-backend/internal/security"
-	"go-backend/internal/store/model"
 )
 
-// prepareSQLiteLegacyColumns adds any model column missing from existing
-// node, tunnel, and forward tables (autoMigrateModels skips them once created).
-func prepareSQLiteLegacyColumns(db *gorm.DB) error {
-	if db == nil {
-		return nil
-	}
-	m := db.Migrator()
+// Only fresh installations and restarts of this schema are supported.
+const currentSchemaVersion = 11
 
-	for _, t := range []struct {
-		name  string
-		model interface{}
-	}{
-		{"node", &model.Node{}},
-		{"tunnel", &model.Tunnel{}},
-		{"forward", &model.Forward{}},
-	} {
-		if !m.HasTable(t.model) {
-			continue
-		}
-		stmt := &gorm.Statement{DB: db}
-		if err := stmt.Parse(t.model); err != nil {
-			return fmt.Errorf("parse %s model: %w", t.name, err)
-		}
-		for _, field := range stmt.Schema.Fields {
-			if field.DBName == "" || field.PrimaryKey || m.HasColumn(t.model, field.DBName) {
-				continue
+var ErrIncompatibleSchema = errors.New("数据库版本不兼容，请指定新的空数据卷或使用本版备份，原数据已保留")
+
+func initializeSchema(db *gorm.DB) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		if tx.Migrator().HasTable(&model.SchemaVersion{}) {
+			var schema model.SchemaVersion
+			if err := tx.Take(&schema).Error; err != nil {
+				return err
 			}
-			if err := m.AddColumn(t.model, field.Name); err != nil {
-				return fmt.Errorf("add %s.%s: %w", t.name, field.DBName, err)
+			if schema.Version != currentSchemaVersion {
+				return ErrIncompatibleSchema
 			}
+			return nil
 		}
-	}
 
-	return nil
-}
-
-const currentSchemaVersion = 10
-
-func getSchemaVersion(db *gorm.DB) int {
-	var v model.SchemaVersion
-	if err := db.First(&v).Error; err != nil {
-		db.Create(&model.SchemaVersion{Version: 0})
-		return 0
-	}
-	return v.Version
-}
-
-func setSchemaVersion(db *gorm.DB, ver int) {
-	db.Model(&model.SchemaVersion{}).Where("1=1").Update("version", ver)
-}
-
-func migrateSchema(db *gorm.DB) error {
-	if db == nil {
-		return errors.New("nil db")
-	}
-
-	ver := getSchemaVersion(db)
-	if ver >= currentSchemaVersion {
-		return nil
-	}
-
-	normalizeStrategy := func(modelRef interface{}, table, defaultValue string) error {
-		result := db.Model(modelRef).Where("strategy IS NULL").Update("strategy", defaultValue)
-		if result.Error != nil {
-			msg := strings.ToLower(result.Error.Error())
-			if strings.Contains(msg, "no such table") {
-				return nil
-			}
-			return fmt.Errorf("normalize %s.strategy: %w", table, result.Error)
+		var count int64
+		if err := tx.Raw("SELECT count(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").Scan(&count).Error; err != nil {
+			return err
 		}
-		return nil
-	}
-
-	if err := normalizeStrategy(&model.Forward{}, "forward", "round"); err != nil {
-		return err
-	}
-	if err := normalizeStrategy(&model.ChainTunnel{}, "chain_tunnel", "round"); err != nil {
-		return err
-	}
-	if err := enforceDefaultAdminPasswordChange(db); err != nil {
-		return err
-	}
-
-	setSchemaVersion(db, currentSchemaVersion)
-	return nil
-}
-
-func enforceDefaultAdminPasswordChange(db *gorm.DB) error {
-	if !db.Migrator().HasTable(&model.User{}) {
-		return nil
-	}
-	var admin model.User
-	err := db.Where("id = ? AND role_id = 0", 1).First(&admin).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read default admin for password policy migration: %w", err)
-	}
-	if admin.MustChangePassword != 0 {
-		return nil
-	}
-	if security.VerifyPassword(admin.Pwd, "admin_user") || admin.User == "admin_user" {
-		if err := db.Model(&model.User{}).Where("id = ?", admin.ID).Update("must_change_password", 1).Error; err != nil {
-			return fmt.Errorf("mark default admin must_change_password: %w", err)
+		if count != 0 {
+			return ErrIncompatibleSchema
 		}
-	}
-	return nil
+
+		if err := tx.AutoMigrate(
+			&model.User{},
+			&model.Forward{},
+			&model.ForwardPort{},
+			&model.PendingForwardCleanup{},
+			&model.PendingKernelSettlement{},
+			&model.Node{},
+			&model.NodeUninstall{},
+			&model.NftCounterState{},
+			&model.StatisticsFlow{},
+			&model.Tunnel{},
+			&model.ChainTunnel{},
+			&model.UserTunnel{},
+			&model.ViteConfig{},
+			&model.SchemaVersion{},
+			&model.NodeKernel{},
+			&model.CounterStream{},
+			&model.CounterEpoch{},
+		); err != nil {
+			return err
+		}
+		return tx.Create(&model.SchemaVersion{Version: currentSchemaVersion}).Error
+	})
 }

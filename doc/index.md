@@ -4,7 +4,7 @@ layout: home
 hero:
   name: FLZX
   text: 轻量多用户流量转发面板
-  tagline: FLZX 0.0.3 使用 Realm 管理 TCP 与 UDP 转发，支持多入口、流量统计和用户配额。
+  tagline: 集中管理 Realm 转发节点，查看 TCP 与 UDP 流量，为用户分配隧道与配额。
   actions:
     - theme: brand
       text: 快速上手

@@ -14,7 +14,7 @@ import {
 } from "@/api/error-message";
 
 export interface ForwardBatchActionOutcome {
-  toastVariant: "success" | "error";
+  toastVariant: "success" | "error" | "pending";
   toastMessage: string;
   shouldRefresh: boolean;
   resultTitle?: string;
@@ -33,6 +33,8 @@ const normalizeBatchResult = (value: unknown): BatchOperationResult => {
   return {
     successCount: Number(raw.successCount ?? 0),
     failCount: Number(raw.failCount ?? 0),
+    pendingCount: Number(raw.pendingCount ?? 0),
+    warnings: Array.isArray(raw.warnings) ? raw.warnings : [],
     failures: extractBatchFailures(raw),
   };
 };
@@ -49,6 +51,18 @@ const buildBatchToast = (
   | "resultSummary"
   | "failureDetails"
 > => {
+  const pending = result.pendingCount ?? 0;
+  const summary = `成功 ${result.successCount} 项，待同步 ${pending} 项，失败 ${result.failCount} 项`;
+
+  if (result.failCount === 0 && pending > 0) {
+    return {
+      toastVariant: "pending",
+      toastMessage: [summary, result.warnings?.[0]].filter(Boolean).join("\n"),
+      resultTitle,
+      resultSummary: summary,
+    };
+  }
+
   if (result.failCount === 0) {
     return {
       toastVariant: "success",
@@ -61,12 +75,9 @@ const buildBatchToast = (
 
   return {
     toastVariant: "error",
-    toastMessage: buildBatchFailureMessage(
-      result,
-      `成功 ${result.successCount} 项，失败 ${result.failCount} 项`,
-    ),
+    toastMessage: buildBatchFailureMessage(result, summary),
     resultTitle,
-    resultSummary: `成功 ${result.successCount} 项，失败 ${result.failCount} 项`,
+    resultSummary: summary,
     failureDetails: result.failures || [],
   };
 };
@@ -173,7 +184,7 @@ export const executeForwardBatchRedeploy = async (
       ),
       shouldRefresh: true,
       progressPercent: 100,
-      progressLabel: `重新下发完成：成功 ${summary.successCount} 项`,
+      progressLabel: "正在刷新规则列表...",
     };
   } catch (error) {
     return {
@@ -212,7 +223,7 @@ export const executeForwardBatchChangeTunnel = async (
       ),
       shouldRefresh: true,
       progressPercent: 100,
-      progressLabel: `批量换隧道完成：成功 ${summary.successCount} 项`,
+      progressLabel: "正在刷新规则列表...",
       closeChangeTunnelModal: true,
       resetTargetTunnel: true,
     };

@@ -1,13 +1,15 @@
 package repo
 
 import (
+	"errors"
+
 	"gorm.io/gorm"
 
 	"go-backend/internal/store/model"
 )
 
-// queueForwardCleanupTx records nodes whose realm configuration needs re-syncing
-// after forwards are deleted or migrated.
+// No accounting can remain after the owner is deleted. The node still
+// needs to remove its old listeners.
 func queueForwardCleanupTx(tx, forwardIDs *gorm.DB) error {
 	return tx.Exec(`
         INSERT INTO pending_forward_cleanup (node_id, forward_id)
@@ -20,27 +22,55 @@ func queueForwardCleanupTx(tx, forwardIDs *gorm.DB) error {
 func (r *Repository) QueueForwardMigration(f *model.ForwardRecord) error {
 	ids := r.db.Model(&model.Forward{}).Select("id").
 		Where("id = ? AND tunnel_id = ? AND user_id = ?", f.ID, f.TunnelID, f.UserID)
-	return queueForwardCleanupTx(r.db, ids)
+	return queueForwardAccountingTx(r.db, ids)
 }
 
-// Delete only the rules being removed, including their accounting snapshots.
+// Capture ownership before the forward, tunnel or grant disappears. A
+// late sample can still credit the surviving user at the original tariff.
+// A never-deployed entry has no kernel, baseline or receipt to settle.
+// Keep its cleanup request without requiring an impossible accounting ACK.
+func queueForwardAccountingTx(tx, ids *gorm.DB) error {
+	return tx.Exec(`
+        INSERT INTO pending_forward_cleanup
+            (node_id, forward_id, previous_user_id, previous_user_tunnel_id,
+             previous_tunnel_id, previous_traffic_ratio, previous_tunnel_flow)
+        SELECT DISTINCT p.node_id, f.id,
+               CASE WHEN EXISTS (SELECT 1 FROM node_kernel k WHERE k.node_id=p.node_id)
+                      OR EXISTS (SELECT 1 FROM nft_counter_state c WHERE c.node_id=p.node_id AND c.forward_id=f.id)
+                      OR EXISTS (SELECT 1 FROM pending_kernel_settlement s WHERE s.node_id=p.node_id)
+                    THEN f.user_id ELSE 0 END, COALESCE(ut.id, 0),
+               f.tunnel_id, COALESCE(t.traffic_ratio, 1), COALESCE(t.flow, 1)
+        FROM forward_port p JOIN forward f ON f.id = p.forward_id
+        LEFT JOIN tunnel t ON t.id = f.tunnel_id
+        LEFT JOIN user_tunnel ut ON ut.user_id = f.user_id AND ut.tunnel_id = f.tunnel_id
+        WHERE f.id IN (?)`, ids).Error
+}
+
+// The caller removes the grant or tunnel in this same transaction.
 func deleteTunnelForwardsTx(tx *gorm.DB, tunnelID, userID int64) error {
 	query := tx.Where("tunnel_id = ?", tunnelID)
 	if userID != 0 {
 		query = query.Where("user_id = ?", userID)
 	}
-	return deleteForwardsTx(tx, query)
-}
-
-func deleteForwardsTx(tx, query *gorm.DB) error {
 	ids := query.Session(&gorm.Session{}).Model(&model.Forward{}).Select("id")
-	if err := queueForwardCleanupTx(tx, ids); err != nil {
+	if err := queueForwardAccountingTx(tx, ids); err != nil {
 		return err
 	}
-	for _, dependent := range []any{&model.NftCounterState{}, &model.ForwardPort{}} {
-		if err := tx.Where("forward_id IN (?)", ids).Delete(dependent).Error; err != nil {
-			return err
-		}
+	return deleteForwardRowsTx(tx, query)
+}
+
+func deleteForwardRowsTx(tx, query *gorm.DB) error {
+	ids := query.Session(&gorm.Session{}).Model(&model.Forward{}).Select("id")
+	// Keep only baselines awaiting an ACK from that specific node.
+	if err := tx.Where("forward_id IN (?)", ids).Where(`NOT EXISTS (
+		SELECT 1 FROM pending_forward_cleanup p
+		WHERE p.node_id = nft_counter_state.node_id
+		  AND p.forward_id = nft_counter_state.forward_id AND p.previous_user_id > 0
+	)`).Delete(&model.NftCounterState{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("forward_id IN (?)", ids).Delete(&model.ForwardPort{}).Error; err != nil {
+		return err
 	}
 	return query.Delete(&model.Forward{}).Error
 }
@@ -59,6 +89,13 @@ func (r *Repository) PendingForwardCleanups(nodeID int64) ([]model.PendingForwar
 
 func (r *Repository) FinishForwardCleanups(nodeID, throughID int64) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		var pending int64
+		if err := tx.Model(&model.PendingForwardCleanup{}).Where("node_id = ? AND id <= ? AND previous_user_id > 0", nodeID, throughID).Count(&pending).Error; err != nil {
+			return err
+		}
+		if pending != 0 {
+			return errors.New("旧入口流量等待结算")
+		}
 		// The final agent snapshot can recreate baselines after a rule was
 		// deleted. Retire those only after ACK, preserving migrated/live rules.
 		removed := tx.Model(&model.PendingForwardCleanup{}).Select("forward_id").

@@ -124,23 +124,23 @@ func TestReviewConfigValidationDoesNotPartiallyWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.UpsertConfig("review_config", "old", 0); err != nil {
+	if err := r.UpsertConfig("app_name", "old", 0); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 25; i++ {
-		out := postJSON(t, router, token, "/api/v1/config/update", map[string]string{"review_config": "new", "app_logo": "invalid-png"})
+		out := postJSON(t, router, token, "/api/v1/config/update", map[string]string{"app_name": "new", "app_logo": "invalid-png"})
 		if out.Code == 0 {
 			t.Fatal("invalid config succeeded")
 		}
-		cfg, err := r.GetConfigByName("review_config")
+		cfg, err := r.GetConfigByName("app_name")
 		if err != nil || cfg.Value != "old" {
 			t.Fatalf("failed request partially persisted: %+v %v", cfg, err)
 		}
 	}
-	if out := postJSON(t, router, token, "/api/v1/config/update", map[string]string{"review_config": "new", "review_second": "saved"}); out.Code != 0 {
+	if out := postJSON(t, router, token, "/api/v1/config/update", map[string]string{"app_name": "new", "cloudflare_site_key": "saved"}); out.Code != 0 {
 		t.Fatalf("valid batch failed: %+v", out)
 	}
-	for key, want := range map[string]string{"review_config": "new", "review_second": "saved"} {
+	for key, want := range map[string]string{"app_name": "new", "cloudflare_site_key": "saved"} {
 		cfg, err := r.GetConfigByName(key)
 		if err != nil || cfg == nil || cfg.Value != want {
 			t.Fatalf("valid batch lost %s: %+v %v", key, cfg, err)

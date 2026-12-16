@@ -19,11 +19,6 @@ const (
 	forwardActionDelete forwardControlAction = "delete"
 )
 
-func (h *Handler) syncForwardServices(forward *forwardRecord) error {
-	_, err := h.syncForwardServicesWithWarnings(forward)
-	return err
-}
-
 func (h *Handler) syncForwardServicesWithWarnings(forward *forwardRecord) ([]string, error) {
 	if h == nil || forward == nil {
 		return nil, errors.New("invalid forward sync context")

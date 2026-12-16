@@ -3,6 +3,7 @@ package contract_test
 import (
 	"bytes"
 	"database/sql"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -295,7 +296,7 @@ func assertUserPasswordIsBcrypt(t *testing.T, r *repo.Repository, username, pass
 	}
 }
 
-func TestOpenMigratesLegacyNodeDualStackColumns(t *testing.T) {
+func TestOpenRejectsUnversionedDualStackDatabase(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy-2.0.7-beta.db")
 	legacyDB, err := sql.Open("sqlite", dbPath)
 	if err != nil {
@@ -353,22 +354,11 @@ func TestOpenMigratesLegacyNodeDualStackColumns(t *testing.T) {
 		t.Fatalf("seed legacy node row: %v", err)
 	}
 
-	r, err := repo.Open(dbPath)
-	if err != nil {
-		t.Fatalf("open migrated sqlite: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = r.Close()
-	})
+	assertUnsupportedDatabaseUnchanged(t, legacyDB, dbPath)
+}
 
-	nodes, err := r.ListNodes()
-	if err != nil {
-		t.Fatalf("list nodes after migration: %v", err)
-	}
-	if len(nodes) != 1 {
-		t.Fatalf("expected 1 node after migration, got %d", len(nodes))
-	}
-
+func TestFreshSchemaHasDualStackAndTunnelColumns(t *testing.T) {
+	_, r := setupContractRouter(t, "contract-jwt-secret")
 	columns := readTableColumns(t, r.DB(), "node")
 
 	for _, required := range []string{"server_ip_v4", "server_ip_v6", "inx", "extra_ips"} {
@@ -385,7 +375,7 @@ func TestOpenMigratesLegacyNodeDualStackColumns(t *testing.T) {
 	}
 }
 
-func TestOpenMigratesVeryLegacyNodeAndTunnelColumns(t *testing.T) {
+func TestOpenRejectsUnversionedNodeAndTunnelDatabase(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "legacy-1.x.db")
 	legacyDB, err := sql.Open("sqlite", dbPath)
 	if err != nil {
@@ -441,14 +431,29 @@ func TestOpenMigratesVeryLegacyNodeAndTunnelColumns(t *testing.T) {
 		t.Fatalf("seed legacy node row: %v", err)
 	}
 
-	r, err := repo.Open(dbPath)
-	if err != nil {
-		t.Fatalf("open migrated sqlite: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = r.Close()
-	})
+	assertUnsupportedDatabaseUnchanged(t, legacyDB, dbPath)
+}
 
+func assertUnsupportedDatabaseUnchanged(t *testing.T, db *sql.DB, path string) {
+	t.Helper()
+	if r, err := repo.Open(path); !errors.Is(err, repo.ErrIncompatibleSchema) {
+		if r != nil {
+			_ = r.Close()
+		}
+		t.Fatalf("expected incompatible schema, got %v", err)
+	}
+	var name string
+	if err := db.QueryRow("SELECT name FROM node").Scan(&name); err != nil || name != "legacy-node" {
+		t.Fatalf("previous data changed: %q, %v", name, err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='schema_version'").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("unexpected changes to prior schema: %d, %v", count, err)
+	}
+}
+
+func TestFreshSchemaHasNodeListenerColumns(t *testing.T) {
+	_, r := setupContractRouter(t, "contract-jwt-secret")
 	columns := readTableColumns(t, r.DB(), "node")
 	for _, required := range []string{
 		"server_ip_v4",

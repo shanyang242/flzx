@@ -24,6 +24,16 @@ var sensitiveConfigKeys = map[string]struct{}{
 	"cloudflare_secret_key": {},
 }
 
+// Configuration is an allowlist. Removed keys must remain inaccessible even
+// if an upgraded database still contains their old values.
+func IsPanelConfigKey(name string) bool {
+	switch normalizeConfigKey(name) {
+	case "ip", "captcha_enabled", "forward_group_order_map", "forward_group_collapsed_map":
+		return true
+	}
+	return IsUserReadableConfigKey(name) || IsSensitiveConfigKey(name)
+}
+
 func IsPublicConfigKey(name string) bool {
 	_, ok := publicConfigKeys[normalizeConfigKey(name)]
 	return ok

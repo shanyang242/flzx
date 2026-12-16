@@ -138,12 +138,26 @@ func (r *Repository) MarkForwardResumePending(forwardID int64, now int64) error 
 		}).Error
 }
 
+func (r *Repository) MarkUserActiveForwardsPausePending(userID int64, pauseReason string, now int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	return r.db.Model(&model.Forward{}).
+		Where("user_id = ? AND pause_reason <> ? AND (status = 1 OR resume_pending = 1 OR pause_pending = 1)", userID, model.ForwardPauseReasonManual).
+		Updates(map[string]interface{}{
+			"pause_reason":   pauseReason,
+			"pause_pending":  1,
+			"resume_pending": 0,
+			"updated_time":   now,
+		}).Error
+}
+
 func (r *Repository) ListActiveForwardsByUserTunnel(userID, tunnelID int64) ([]model.ForwardRecord, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
 	var forwards []model.Forward
-	query := r.db.Where("user_id = ? AND (status = 1 OR resume_pending = 1)", userID)
+	query := r.db.Where("user_id = ? AND (status = 1 OR resume_pending = 1 OR pause_pending = 1)", userID)
 	if tunnelID != 0 {
 		query = query.Where("tunnel_id = ?", tunnelID)
 	}
@@ -210,7 +224,7 @@ func (r *Repository) TunnelExists(tunnelID int64) (bool, error) {
 	return count > 0, nil
 }
 
-func sortedFlowUploadTargetIDs(totals map[int64][2]int64) []int64 {
+func sortedFlowUploadTargetIDs[T any](totals map[int64]T) []int64 {
 	ids := make([]int64, 0, len(totals))
 	for id := range totals {
 		ids = append(ids, id)
@@ -249,14 +263,16 @@ func applyFlowUploadDeltasTx(tx *gorm.DB, deltas []FlowUploadCounterDelta, now t
 		return nil
 	}
 
-	forwardTotals := make(map[int64][2]int64, len(deltas))
+	forwardTotals := make(map[int64]FlowUploadCounterDelta, len(deltas))
 	userTotals := make(map[int64][2]int64, len(deltas))
 	userTunnelTotals := make(map[int64][2]int64, len(deltas))
 	for _, delta := range deltas {
 		if delta.ForwardID > 0 {
 			current := forwardTotals[delta.ForwardID]
-			current[0] += delta.InFlow
-			current[1] += delta.OutFlow
+			current.InFlow += delta.InFlow
+			current.OutFlow += delta.OutFlow
+			current.RawInFlow += delta.RawInFlow
+			current.RawOutFlow += delta.RawOutFlow
 			forwardTotals[delta.ForwardID] = current
 		}
 		if delta.UserID > 0 {
@@ -282,8 +298,10 @@ func applyFlowUploadDeltasTx(tx *gorm.DB, deltas []FlowUploadCounterDelta, now t
 	for _, forwardID := range sortedFlowUploadTargetIDs(forwardTotals) {
 		total := forwardTotals[forwardID]
 		if err := tx.Model(&model.Forward{}).Where("id = ?", forwardID).UpdateColumns(map[string]interface{}{
-			"in_flow":  gorm.Expr("in_flow + ?", total[0]),
-			"out_flow": gorm.Expr("out_flow + ?", total[1]),
+			"in_flow":      gorm.Expr("in_flow + ?", total.InFlow),
+			"out_flow":     gorm.Expr("out_flow + ?", total.OutFlow),
+			"raw_in_flow":  gorm.Expr("raw_in_flow + ?", total.RawInFlow),
+			"raw_out_flow": gorm.Expr("raw_out_flow + ?", total.RawOutFlow),
 		}).Error; err != nil {
 			return err
 		}

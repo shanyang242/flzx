@@ -914,7 +914,7 @@ export default function ForwardPage({
   };
 
   const handleResetFlow = (forward: Forward) => {
-    if ((forward.inFlow || 0) + (forward.outFlow || 0) <= 0) return;
+    if (!hasForwardFlow(forward)) return;
 
     setForwardToResetFlow(forward);
     setResetFlowModalOpen(true);
@@ -1902,7 +1902,7 @@ export default function ForwardPage({
       resultSummary?: string;
       resultTitle?: string;
       toastMessage: string;
-      toastVariant: "success" | "error";
+      toastVariant: "success" | "error" | "pending";
     }) => {
       const failureDetails = outcome.failureDetails || [];
 
@@ -1919,6 +1919,8 @@ export default function ForwardPage({
 
       if (outcome.toastVariant === "success") {
         toast.success(outcome.toastMessage);
+      } else if (outcome.toastVariant === "pending") {
+        toast(outcome.toastMessage);
       } else {
         toast.error(outcome.toastMessage);
       }
@@ -1973,11 +1975,7 @@ export default function ForwardPage({
         enable,
       );
 
-      if (outcome.toastVariant === "success") {
-        toast.success(outcome.toastMessage);
-      } else {
-        toast.error(outcome.toastMessage);
-      }
+      presentBatchOutcome(outcome);
 
       if (outcome.shouldRefresh) {
         invalidatePageCache("admin-overview");
@@ -2009,11 +2007,7 @@ export default function ForwardPage({
         Array.from(selectedIds),
       );
 
-      if (outcome.toastVariant === "success") {
-        toast.success(outcome.toastMessage);
-      } else {
-        toast.error(outcome.toastMessage);
-      }
+      presentBatchOutcome(outcome);
 
       if (outcome.shouldRefresh) {
         setBatchProgress({
@@ -2045,11 +2039,7 @@ export default function ForwardPage({
         batchTargetTunnelId,
       );
 
-      if (outcome.toastVariant === "success") {
-        toast.success(outcome.toastMessage);
-      } else {
-        toast.error(outcome.toastMessage);
-      }
+      presentBatchOutcome(outcome);
 
       if (outcome.shouldRefresh) {
         invalidatePageCache("admin-overview");
@@ -2434,13 +2424,13 @@ export default function ForwardPage({
   const addAction = { key: "add", label: tr("新建规则"), onPress: handleAdd };
   const filterCount = activeFilterCount - (searchParams.name.trim() ? 1 : 0);
 
-  const getForwardFlowText = (forward: Forward): string => {
-    if ((forward.inFlow || 0) + (forward.outFlow || 0) > 0) {
-      return `↑${formatFlow(forward.outFlow || 0)} ↓${formatFlow(forward.inFlow || 0)}`;
-    }
+  const hasForwardFlow = (forward: Forward) =>
+    getForwardDisplayFlow(forward) > 0 || forward.inFlow + forward.outFlow > 0;
 
-    return formatFlow(0);
-  };
+  const getForwardFlowText = (incoming = 0, outgoing = 0): string =>
+    incoming + outgoing > 0
+      ? `↑${formatFlow(outgoing)} ↓${formatFlow(incoming)}`
+      : formatFlow(0);
 
   // 渲染规则行
   const renderForwardRow = (forward: Forward, showTunnel: boolean) => {
@@ -2892,9 +2882,6 @@ export default function ForwardPage({
       {(() => {
         const forward = forwards.find((f) => f.id === sheetForwardId) ?? null;
         const close = () => setSheetForwardId(null);
-        const directFlow = forward
-          ? (forward.inFlow || 0) + (forward.outFlow || 0)
-          : 0;
         const rows: Array<[string, React.ReactNode]> = forward
           ? ([
               [
@@ -2918,7 +2905,13 @@ export default function ForwardPage({
               hasMultipleAddresses(forward.remoteAddr)
                 ? ["策略", getStrategyDisplay(forward.strategy).text]
                 : null,
-              ["流量", getForwardFlowText(forward)],
+              forward.rawInFlow != null
+                ? [
+                    "原始流量",
+                    getForwardFlowText(forward.rawInFlow, forward.rawOutFlow),
+                  ]
+                : null,
+              ["计费流量", getForwardFlowText(forward.inFlow, forward.outFlow)],
               formatDate(forward.createdTime, true)
                 ? ["创建时间", formatDate(forward.createdTime, true)]
                 : null,
@@ -2974,7 +2967,7 @@ export default function ForwardPage({
                     {
                       key: "reset-flow",
                       label: "流量清零",
-                      disabled: directFlow <= 0,
+                      disabled: !hasForwardFlow(forward),
                       onPress: () => handleResetFlow(forward),
                     },
                     {

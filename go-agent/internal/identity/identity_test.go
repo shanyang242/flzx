@@ -1,6 +1,9 @@
 package identity
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestInstallationFollowsRunningBinary(t *testing.T) {
 	for _, tc := range []struct{ executable, dir, binary, service string }{
@@ -9,7 +12,7 @@ func TestInstallationFollowsRunningBinary(t *testing.T) {
 	} {
 		t.Run(tc.executable, func(t *testing.T) {
 			dir, binary, service := installation(tc.executable)
-			if dir != tc.dir || binary != tc.binary || service != tc.service {
+			if filepath.Clean(dir) != filepath.Clean(tc.dir) || binary != tc.binary || service != tc.service {
 				t.Fatalf("installation = %q %q %q", dir, binary, service)
 			}
 		})

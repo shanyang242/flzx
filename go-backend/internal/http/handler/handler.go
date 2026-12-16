@@ -28,6 +28,16 @@ type userTunnelSlotKey struct {
 	tunnelID int64
 }
 
+type forwardPortKey struct {
+	nodeID int64
+	port   int
+}
+
+type forwardPortReservation struct {
+	forwardID int64
+	ports     []forwardPortKey
+}
+
 type Handler struct {
 	repo      *repo.Repository
 	jwtSecret string
@@ -41,10 +51,12 @@ type Handler struct {
 	realmDNS              realmDNSCache
 	reservedTunnelSlotsMu sync.Mutex
 	reservedTunnelSlots   map[userTunnelSlotKey]int64
+	reservedPortsMu       sync.Mutex
+	reservedPortSeq       uint64
+	reservedPorts         map[uint64]forwardPortReservation
 
 	jobsMu      sync.Mutex
 	jobsCancel  context.CancelFunc
-	jobsCtx     context.Context
 	jobsStarted bool
 	jobsWG      sync.WaitGroup
 
@@ -279,6 +291,10 @@ func (h *Handler) getConfigByName(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	configName := strings.ToLower(strings.TrimSpace(req.Name))
+	if !repo.IsPanelConfigKey(configName) {
+		response.WriteJSON(w, response.ErrDefault("配置不存在"))
+		return
+	}
 	if !isAdminRequest(r) {
 		if _, authenticated := r.Context().Value(middleware.ClaimsContextKey).(auth.Claims); !authenticated {
 			if repo.IsSensitiveConfigKey(configName) {
@@ -319,10 +335,11 @@ func (h *Handler) getConfigs(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	ctxClaims := r.Context().Value(middleware.ClaimsContextKey)
-	claims, isAdmin := ctxClaims.(auth.Claims)
-	if !isAdmin || claims.RoleID != 0 {
-		cfgMap = repo.FilterSensitiveConfigs(cfgMap)
+	admin := isAdminRequest(r)
+	for name := range cfgMap {
+		if !repo.IsPanelConfigKey(name) || (!admin && !repo.IsUserReadableConfigKey(name)) || strings.EqualFold(strings.TrimSpace(name), "jwt_secret") {
+			delete(cfgMap, name)
+		}
 	}
 	response.WriteJSON(w, response.OK(cfgMap))
 }
@@ -476,7 +493,7 @@ func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
 
 	values := make(map[string]string, len(payload))
 	for k, v := range payload {
-		key := strings.TrimSpace(k)
+		key := strings.ToLower(strings.TrimSpace(k))
 		if key == "" {
 			continue
 		}
@@ -516,7 +533,7 @@ func (h *Handler) updateSingleConfig(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("配置名称不能为空"))
 		return
 	}
-	name := strings.TrimSpace(req.Name)
+	name := strings.ToLower(strings.TrimSpace(req.Name))
 	if name == "" {
 		response.WriteJSON(w, response.ErrDefault("配置名称不能为空"))
 		return
@@ -554,6 +571,9 @@ func isAdminRequest(r *http.Request) bool {
 }
 
 func normalizeAndValidateConfigValue(key, value string) (string, error) {
+	if !repo.IsPanelConfigKey(key) {
+		return "", fmt.Errorf("不支持的配置项")
+	}
 	switch strings.TrimSpace(key) {
 	case "ip":
 		normalized := strings.TrimSpace(value)

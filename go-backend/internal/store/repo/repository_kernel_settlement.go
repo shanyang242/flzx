@@ -1,0 +1,61 @@
+package repo
+
+import (
+	"go-backend/internal/store/model"
+)
+
+// At most one generation of a rule runs on a node. If the node was offline
+// for several moves, its first unacknowledged owner still owns the counters.
+func (r *Repository) NodeAccountingMetas(nodeID int64, ids []int64) (map[int64]FlowUploadForwardMeta, error) {
+	metas, err := r.GetFlowUploadForwardMetas(ids)
+	if err != nil || len(ids) == 0 {
+		return metas, err
+	}
+	for _, chunk := range chunkFlowUploadForwardIDs(ids) {
+		var old []model.PendingForwardCleanup
+		if err := r.db.Where("node_id = ? AND previous_user_id > 0 AND forward_id IN ?", nodeID, chunk).
+			Where("EXISTS (SELECT 1 FROM user WHERE user.id = pending_forward_cleanup.previous_user_id)").
+			Order("id DESC").Find(&old).Error; err != nil {
+			return nil, err
+		}
+		for _, row := range old {
+			metas[row.ForwardID] = FlowUploadForwardMeta{
+				ForwardID: row.ForwardID, UserID: row.PreviousUserID, UserTunnelID: row.PreviousUserTunnelID,
+				TunnelID: row.PreviousTunnelID, TrafficRatio: row.PreviousTrafficRatio, TunnelFlow: row.PreviousTunnelFlow,
+			}
+		}
+	}
+	return metas, nil
+}
+
+// Capture this bound before rendering. A migration started during an RPC
+// must retain its own billing context until a later apply.
+func (r *Repository) PendingMigrationBound(nodeID int64) (int64, error) {
+	var id int64
+	err := r.db.Model(&model.PendingForwardCleanup{}).Select("COALESCE(MAX(id), 0)").Where("node_id = ? AND previous_user_id > 0", nodeID).Scan(&id).Error
+	return id, err
+}
+
+func (r *Repository) SettleMigrations(nodeID, throughID int64) error {
+	if throughID == 0 {
+		return nil
+	}
+	return r.db.Model(&model.PendingForwardCleanup{}).Where("node_id = ? AND id <= ? AND previous_user_id > 0", nodeID, throughID).Update("previous_user_id", 0).Error
+}
+
+func (r *Repository) QueueKernelSettlement(row *model.PendingKernelSettlement) error {
+	return r.db.Create(row).Error
+}
+
+func (r *Repository) OldestKernelSettlement(nodeID int64) (*model.PendingKernelSettlement, error) {
+	var row model.PendingKernelSettlement
+	res := r.db.Where("node_id = ?", nodeID).Order("id ASC").Limit(1).Find(&row)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return nil, res.Error
+	}
+	return &row, nil
+}
+
+func (r *Repository) FinishKernelSettlement(id int64) error {
+	return r.db.Delete(&model.PendingKernelSettlement{}, id).Error
+}

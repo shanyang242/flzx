@@ -13,9 +13,11 @@
 
 ## 使用文档
 
+首次部署请使用空的 SQLite 数据卷，并安装与面板同版本的 Agent。
+
 - [快速上手](doc/guide/getting-started.md)
 - [安装面板](doc/guide/install.md) · [安装节点](doc/guide/agent.md)
-- [升级与数据备份](doc/guide/upgrade.md)
+- [数据备份与恢复](doc/guide/upgrade.md)
 - [AI Skill](doc/ai-skill.md)
 - [版本下载](https://github.com/shanyang242/flzx/releases) · [更新日志](doc/changelog.md)
 

@@ -41,6 +41,13 @@ func captureStdout(t *testing.T, fn func()) string {
 	return buf.String()
 }
 
+func TestBareIPv6ReporterAddress(t *testing.T) {
+	got, err := buildWebSocketURL("2001:db8::1", "test")
+	if err != nil || got != "wss://[2001:db8::1]/system-info?type=1&version=test" {
+		t.Fatalf("url=%q err=%v", got, err)
+	}
+}
+
 func TestBuildWebSocketURLRequiresTLS(t *testing.T) {
 	for _, addr := range []string{
 		"panel.example.com:443",

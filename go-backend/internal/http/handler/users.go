@@ -10,6 +10,7 @@ import (
 	"go-backend/internal/http/response"
 	"go-backend/internal/security"
 	"go-backend/internal/store/model"
+	"go-backend/internal/store/repo"
 )
 
 const (
@@ -595,16 +596,41 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	flow, flowMiB := normalizeUserFlowQuota(req.Flow, req.FlowMiB)
 	now := time.Now().UnixMilli()
-	userID, err := h.repo.CreateUser(username, pwdHash, 1, req.ExpTime, flow, req.FlowResetTime, req.Num, status, now, flowMiB)
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	if req.TunnelIDs != nil {
-		if err := h.repo.ReplaceUserTunnels(userID, *req.TunnelIDs); err != nil {
-			response.WriteJSON(w, response.Err(-2, err.Error()))
+	var (
+		userID      int64
+		businessErr error
+	)
+	txErr := h.repo.Transaction(func(tx *repo.Repository) error {
+		dup, err := tx.GetUserByUsername(username)
+		if err != nil {
+			return err
+		}
+		if dup != nil {
+			businessErr = errors.New("用户名已存在")
+			return businessErr
+		}
+		id, err := tx.CreateUser(username, pwdHash, 1, req.ExpTime, flow, req.FlowResetTime, req.Num, status, now, flowMiB)
+		if err != nil {
+			return err
+		}
+		if req.TunnelIDs != nil {
+			if err := tx.ReplaceUserTunnels(id, *req.TunnelIDs); err != nil {
+				if errors.Is(err, repo.ErrTunnelNotFound) {
+					businessErr = err
+				}
+				return err
+			}
+		}
+		userID = id
+		return nil
+	})
+	if txErr != nil {
+		if businessErr != nil {
+			response.WriteJSON(w, response.ErrDefault(businessErr.Error()))
 			return
 		}
+		response.WriteJSON(w, response.Err(-2, txErr.Error()))
+		return
 	}
 	response.WriteJSON(w, response.OK(map[string]interface{}{"id": userID}))
 }
@@ -672,39 +698,93 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.ExpTime < 0 {
 		req.ExpTime = 0
 	}
-	status := existing.Status
-	if req.Status != nil {
-		if *req.Status == 0 {
-			status = 0
-		} else {
-			status = 1
-		}
-	}
 	flow, flowMiB := normalizeUserFlowQuota(req.Flow, req.FlowMiB)
 	now := time.Now().UnixMilli()
 
-	if err := h.repo.UpdateUser(existing.ID, username, pwdHash, req.ExpTime, flow, flowMiB, req.FlowResetTime, req.Num, status, now); err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	if req.TunnelIDs != nil {
+	var (
+		updated     *model.User
+		pauseReason string
+		businessErr error
+		txErr       error
+	)
+	func() {
 		h.quotaControlMu.Lock()
-		err := h.repo.ReplaceUserTunnels(existing.ID, *req.TunnelIDs)
-		h.quotaControlMu.Unlock()
-		if err != nil {
-			response.WriteJSON(w, response.Err(-2, err.Error()))
+		defer h.quotaControlMu.Unlock()
+		h.forwardPortMu.Lock()
+		defer h.forwardPortMu.Unlock()
+
+		txErr = h.repo.Transaction(func(tx *repo.Repository) error {
+			cur, err := tx.GetUserByID(req.ID)
+			if err != nil {
+				return err
+			}
+			if cur == nil {
+				businessErr = errors.New("用户不存在")
+				return businessErr
+			}
+			if cur.RoleID == 0 {
+				businessErr = errors.New("不能在此修改管理员账号")
+				return businessErr
+			}
+			dup, err := tx.UsernameExistsExceptID(username, cur.ID)
+			if err != nil {
+				return err
+			}
+			if dup {
+				businessErr = errors.New("用户名已存在")
+				return businessErr
+			}
+			nextStatus := cur.Status
+			if req.Status != nil {
+				if *req.Status == 0 {
+					nextStatus = 0
+				} else {
+					nextStatus = 1
+				}
+			}
+			if err := tx.UpdateUser(cur.ID, username, pwdHash, req.ExpTime, flow, flowMiB, req.FlowResetTime, req.Num, nextStatus, now); err != nil {
+				return err
+			}
+			if req.TunnelIDs != nil {
+				if err := tx.ReplaceUserTunnels(cur.ID, *req.TunnelIDs); err != nil {
+					if errors.Is(err, repo.ErrTunnelNotFound) {
+						businessErr = err
+					}
+					return err
+				}
+			}
+			saved, err := tx.GetUserByID(cur.ID)
+			if err != nil {
+				return err
+			}
+			updated = saved
+			if updated != nil {
+				if reason := userPauseReason(updated, now); reason != model.ForwardPauseReasonNone {
+					pauseReason = reason
+					if err := tx.MarkUserActiveForwardsPausePending(updated.ID, reason, now); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+	}()
+	if txErr != nil {
+		if businessErr != nil {
+			response.WriteJSON(w, response.ErrDefault(businessErr.Error()))
 			return
 		}
-		h.retryForwardCleanups()
+		response.WriteJSON(w, response.Err(-2, txErr.Error()))
+		return
 	}
 
-	updated, err := h.repo.GetUserByID(existing.ID)
-	if err == nil && updated != nil {
-		if reason := userPauseReason(updated, now); reason != model.ForwardPauseReasonNone {
-			h.quotaControlMu.Lock()
-			h.pauseUserActiveForwardsWithReason(updated.ID, reason)
-			h.quotaControlMu.Unlock()
-		}
+	if req.TunnelIDs != nil {
+		h.retryForwardCleanups()
+	}
+	if updated != nil && pauseReason != model.ForwardPauseReasonNone {
+		h.quotaControlMu.Lock()
+		h.pauseUserActiveForwardsWithReason(updated.ID, pauseReason)
+		h.quotaControlMu.Unlock()
 	}
 	response.WriteJSON(w, response.OKEmpty())
 }

@@ -181,7 +181,7 @@ func TestDockerComposeInstallCommand(t *testing.T) {
 	cmd := dockerComposeInstallCommand("3.4.0", "panel.example.com:6365", "s3cret", false)
 	for _, want := range []string{
 		"mkdir -p /opt/docker/flzx-agent",
-		"(umask 077 && cat > /opt/docker/flzx-agent/docker-compose.yaml) <<'EOF'",
+		"(umask 077 && cat > /opt/docker/flzx-agent/docker-compose.yaml.new) <<'EOF'",
 		"/opt/docker/flzx-agent/docker-compose.yaml",
 		"image: ghcr.io/shanyang242/flzx-agent:3.4.0",
 		"container_name: flzx-agent",
@@ -192,7 +192,10 @@ func TestDockerComposeInstallCommand(t *testing.T) {
 		`FLZX_AGENT_DATA_DIR: "/etc/flzx-agent"`,
 		`FLZX_AGENT_ADDR: "panel.example.com:6365"`,
 		`FLZX_AGENT_SECRET: "s3cret"`,
-		"chmod 600 /opt/docker/flzx-agent/docker-compose.yaml",
+		"chmod 600 /opt/docker/flzx-agent/docker-compose.yaml.new",
+		"docker compose -f /opt/docker/flzx-agent/docker-compose.yaml.new pull",
+		"mv -f /opt/docker/flzx-agent/docker-compose.yaml.new /opt/docker/flzx-agent/docker-compose.yaml",
+		"run --rm --no-deps --entrypoint /bin/sh flzx-agent -c 'rm -f /etc/flzx-agent/.uninstalled'",
 		"if docker container inspect flzx-agent >/dev/null 2>&1; then",
 		"docker rm -f flzx-agent >/dev/null",
 		"docker compose -f /opt/docker/flzx-agent/docker-compose.yaml up -d",

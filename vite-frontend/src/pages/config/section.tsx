@@ -415,12 +415,3 @@ export function Field({
     </div>
   );
 }
-
-/** Small heading inside a section, for a group of fields. */
-export function SubHeading({ children }: { children: React.ReactNode }) {
-  return (
-    <p className="border-t border-divider/80 pt-4 text-xs font-semibold text-default-400 first:border-t-0 first:pt-0">
-      {children}
-    </p>
-  );
-}

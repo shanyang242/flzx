@@ -10,11 +10,13 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
 	"runtime"
 	"runtime/debug"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -146,7 +148,6 @@ const (
 )
 
 type WebSocketReporter struct {
-	url            string
 	addr           string
 	secret         string
 	version        string
@@ -182,7 +183,6 @@ func NewWebSocketReporter(serverURL string, secret string) *WebSocketReporter {
 	}
 
 	return &WebSocketReporter{
-		url:            serverURL,
 		addr:           serverURL,
 		secret:         secret,
 		curBackoff:     initialBackoff,
@@ -205,9 +205,7 @@ func StartWebSocketReporter(addr string, secret string, version string) *WebSock
 		fmt.Printf("🔗 WebSocket连接URL: %s\n", sanitizeWebSocketURL(fullURL))
 	}
 
-	reporter := NewWebSocketReporter(fullURL, secret)
-	reporter.addr = addr
-	reporter.secret = secret
+	reporter := NewWebSocketReporter(addr, secret)
 	reporter.version = version
 	reporter.Start()
 	return reporter
@@ -266,7 +264,10 @@ func (w *WebSocketReporter) run() {
 				w.curBackoff = initialBackoff
 			}
 
-			if w.connected {
+			w.connMutex.Lock()
+			connected := w.connected
+			w.connMutex.Unlock()
+			if connected {
 				w.handleConnection()
 			} else {
 				wait := backoffWithJitter(w.curBackoff)
@@ -331,7 +332,9 @@ func (w *WebSocketReporter) connect() error {
 
 	w.conn.SetCloseHandler(func(code int, text string) error {
 		w.connMutex.Lock()
-		w.connected = false
+		if w.conn == conn {
+			w.connected = false
+		}
 		w.connMutex.Unlock()
 		return nil
 	})
@@ -341,39 +344,59 @@ func (w *WebSocketReporter) connect() error {
 }
 
 func buildWebSocketURL(addr string, version string) (string, error) {
-	normalizedAddr, explicitScheme := normalizeReporterAddress(addr)
-	if normalizedAddr == "" {
-		return "", fmt.Errorf("面板地址不能为空")
+	normalizedAddr, err := PanelHost(addr)
+	if err != nil {
+		return "", err
 	}
-	if explicitScheme != "" && explicitScheme != "https" && explicitScheme != "wss" {
-		return "", fmt.Errorf("面板地址仅支持 HTTPS/WSS 加密连接，拒绝不安全的协议: %s", explicitScheme)
-	}
-
 	query := "/system-info?type=1&version=" + url.QueryEscape(version)
 	return "wss://" + normalizedAddr + query, nil
 }
 
-func normalizeReporterAddress(addr string) (string, string) {
+// PanelHost parses exactly the authority the agent will dial. Paths belong
+// to the browser UI and are discarded. A bare IPv6 address needs brackets.
+func PanelHost(addr string) (string, error) {
 	raw := strings.TrimSpace(addr)
-	if raw == "" {
-		return "", ""
+	if raw == "" || strings.ContainsAny(raw, " \t\r\n") {
+		return "", fmt.Errorf("面板地址为空或包含空白字符，请检查 FLZX_AGENT_ADDR 或 config.json 中的 addr")
 	}
-
-	scheme := ""
-	if idx := strings.Index(raw, "://"); idx > 0 {
-		scheme = strings.ToLower(strings.TrimSpace(raw[:idx]))
-		if parsed, err := url.Parse(raw); err == nil {
-			if host := strings.TrimSpace(parsed.Host); host != "" {
-				return host, scheme
+	if ip, err := netip.ParseAddr(raw); err == nil && ip.Is6() && ip.Zone() == "" {
+		return "[" + ip.String() + "]", nil
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+		return "", fmt.Errorf("面板地址格式无效，请检查主机名与端口")
+	}
+	if u.Scheme != "https" && u.Scheme != "wss" {
+		return "", fmt.Errorf("面板地址仅支持 HTTPS/WSS 加密连接，禁止使用明文 HTTP/WS")
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") || strings.Contains(host, ":") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" || !strings.HasPrefix(u.Host, "[") {
+			return "", fmt.Errorf("面板 IPv6 地址格式无效")
+		}
+	} else {
+		for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+			if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return "", fmt.Errorf("面板主机名格式无效")
+			}
+			for _, r := range label {
+				if r != '-' && !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9') {
+					return "", fmt.Errorf("面板主机名格式无效")
+				}
 			}
 		}
-		raw = raw[idx+3:]
 	}
-
-	if idx := strings.IndexAny(raw, "/?#"); idx >= 0 {
-		raw = raw[:idx]
+	if p := u.Port(); p != "" {
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || n == 0 {
+			return "", fmt.Errorf("面板端口应在 1 到 65535 之间")
+		}
 	}
-	return strings.TrimSpace(raw), scheme
+	return u.Host, nil
 }
 
 func sanitizeWebSocketURL(rawURL string) string {
@@ -426,10 +449,13 @@ func (w *WebSocketReporter) handleConnection() {
 		fmt.Printf("🔌 WebSocket连接已关闭\n")
 	}()
 
+	w.connMutex.Lock()
+	conn := w.conn
+	w.connMutex.Unlock()
 	w.workers.Add(1)
 	go func() {
 		defer w.workers.Done()
-		w.receiveMessages()
+		w.receiveMessages(conn)
 	}()
 
 	w.hostFacts.reset()
@@ -586,10 +612,7 @@ func (w *WebSocketReporter) sendSystemInfo(sysInfo SystemInfo) error {
 	return nil
 }
 
-func (w *WebSocketReporter) receiveMessages() {
-	w.connMutex.Lock()
-	conn := w.conn
-	w.connMutex.Unlock()
+func (w *WebSocketReporter) receiveMessages(conn *websocket.Conn) {
 	if conn == nil {
 		return
 	}
@@ -605,7 +628,9 @@ func (w *WebSocketReporter) receiveMessages() {
 					fmt.Printf("❌ WebSocket读取消息错误: %v\n", err)
 				}
 				w.connMutex.Lock()
-				w.connected = false
+				if w.conn == conn {
+					w.connected = false
+				}
 				w.connMutex.Unlock()
 				return
 			}

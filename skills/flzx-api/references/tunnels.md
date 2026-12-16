@@ -9,7 +9,7 @@
 | `/api/v1/tunnel/create` | 完整线路配置 |
 | `/api/v1/tunnel/update` | `id` 加完整线路配置 |
 | `/api/v1/tunnel/diagnose` | `{"tunnelId":1}` |
-| `/api/v1/tunnel/batch-redeploy` | `{"ids":[1,2]}` |
+| `/api/v1/tunnel/batch-redeploy` | `{"ids":[1,2]}`，结果分为 `successCount`、`pendingCount`（缺省 0）、`failCount`，离线入口见 `warnings` |
 | `/api/v1/tunnel/update-order` | `{"tunnels":[{"id":1,"inx":0}]}` |
 | `/api/v1/tunnel/delete-preview` | `{"id":1}`，查询关联转发 |
 | `/api/v1/tunnel/delete` | `{"id":1}`，按普通删除流程处理 |

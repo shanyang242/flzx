@@ -425,6 +425,13 @@ func (h *Handler) processTunnelDeleteReplaceAction(tunnelID, targetTunnelID int6
 		}
 		defer h.finishForwardSave(plan.forward.ID)
 	}
+	// A later failure can still roll back every earlier migration. Keep the
+	// source listeners reserved until the entire batch has committed.
+	var reservations []uint64
+	defer func() { h.releaseForwardPortsList(reservations) }()
+	for _, plan := range plans {
+		reservations = append(reservations, h.reserveForwardPorts(plan.forward.ID, plan.oldPorts))
+	}
 	portAdjustedCount := 0
 	warnings, execErr, execFailure := h.executeTunnelDeleteForwardMigrations(plans)
 	for _, plan := range plans {
@@ -438,9 +445,9 @@ func (h *Handler) processTunnelDeleteReplaceAction(tunnelID, targetTunnelID int6
 	}
 
 	if err := h.deleteTunnelAndCleanup(tunnelID); err != nil {
-		h.rollbackTunnelForwardMigrationPlans(plans)
+		rbErr := h.rollbackTunnelForwardMigrationPlans(plans)
 		_ = h.redeployTunnelAndForwards(tunnelID)
-		return tunnelDeleteWithForwardsResult{}, nil, err
+		return tunnelDeleteWithForwardsResult{}, nil, errors.Join(err, rbErr)
 	}
 
 	result.MigratedCount = len(plans)
@@ -562,7 +569,7 @@ func (h *Handler) executeTunnelDeleteForwardMigrations(plans []tunnelForwardMigr
 	for _, plan := range plans {
 		migrationWarnings, err := h.applyTunnelDeleteForwardMigration(plan)
 		if err != nil {
-			h.rollbackTunnelForwardMigrationPlans(completed)
+			err = errors.Join(err, h.rollbackTunnelForwardMigrationPlans(completed))
 			return warnings, err, batchFailureDetail{ID: plan.forward.ID, Name: plan.forward.Name, Reason: normalizeBatchFailureReason(errString(err))}
 		}
 		warnings = append(warnings, migrationWarnings...)
@@ -590,16 +597,20 @@ func (h *Handler) applyTunnelDeleteForwardMigration(plan tunnelForwardMigrationP
 	}
 	warnings, err := h.deployForwardChange(plan.forward, plan.oldPorts, plan.keptNodeIDs, plan.removedNodeIDs)
 	if err != nil {
-		h.rollbackForwardMutation(plan.forward, plan.oldPorts)
+		err = errors.Join(err, h.rollbackForwardMutation(plan.forward, plan.oldPorts))
 	}
 	return warnings, err
 }
 
-func (h *Handler) rollbackTunnelForwardMigrationPlans(plans []tunnelForwardMigrationPlan) {
+func (h *Handler) rollbackTunnelForwardMigrationPlans(plans []tunnelForwardMigrationPlan) error {
+	var failures []error
 	for i := len(plans) - 1; i >= 0; i-- {
 		plan := plans[i]
-		h.rollbackForwardMutation(plan.forward, plan.oldPorts)
+		if err := h.rollbackForwardMutation(plan.forward, plan.oldPorts); err != nil {
+			failures = append(failures, fmt.Errorf("转发 %d 回滚失败: %w", plan.forward.ID, err))
+		}
 	}
+	return errors.Join(failures...)
 }
 
 func (h *Handler) deleteTunnelAndCleanup(tunnelID int64) error {

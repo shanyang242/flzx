@@ -16,6 +16,8 @@ export interface Forward {
   status: number;
   inFlow: number;
   outFlow: number;
+  rawInFlow?: number;
+  rawOutFlow?: number;
   serviceRunning: boolean;
   createdTime: string;
   updatedTime?: number;

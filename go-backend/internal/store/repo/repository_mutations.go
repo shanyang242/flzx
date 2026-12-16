@@ -4,11 +4,18 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"go-backend/internal/store/model"
 
 	"gorm.io/gorm"
+)
+
+var (
+	ErrForwardPortConflict = errors.New("入口端口已被其他转发占用")
+	ErrNodeNotFound        = errors.New("服务器不存在")
+	ErrTunnelNotFound      = errors.New("隧道不存在")
 )
 
 func optionalFlowMiB(values []int64) int64 {
@@ -54,6 +61,8 @@ func (r *Repository) ResetForwardFlow(forwardID int64, now int64) error {
 		Updates(map[string]interface{}{
 			"in_flow":      0,
 			"out_flow":     0,
+			"raw_in_flow":  0,
+			"raw_out_flow": 0,
 			"updated_time": now,
 		}).Error
 }
@@ -173,16 +182,35 @@ func (r *Repository) GetViteConfigValue(name string) (string, error) {
 	return cfg.Value, nil
 }
 
-func (r *Repository) UpdateNodeOrder(nodeID int64, inx int, now int64) {
+type NodeOrderUpdate struct {
+	ID  int64 `json:"id"`
+	Inx int   `json:"inx"`
+}
+
+func (r *Repository) UpdateNodeOrders(items []NodeOrderUpdate, now int64) error {
 	if r == nil || r.db == nil {
-		return
+		return errors.New("repository not initialized")
 	}
-	_ = r.db.Model(&model.Node{}).
-		Where("id = ?", nodeID).
-		Updates(map[string]interface{}{
-			"inx":          inx,
-			"updated_time": sql.NullInt64{Int64: now, Valid: true},
-		}).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		for _, item := range items {
+			if item.ID <= 0 {
+				return ErrNodeNotFound
+			}
+			result := tx.Model(&model.Node{}).
+				Where("id = ?", item.ID).
+				Updates(map[string]interface{}{
+					"inx":          item.Inx,
+					"updated_time": sql.NullInt64{Int64: now, Valid: true},
+				})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrNodeNotFound
+			}
+		}
+		return nil
+	})
 }
 
 func (r *Repository) UpdateNodeExpiryReminderDismissed(nodeID int64, dismissed int) error {
@@ -194,12 +222,132 @@ func (r *Repository) UpdateNodeExpiryReminderDismissed(nodeID int64, dismissed i
 		Update("expiry_reminder_dismissed", dismissed).Error
 }
 
+var ErrNodeDeleteBlocked = errors.New("无法删除该服务器")
+
+type NodeDeleteBlockedError struct {
+	TunnelNames []string
+}
+
+func (e *NodeDeleteBlockedError) Error() string {
+	if len(e.TunnelNames) == 0 {
+		return "无法删除该服务器：它仍是存在转发规则的隧道的最后一个入口服务器，请先迁移或删除相关转发，或为隧道新增其他入口服务器"
+	}
+	return fmt.Sprintf("无法删除该服务器：它仍是隧道「%s」的最后一个入口服务器且隧道下存在转发规则，请先迁移或删除相关转发，或为隧道新增其他入口服务器", strings.Join(e.TunnelNames, "、"))
+}
+
+func (e *NodeDeleteBlockedError) Unwrap() error {
+	return ErrNodeDeleteBlocked
+}
+
+func (r *Repository) CheckNodeDeletable(nodeID int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	return checkNodeDeletableTx(r.db, nodeID)
+}
+
+func checkNodeDeletableTx(tx *gorm.DB, nodeID int64) error {
+	if tx == nil {
+		return errors.New("database unavailable")
+	}
+	if nodeID <= 0 {
+		return nil
+	}
+	if receipt, err := (&Repository{db: tx}).OldestKernelSettlement(nodeID); err != nil {
+		return err
+	} else if receipt != nil {
+		return fmt.Errorf("%w，请等待服务器的计量回执结算后重试", ErrNodeDeleteBlocked)
+	}
+	type blockingTunnel struct {
+		ID   int64
+		Name string
+	}
+	var rows []blockingTunnel
+	err := tx.Raw(`
+		SELECT DISTINCT t.id, t.name
+		FROM tunnel t
+		WHERE (
+			EXISTS (
+				SELECT 1 FROM chain_tunnel c
+				WHERE c.tunnel_id = t.id AND c.chain_type = '1' AND c.node_id = ?
+			)
+			AND NOT EXISTS (
+				SELECT 1 FROM chain_tunnel c
+				WHERE c.tunnel_id = t.id AND c.chain_type = '1' AND c.node_id <> ?
+			)
+			AND EXISTS (
+				SELECT 1 FROM forward f
+				WHERE f.tunnel_id = t.id
+			)
+		)
+		OR EXISTS (
+			SELECT 1 FROM forward f
+			WHERE f.tunnel_id = t.id
+			  AND EXISTS (
+				  SELECT 1 FROM forward_port fp
+				  WHERE fp.forward_id = f.id AND fp.node_id = ?
+			  )
+			  AND NOT EXISTS (
+				  SELECT 1 FROM forward_port fp
+				  WHERE fp.forward_id = f.id AND fp.node_id <> ?
+			  )
+		)
+		ORDER BY t.id ASC
+	`, nodeID, nodeID, nodeID, nodeID).Scan(&rows).Error
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 {
+		names := make([]string, 0, len(rows))
+		for _, row := range rows {
+			name := strings.TrimSpace(row.Name)
+			if name == "" {
+				name = fmt.Sprintf("隧道#%d", row.ID)
+			}
+			names = append(names, name)
+		}
+		return &NodeDeleteBlockedError{TunnelNames: names}
+	}
+	var orphanCount int64
+	err = tx.Raw(`
+		SELECT COUNT(1)
+		FROM forward f
+		WHERE EXISTS (
+			SELECT 1 FROM forward_port fp
+			WHERE fp.forward_id = f.id AND fp.node_id = ?
+		)
+		AND NOT EXISTS (
+			SELECT 1 FROM forward_port fp
+			WHERE fp.forward_id = f.id AND fp.node_id <> ?
+		)
+	`, nodeID, nodeID).Scan(&orphanCount).Error
+	if err != nil {
+		return err
+	}
+	if orphanCount > 0 {
+		return &NodeDeleteBlockedError{}
+	}
+	return nil
+}
+
 func (r *Repository) DeleteNodeCascade(nodeID int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := checkNodeDeletableTx(tx, nodeID); err != nil {
+			return err
+		}
 		if err := tx.Where("node_id = ?", nodeID).Delete(&model.PendingForwardCleanup{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", nodeID).Delete(&model.NftCounterState{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", nodeID).Delete(&model.CounterStream{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("node_id = ?", nodeID).Delete(&model.CounterEpoch{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Where("node_id = ?", nodeID).Delete(&model.ForwardPort{}).Error; err != nil {
@@ -243,13 +391,35 @@ func (r *Repository) BeginTx() *gorm.DB {
 	return r.db.Begin()
 }
 
-func (r *Repository) UpdateTunnelOrder(tunnelID int64, inx int, now int64) {
+type TunnelOrderUpdate struct {
+	ID  int64 `json:"id"`
+	Inx int   `json:"inx"`
+}
+
+func (r *Repository) UpdateTunnelOrders(items []TunnelOrderUpdate, now int64) error {
 	if r == nil || r.db == nil {
-		return
+		return errors.New("repository not initialized")
 	}
-	_ = r.db.Model(&model.Tunnel{}).
-		Where("id = ?", tunnelID).
-		Updates(map[string]interface{}{"inx": inx, "updated_time": now}).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		for _, item := range items {
+			if item.ID <= 0 {
+				return ErrTunnelNotFound
+			}
+			result := tx.Model(&model.Tunnel{}).
+				Where("id = ?", item.ID).
+				Updates(map[string]interface{}{
+					"inx":          item.Inx,
+					"updated_time": now,
+				})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrTunnelNotFound
+			}
+		}
+		return nil
+	})
 }
 
 func (r *Repository) UpdateTunnelTx(tx *gorm.DB, tunnelID int64, name string, flow int64, trafficRatio float64, status int, inIP, ipPreference string, now int64) error {
@@ -344,21 +514,33 @@ func (r *Repository) RollbackTunnelUpdate(oldTunnel *model.Tunnel, oldChains []m
 				return err
 			}
 		}
-		for fid, fps := range oldForwardPorts {
-			entries := make([]struct {
-				NodeID int64
-				Port   int
-				InIP   string
-			}, len(fps))
-			for i, fp := range fps {
-				entries[i] = struct {
+		if len(oldForwardPorts) > 0 {
+			fids := make([]int64, 0, len(oldForwardPorts))
+			for fid := range oldForwardPorts {
+				fids = append(fids, fid)
+			}
+			// Clear current ports for all forwards being rolled back together first so
+			// sibling forwards in the same tunnel do not false-conflict with each other,
+			// while conflicts against all other forwards are still rejected.
+			if err := tx.Where("forward_id IN ?", fids).Delete(&model.ForwardPort{}).Error; err != nil {
+				return err
+			}
+			for fid, fps := range oldForwardPorts {
+				entries := make([]struct {
 					NodeID int64
 					Port   int
 					InIP   string
-				}{NodeID: fp.NodeID, Port: fp.Port, InIP: fp.InIP}
-			}
-			if err := txRepo.ReplaceForwardPorts(fid, entries); err != nil {
-				return err
+				}, len(fps))
+				for i, fp := range fps {
+					entries[i] = struct {
+						NodeID int64
+						Port   int
+						InIP   string
+					}{NodeID: fp.NodeID, Port: fp.Port, InIP: fp.InIP}
+				}
+				if err := txRepo.ReplaceForwardPorts(fid, entries); err != nil {
+					return err
+				}
 			}
 		}
 		return nil
@@ -463,13 +645,17 @@ func (r *Repository) DeleteForwardCascade(forwardID int64) error {
 		return errors.New("repository not initialized")
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("forward_id = ?", forwardID).Delete(&model.NftCounterState{}).Error; err != nil {
+		// A normal, confirmed delete already reset the realm counters. A
+		// force-delete or a failed ledger write still needs the old owner.
+		unsettled := tx.Table("forward_port AS p").Select("p.forward_id").
+			Where("p.forward_id = ?", forwardID).
+			Where(`EXISTS (SELECT 1 FROM nft_counter_state c WHERE c.forward_id=p.forward_id
+				AND c.node_id=p.node_id AND c.rule_hash LIKE 'realm:%' AND c.rule_hash <> 'realm:removed')
+				OR EXISTS (SELECT 1 FROM pending_kernel_settlement s WHERE s.node_id=p.node_id)`)
+		if err := queueForwardAccountingTx(tx, unsettled); err != nil {
 			return err
 		}
-		if err := tx.Where("forward_id = ?", forwardID).Delete(&model.ForwardPort{}).Error; err != nil {
-			return err
-		}
-		return tx.Where("id = ?", forwardID).Delete(&model.Forward{}).Error
+		return deleteForwardRowsTx(tx, tx.Where("id = ?", forwardID))
 	})
 }
 
@@ -482,6 +668,18 @@ func (r *Repository) ReplaceForwardPorts(forwardID int64, entries []struct {
 		return errors.New("repository not initialized")
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		for _, e := range entries {
+			if e.NodeID <= 0 || e.Port <= 0 {
+				continue
+			}
+			occupied, err := hasOtherForwardOnNodePortTx(tx, e.NodeID, e.Port, forwardID)
+			if err != nil {
+				return err
+			}
+			if occupied {
+				return fmt.Errorf("%w: node=%d port=%d", ErrForwardPortConflict, e.NodeID, e.Port)
+			}
+		}
 		if err := tx.Where("forward_id = ?", forwardID).Delete(&model.ForwardPort{}).Error; err != nil {
 			return err
 		}
@@ -567,6 +765,13 @@ func (r *Repository) CreateForwardTx(userID int64, userName, name string, tunnel
 		}
 		forwardID = fwd.ID
 		for _, nodeID := range entryNodeIDs {
+			occupied, err := hasOtherForwardOnNodePortTx(tx, nodeID, port, forwardID)
+			if err != nil {
+				return err
+			}
+			if occupied {
+				return fmt.Errorf("%w: node=%d port=%d", ErrForwardPortConflict, nodeID, port)
+			}
 			fp := model.ForwardPort{
 				ForwardID: forwardID,
 				NodeID:    nodeID,

@@ -61,7 +61,6 @@ func calculateBilledFlow(rawIn, rawOut int64, tunnelFlow int64, trafficRatio flo
 
 type flowUploadBatch struct {
 	resets         repo.FlowResetTargets
-	err            error
 	flowDeltas     []repo.FlowUploadCounterDelta
 	forwardTraffic map[int64]tunnelTrafficDelta
 }

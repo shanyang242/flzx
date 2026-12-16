@@ -20,7 +20,6 @@ func (h *Handler) StartBackgroundJobs() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	h.jobsCancel = cancel
-	h.jobsCtx = ctx
 	h.jobsStarted = true
 	h.jobsWG.Add(4)
 	h.jobsMu.Unlock()

@@ -19,16 +19,6 @@ import (
 	"go-backend/internal/store/model"
 )
 
-// ─── Type aliases for backward compatibility ─────────────────────────
-// Handlers still reference repo.User, repo.Node, etc.
-
-type User = model.User
-type ViteConfig = model.ViteConfig
-type UserTunnelDetail = model.UserTunnelDetail
-type UserForwardDetail = model.UserForwardDetail
-type StatisticsFlow = model.StatisticsFlow
-type Node = model.Node
-
 // ─── Repository ──────────────────────────────────────────────────────
 
 type Repository struct {
@@ -87,6 +77,8 @@ type FlowUploadCounterDelta struct {
 	UserTunnelID int64
 	InFlow       int64
 	OutFlow      int64
+	RawInFlow    int64
+	RawOutFlow   int64
 }
 
 func (r *Repository) DB() *gorm.DB {
@@ -121,24 +113,15 @@ func Open(path string) (*Repository, error) {
 	}
 	sqlDB.SetMaxOpenConns(1)
 
-	if err := prepareSQLiteLegacyColumns(db); err != nil {
+	if err := initializeSchema(db); err != nil {
 		_ = sqlDB.Close()
-		return nil, fmt.Errorf("prepare sqlite legacy schema: %w", err)
-	}
-	if err := autoMigrateAll(db); err != nil {
-		_ = sqlDB.Close()
-		return nil, fmt.Errorf("auto migrate: %w", err)
+		return nil, fmt.Errorf("initialize sqlite: %w", err)
 	}
 
 	repo := &Repository{db: db, dbPath: path}
 	if err := repo.seedData(db); err != nil {
 		_ = sqlDB.Close()
 		return nil, fmt.Errorf("seed initial data: %w", err)
-	}
-
-	if err := migrateSchema(db); err != nil {
-		_ = sqlDB.Close()
-		return nil, err
 	}
 
 	return repo, nil
@@ -153,59 +136,6 @@ func (r *Repository) Close() error {
 		return err
 	}
 	return sqlDB.Close()
-}
-
-func autoMigrateAll(db *gorm.DB) error {
-	return autoMigrateModels(db)
-}
-
-func autoMigrateModels(db *gorm.DB) error {
-	models := []interface{}{
-		&model.User{},
-		&model.Forward{},
-		&model.ForwardPort{},
-		&model.PendingForwardCleanup{},
-		&model.Node{},
-		&model.NodeUninstall{},
-		&model.NftCounterState{},
-		&model.StatisticsFlow{},
-		&model.Tunnel{},
-		&model.ChainTunnel{},
-		&model.UserTunnel{},
-		&model.ViteConfig{},
-		&model.SchemaVersion{},
-		&model.NodeKernel{},
-		&model.CounterStream{},
-		&model.CounterEpoch{},
-	}
-
-	m := db.Migrator()
-	hasNode := m.HasTable(&model.Node{})
-	hasTunnel := m.HasTable(&model.Tunnel{})
-	hasForward := m.HasTable(&model.Forward{})
-
-	for _, item := range models {
-		if hasNode {
-			if _, ok := item.(*model.Node); ok {
-				continue
-			}
-		}
-		if hasTunnel {
-			if _, ok := item.(*model.Tunnel); ok {
-				continue
-			}
-		}
-		if hasForward {
-			if _, ok := item.(*model.Forward); ok {
-				continue
-			}
-		}
-		if err := db.AutoMigrate(item); err != nil {
-			return err
-		}
-	}
-
-	return nil
 }
 
 const initialAdminPasswordAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
@@ -299,16 +229,12 @@ func (r *Repository) seedData(db *gorm.DB) error {
 		}
 	}
 
-	appNameConfig := model.ViteConfig{ID: 1, Name: "app_name", Value: "FLZX", Time: 1755147963000}
-	if err := db.Where("id = ?", 1).FirstOrCreate(&appNameConfig).Error; err != nil {
-		return err
-	}
 	now := time.Now().UnixMilli()
-	for name, value := range map[string]string{
-		"hide_footer_brand": "false",
+	for _, cfg := range []model.ViteConfig{
+		{Name: "app_name", Value: "FLZX", Time: now},
+		{Name: "hide_footer_brand", Value: "false", Time: now},
 	} {
-		cfg := model.ViteConfig{Name: name, Value: value, Time: now}
-		if err := db.Where("name = ?", name).FirstOrCreate(&cfg).Error; err != nil {
+		if err := db.Where("name = ?", cfg.Name).FirstOrCreate(&cfg).Error; err != nil {
 			return err
 		}
 	}

@@ -354,6 +354,8 @@ export const mapForwardApiItems = (items: ForwardApiItem[]): Forward[] => {
     status: typeof forward.status === "number" ? forward.status : 0,
     inFlow: forward.inFlow ?? 0,
     outFlow: forward.outFlow ?? 0,
+    rawInFlow: forward.rawInFlow,
+    rawOutFlow: forward.rawOutFlow,
     createdTime:
       typeof forward.createdTime === "string" ? forward.createdTime : "",
     updatedTime:

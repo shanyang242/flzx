@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -108,7 +109,8 @@ func TestCollectHostFactsAndSwapOnThisMachine(t *testing.T) {
 	if f.Arch == "" || f.Kernel == "" || f.Virtualization == "" {
 		t.Fatalf("facts on this machine: %+v", f)
 	}
-	if n := getProcessCount(); n <= 0 {
+	// Process totals come from /proc on the Linux deployment target.
+	if n := getProcessCount(); n < 0 || (runtime.GOOS == "linux" && n == 0) {
 		t.Fatalf("process count = %d", n)
 	}
 	used, total := getSwapInfo()

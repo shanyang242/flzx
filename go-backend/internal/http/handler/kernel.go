@@ -52,6 +52,9 @@ type agentKernelState struct {
 	Logs            string               `json:"logs,omitempty"`
 	FlushedCounters []agentKernelCounter `json:"flushedCounters,omitempty"`
 	FlushedEpoch    string               `json:"flushedEpoch,omitempty"`
+	NewCounters     []agentKernelCounter `json:"newCounters,omitempty"`
+	NftSyncPending  bool                 `json:"nftSyncPending,omitempty"`
+	NftError        string               `json:"nftError,omitempty"`
 }
 
 type agentKernelCounter struct {
@@ -63,11 +66,12 @@ type agentKernelCounter struct {
 }
 
 type agentKernelStatus struct {
-	Kernels      []agentKernelState   `json:"kernels"`
-	Counters     []agentKernelCounter `json:"counters"`
-	Epoch        string               `json:"epoch"`
-	NftAvailable bool                 `json:"nftAvailable"`
-	NftError     string               `json:"nftError"`
+	Kernels        []agentKernelState   `json:"kernels"`
+	Counters       []agentKernelCounter `json:"counters"`
+	Epoch          string               `json:"epoch"`
+	NftAvailable   bool                 `json:"nftAvailable"`
+	NftError       string               `json:"nftError"`
+	NftSyncPending bool                 `json:"nftSyncPending,omitempty"`
 }
 
 func remarshal(in interface{}, out interface{}) error {
@@ -134,20 +138,6 @@ func (h *Handler) repairKernelDrift(kernelID int64, pollStartedAt int64) error {
 }
 
 func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*model.NodeKernel) (map[string]interface{}, string, []int64, error)) error {
-	var (
-		enforceNodeID int64
-		enforceBatch  flowUploadBatch
-		shouldEnforce bool
-	)
-	// Registered before lockKernelApply so LIFO defer releases the kernel lock
-	// first and then dispatches quota enforcement asynchronously without
-	// re-entering lockKernelApply or the caller's quotaControlMu.
-	defer func() {
-		if shouldEnforce && enforceNodeID > 0 {
-			go h.enforceFlowUploadBatch(enforceNodeID, enforceBatch)
-		}
-	}()
-
 	unlock := lockKernelApply(kernelID)
 	defer unlock()
 
@@ -157,6 +147,10 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 	}
 	if k == nil {
 		return errors.New("内核不存在")
+	}
+	throughID, err := h.repo.PendingMigrationBound(k.NodeID)
+	if err != nil {
+		return err
 	}
 	payload, hash, activeForwardIDs, err := build(k)
 	if errors.Is(err, errKernelAlreadyConverged) {
@@ -168,6 +162,9 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 			"status": kernelStatusError, "last_error": err.Error(), "updated_time": now,
 		})
 		return err
+	}
+	if throughID > 0 {
+		payload["snapshotCounters"] = true
 	}
 	_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{"config_hash": hash, "updated_time": now})
 
@@ -189,21 +186,36 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 	}
 
 	var state agentKernelState
-	_ = remarshal(res.Data, &state)
+	if err := remarshal(res.Data, &state); err != nil {
+		return fmt.Errorf("无法读取内核回执: %w", err)
+	}
 	if k.Enabled == 0 {
 		activeForwardIDs = nil
 	}
-	batch, applied := h.commitKernelApplyCounters(k.NodeID, activeForwardIDs, state.FlushedEpoch, state.FlushedCounters, time.UnixMilli(now))
-	if applied && (len(batch.flowDeltas) > 0 || len(batch.resets.Users) > 0 || len(batch.resets.UserTunnels) > 0) {
-		enforceNodeID = k.NodeID
-		enforceBatch = batch
-		shouldEnforce = true
+	// Realm may already be serving the new configuration even when accounting
+	// is delayed. Preserve this distinction instead of rolling back the service.
+	accountingErr := state.NftError
+	if state.NftSyncPending {
+		if accountingErr == "" {
+			accountingErr = "计量规则等待重新同步"
+		}
+	} else if err := h.commitKernelApplyCounters(k.NodeID, kernelSettlement{
+		Active: activeForwardIDs, ThroughID: throughID,
+		Epoch: state.FlushedEpoch, Flushed: state.FlushedCounters, NewCounters: state.NewCounters,
+	}, now); err != nil {
+		log.Printf("kernel accounting node_id=%d: %v", k.NodeID, err)
+		accountingErr = "计量回执未结算，请检查数据库和面板日志"
 	}
 	fields := map[string]interface{}{
 		"applied_hash": hash,
 		"status":       kernelStateStatus(state, k.Enabled == 1),
 		"last_error":   state.Error,
 		"updated_time": now,
+	}
+	if accountingErr != "" {
+		_, _ = h.repo.SetNodeNftError(k.NodeID, truncate(accountingErr, 500))
+		fields["status"] = kernelStatusPending
+		fields["last_error"] = truncate(accountingErr, 500)
 	}
 	if state.Version != "" {
 		fields["installed_version"] = truncate(state.Version, 100)
@@ -268,6 +280,11 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 	if len(kernels) == 0 && !reconnecting {
 		return
 	}
+	if err := h.retryKernelSettlements(nodeID); err != nil {
+		log.Printf("retry kernel accounting node_id=%d: %v", nodeID, err)
+		_, _ = h.repo.SetNodeNftError(nodeID, "计量回执未结算，请检查数据库和面板日志")
+		return
+	}
 	sequence, err := h.repo.NextCounterSnapshot(nodeID, "kernel")
 	if err != nil {
 		log.Printf("counter sequence failed: %v", err)
@@ -285,7 +302,7 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 		return
 	}
 	nftErr := strings.TrimSpace(status.NftError)
-	if status.NftAvailable {
+	if status.NftAvailable && !status.NftSyncPending {
 		nftErr = ""
 	}
 	if _, err := h.repo.SetNodeNftError(nodeID, truncate(nftErr, 500)); err != nil {
@@ -327,7 +344,7 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 			continue
 		}
 		s, ok := byType[k.KernelType]
-		if !ok || s.ConfigHash != targetHash {
+		if !ok || s.ConfigHash != targetHash || status.NftSyncPending {
 			// The reconnect path owns its own retry. On status polls, repair any
 			// drift between the agent's live configHash and the DB's desired hash.
 			if reconnecting {
@@ -354,7 +371,7 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 		_ = h.repo.UpdateNodeKernelFields(k.ID, fields)
 	}
 
-	if !status.NftAvailable || len(status.Counters) == 0 {
+	if status.NftSyncPending || !status.NftAvailable || len(status.Counters) == 0 {
 		return
 	}
 	var realmCounters []agentKernelCounter
@@ -368,6 +385,14 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 	}
 	var batch flowUploadBatch
 	applied, err := h.repo.ApplyCounterSnapshot(nodeID, "kernel", sequence, status.Epoch, func(tx *repo.Repository) error {
+		// A concurrent Apply may have staged an uncommitted final snapshot
+		// while the status request was in flight. Never advance past it.
+		if pending, err := tx.OldestKernelSettlement(nodeID); err != nil || pending != nil {
+			if err != nil {
+				return err
+			}
+			return errors.New("存在待结算的计量回执")
+		}
 		var err error
 		batch, err = (&Handler{repo: tx}).applyRealmCountersTx(nodeID, status.Epoch, realmCounters, time.UnixMilli(now))
 		return err

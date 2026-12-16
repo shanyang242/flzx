@@ -2,10 +2,14 @@ package handler
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,7 +18,10 @@ import (
 	"go-backend/internal/kernel"
 	"go-backend/internal/portrange"
 	"go-backend/internal/store/model"
+	"go-backend/internal/store/repo"
 )
+
+var errNodeDeleteBusy = errors.New("该服务器存在正在保存或迁移中的转发规则，请稍后重试")
 
 func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -194,6 +201,10 @@ func (h *Handler) nodeDelete(w http.ResponseWriter, r *http.Request) {
 	// Without the flag (older API clients) only the panel record is removed.
 	result, err := h.deleteNode(id, asBool(req["uninstall"], false))
 	if err != nil {
+		if errors.Is(err, repo.ErrNodeDeleteBlocked) || errors.Is(err, errNodeDeleteBusy) {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
@@ -251,14 +262,15 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		scriptURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/install.sh", githubRepo, version)
 	}
 
-	var cmd string
+	// Keep the verified release origin independent of user-provided arguments.
+	const httpsOnly = " --proto '=https' --proto-redir '=https'"
+	cmd := "curl -fsSL " + scriptURL + " -o ./install.sh" + httpsOnly
 	if expectedSHA := trustedInstallScriptSHA256(); expectedSHA != "" {
-		cmd = fmt.Sprintf("curl -fsSL %s -o ./install.sh && printf '%%s  ./install.sh\\n' '%s' | sha256sum -c - && chmod +x ./install.sh && ./install.sh -a %s -s %s",
-			scriptURL, expectedSHA, address, secret)
+		cmd += fmt.Sprintf(" && printf '%%s  ./install.sh\\n' '%s' | sha256sum -c -", expectedSHA)
 	} else {
-		cmd = fmt.Sprintf("curl -fsSL %s -o ./install.sh && curl -fsSL %s.sha256 -o ./install.sh.sha256 && sha256sum -c ./install.sh.sha256 && rm -f ./install.sh.sha256 && chmod +x ./install.sh && ./install.sh -a %s -s %s",
-			scriptURL, scriptURL, address, secret)
+		cmd += " && curl -fsSL " + scriptURL + ".sha256 -o ./install.sh.sha256" + httpsOnly + " && sha256sum -c ./install.sh.sha256 && rm -f ./install.sh.sha256"
 	}
+	cmd += " && chmod +x ./install.sh && ./install.sh -a " + shellQuote(address) + " -s " + shellQuote(secret)
 	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
 	case "docker":
 		response.WriteJSON(w, response.OK(dockerInstallCommand(version, address, secret, req.Privileged)))
@@ -307,6 +319,10 @@ func trustedInstallScriptSHA256() string {
 	return ""
 }
 
+var panelHostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+
 // panelAgentAddress enforces TLS-only panel addresses for agent installs.
 // Bare host[:port] values default to https://; cleartext http:// and ws:// are rejected.
 func panelAgentAddress(raw string) (string, error) {
@@ -314,20 +330,47 @@ func panelAgentAddress(raw string) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
-	if index := strings.Index(raw, "://"); index >= 0 {
-		switch strings.ToLower(strings.TrimSpace(raw[:index])) {
-		case "https", "wss":
-		case "http", "ws":
-			return "", fmt.Errorf("面板后端地址仅支持 HTTPS/WSS 加密连接，禁止使用明文 HTTP/WS")
-		default:
-			return "", fmt.Errorf("不支持的面板地址协议，仅支持 HTTPS/WSS")
+	if ip, err := netip.ParseAddr(raw); err == nil && ip.Is6() && ip.Zone() == "" {
+		return "https://[" + ip.String() + "]", nil
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	invalid := errors.New("面板后端地址无效，请检查域名、IPv6 括号和端口")
+	if err != nil || u.User != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(raw, " \t\n\r") {
+		return "", invalid
+	}
+	switch u.Scheme {
+	case "https", "wss":
+	case "http", "ws":
+		return "", errors.New("面板后端地址仅支持 HTTPS/WSS 加密连接，禁止使用明文 HTTP/WS")
+	default:
+		return "", errors.New("不支持的面板地址协议，仅支持 HTTPS/WSS")
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") || strings.Contains(host, ":") {
+		ip, err := netip.ParseAddr(host)
+		if err != nil || !ip.Is6() || ip.Zone() != "" || !strings.HasPrefix(u.Host, "[") {
+			return "", invalid
+		}
+	} else {
+		if len(host) > 254 {
+			return "", invalid
+		}
+		for _, label := range strings.Split(strings.TrimSuffix(host, "."), ".") {
+			if !panelHostLabel.MatchString(label) {
+				return "", invalid
+			}
 		}
 	}
-	host := processServerAddress(raw)
-	if host == "" {
-		return "", fmt.Errorf("请先在设置 → 基本中填写并保存面板后端地址（https://域名 或 域名:端口），再生成安装命令")
+	if p := u.Port(); p != "" {
+		port, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || port == 0 {
+			return "", invalid
+		}
 	}
-	return "https://" + host, nil
+	return "https://" + u.Host, nil
 }
 
 type nodeInstallCommands struct {
@@ -345,7 +388,6 @@ type nodeInstallCommands struct {
 // same name is replaced, so the command also reinstalls.
 func dockerInstallCommand(version, panelAddr, secret string, privileged bool) string {
 	owner := strings.ToLower(strings.SplitN(githubRepo, "/", 2)[0])
-	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
 	privilegedFlag := ""
 	if privileged {
 		privilegedFlag = " --privileged"
@@ -363,11 +405,13 @@ fi
 image=%s
 docker pull "$image"
 if [ -n "$current" ]; then docker rm -f "$name"; fi
+# Re-arm only this explicit installation, never an automatic restart.
+docker run --rm -v "$data:$destination" --entrypoint /bin/sh "$image" -c 'rm -f /etc/flzx-agent/.uninstalled'
 docker run -d --name "$name" --restart unless-stopped --network host --cap-add NET_ADMIN%s \
   -v "$data:$destination" -e FLZX_AGENT_DATA_DIR="$destination" \
   -e FLZX_AGENT_ADDR=%s -e FLZX_AGENT_SECRET=%s "$image"`,
-		quote("ghcr.io/"+owner+"/flzx-agent:"+version), privilegedFlag, quote(panelAddr), quote(secret))
-	return "sh -c " + quote(script)
+		shellQuote("ghcr.io/"+owner+"/flzx-agent:"+version), privilegedFlag, shellQuote(panelAddr), shellQuote(secret))
+	return "sh -c " + shellQuote(script)
 }
 
 // dockerComposeInstallCommand keeps the compose file under a stable directory
@@ -380,9 +424,11 @@ func dockerComposeInstallCommand(version, panelAddr, secret string, privileged b
 	}
 	// Compose interpolates "$" in values; doubling it keeps the secret intact.
 	value := func(v string) string { return strconv.Quote(strings.ReplaceAll(v, "$", "$$")) }
-	return fmt.Sprintf(`mkdir -p /opt/docker/flzx-agent
+	return fmt.Sprintf(`(
+set -eu
+mkdir -p /opt/docker/flzx-agent
 # The file holds the node secret: create it unreadable to other users.
-(umask 077 && cat > /opt/docker/flzx-agent/docker-compose.yaml) <<'EOF'
+(umask 077 && cat > /opt/docker/flzx-agent/docker-compose.yaml.new) <<'EOF'
 services:
   flzx-agent:
     image: ghcr.io/%s/flzx-agent:%s
@@ -398,11 +444,15 @@ services:
       FLZX_AGENT_ADDR: %s
       FLZX_AGENT_SECRET: %s
 EOF
-chmod 600 /opt/docker/flzx-agent/docker-compose.yaml
+chmod 600 /opt/docker/flzx-agent/docker-compose.yaml.new
+docker compose -f /opt/docker/flzx-agent/docker-compose.yaml.new pull
+mv -f /opt/docker/flzx-agent/docker-compose.yaml.new /opt/docker/flzx-agent/docker-compose.yaml
 if docker container inspect flzx-agent >/dev/null 2>&1; then
   docker rm -f flzx-agent >/dev/null
 fi
-docker compose -f /opt/docker/flzx-agent/docker-compose.yaml up -d`,
+docker compose -f /opt/docker/flzx-agent/docker-compose.yaml run --rm --no-deps --entrypoint /bin/sh flzx-agent -c 'rm -f /etc/flzx-agent/.uninstalled'
+docker compose -f /opt/docker/flzx-agent/docker-compose.yaml up -d
+)`,
 		owner, version, privilegedLine, value(panelAddr), value(secret))
 }
 
@@ -412,17 +462,19 @@ func (h *Handler) nodeUpdateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Nodes []struct {
-			ID  int64 `json:"id"`
-			Inx int   `json:"inx"`
-		} `json:"nodes"`
+		Nodes []repo.NodeOrderUpdate `json:"nodes"`
 	}
 	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
-	for _, n := range req.Nodes {
-		h.repo.UpdateNodeOrder(n.ID, n.Inx, time.Now().UnixMilli())
+	if err := h.repo.UpdateNodeOrders(req.Nodes, time.Now().UnixMilli()); err != nil {
+		if errors.Is(err, repo.ErrNodeNotFound) {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+		return
 	}
 	response.WriteJSON(w, response.OKEmpty())
 }
@@ -476,6 +528,9 @@ func (h *Handler) nodeBatchDelete(w http.ResponseWriter, r *http.Request) {
 		result, err := h.deleteNode(id, uninstall)
 		if err != nil {
 			summary.Failed++
+			if errors.Is(err, repo.ErrNodeDeleteBlocked) || errors.Is(err, errNodeDeleteBusy) {
+				summary.Warnings = append(summary.Warnings, err.Error())
+			}
 			continue
 		}
 		summary.add(result)
@@ -521,10 +576,16 @@ func (s *nodeBatchDeleteResult) add(r nodeDeleteResult) {
 	s.Warnings = append(s.Warnings, r.Warnings...)
 }
 
-// deleteNode uninstalls the agent first, when asked, while the server record
-// and its SSH configuration still exist.
+// deleteNode validates deletability before uninstalling the agent, then
+// deletes the server record while re-checking consistency inside the DB tx.
 func (h *Handler) deleteNode(id int64, uninstall bool) (nodeDeleteResult, error) {
 	var result nodeDeleteResult
+	if h.hasReservedPortsOnNode(id) {
+		return result, errNodeDeleteBusy
+	}
+	if err := h.repo.CheckNodeDeletable(id); err != nil {
+		return result, err
+	}
 	if uninstall {
 		node, err := h.repo.GetNodeByID(id)
 		if err != nil {
@@ -533,6 +594,11 @@ func (h *Handler) deleteNode(id int64, uninstall bool) (nodeDeleteResult, error)
 		if node != nil {
 			result = h.uninstallNodeAgent(node)
 		}
+	}
+	h.forwardPortMu.Lock()
+	defer h.forwardPortMu.Unlock()
+	if h.hasReservedPortsOnNode(id) {
+		return result, errNodeDeleteBusy
 	}
 	return result, h.deleteNodeByID(id)
 }

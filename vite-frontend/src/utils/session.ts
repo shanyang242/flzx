@@ -1,3 +1,4 @@
+import { purgePrivateConfigCache } from "@/config/public-cache";
 import { clearPageCache } from "@/hooks/use-cached-state";
 
 export const SESSION_STORAGE_KEYS = {
@@ -7,14 +8,6 @@ export const SESSION_STORAGE_KEYS = {
   admin: "admin",
   requirePasswordChange: "require_password_change",
 } as const;
-
-export interface SessionData {
-  token: string | null;
-  roleId: number | null;
-  name: string | null;
-  isAdmin: boolean;
-  requirePasswordChange: boolean;
-}
 
 export interface LoginSessionPayload {
   token: string;
@@ -70,16 +63,6 @@ export const getRequirePasswordChange = (): boolean => {
   );
 };
 
-export const readSession = (): SessionData => {
-  return {
-    token: getToken(),
-    roleId: getRoleId(),
-    name: getSessionName(),
-    isAdmin: getAdminFlag(),
-    requirePasswordChange: getRequirePasswordChange(),
-  };
-};
-
 export const writeLoginSession = (payload: LoginSessionPayload): void => {
   clearPageCache();
   localStorage.setItem(SESSION_STORAGE_KEYS.token, payload.token);
@@ -99,6 +82,7 @@ export const writeLoginSession = (payload: LoginSessionPayload): void => {
 
 export const clearSession = (): void => {
   clearPageCache();
+  purgePrivateConfigCache();
   localStorage.removeItem(SESSION_STORAGE_KEYS.token);
   localStorage.removeItem(SESSION_STORAGE_KEYS.roleId);
   localStorage.removeItem(SESSION_STORAGE_KEYS.name);

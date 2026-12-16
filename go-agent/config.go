@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"flzx-agent/internal/agent"
 )
 
 // Config holds the panel address and node secret for the agent.
@@ -27,8 +29,8 @@ func LoadConfig(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("解析配置文件失败: %v", err)
 	}
 	config.Addr = strings.TrimSpace(config.Addr)
-	if config.Addr == "" {
-		return nil, fmt.Errorf("服务器地址不能为空，请设置 FLZX_AGENT_ADDR 环境变量或 config.json 中的 addr")
+	if _, err := agent.PanelHost(config.Addr); err != nil {
+		return nil, err
 	}
 	return &config, nil
 }
@@ -40,6 +42,11 @@ func ApplyEnvConfig(configPath string) error {
 	secret := strings.TrimSpace(os.Getenv("FLZX_AGENT_SECRET"))
 	if addr == "" && secret == "" {
 		return nil
+	}
+	if addr != "" {
+		if _, err := agent.PanelHost(addr); err != nil {
+			return err
+		}
 	}
 
 	var config Config

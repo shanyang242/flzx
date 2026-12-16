@@ -71,11 +71,3 @@ export const validateTunnelForm = (
 
   return errors;
 };
-
-export const getTunnelFlowDisplay = (flow?: number) => {
-  return flow === 2 ? "双向" : "单向";
-};
-
-export const getTunnelTypeDisplay = () => {
-  return { text: "端口转发", color: "primary" };
-};

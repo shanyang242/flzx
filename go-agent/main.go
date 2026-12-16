@@ -18,6 +18,7 @@ func main() {
 
 	var printVersion bool
 	flag.BoolVar(&printVersion, "V", false, "print version")
+	checkConfig := flag.String("check-config", "", "validate a config file and exit without starting services")
 	flag.Parse()
 
 	if printVersion {
@@ -26,6 +27,14 @@ func main() {
 		os.Exit(0)
 	}
 
+	if *checkConfig != "" {
+		cfg, err := LoadConfig(*checkConfig)
+		if err != nil || cfg.Secret == "" {
+			fmt.Fprintln(os.Stderr, "配置预检失败，请检查 JSON、节点密钥及 HTTPS/WSS 面板地址。")
+			os.Exit(1)
+		}
+		return
+	}
 	if err := disableCoreDumps(); err != nil {
 		fmt.Printf("⚠️ 关闭 core dump 失败: %v\n", err)
 	}

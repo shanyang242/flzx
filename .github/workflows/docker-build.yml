@@ -341,9 +341,12 @@ jobs:
           # 复制并修改 docker-compose 文件
           cp docker-compose-v4.yml ./artifacts/docker-compose-v4.yml
 
-          # 替换镜像地址为 GHCR
-          sed -i "s|image: .*flzx-panel-backend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/flzx-panel-backend:${VERSION}|g" ./artifacts/docker-compose-v4.yml
-          sed -i "s|image: .*flzx-panel-frontend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/flzx-panel-frontend:${VERSION}|g" ./artifacts/docker-compose-v4.yml
+          # 替换镜像地址为 GHCR，保留 FLZX_VERSION 变量覆盖能力（默认当前发布版本）
+          sed -i "s|image: .*flzx-panel-backend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/flzx-panel-backend:\${FLZX_VERSION:-${VERSION}}|g" ./artifacts/docker-compose-v4.yml
+          sed -i "s|image: .*flzx-panel-frontend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/flzx-panel-frontend:\${FLZX_VERSION:-${VERSION}}|g" ./artifacts/docker-compose-v4.yml
+          sed -i "s|FLZX_VERSION: \\\${FLZX_VERSION:-[^}]*}|FLZX_VERSION: \${FLZX_VERSION:-${VERSION}}|g" ./artifacts/docker-compose-v4.yml
+          grep -Fq "image: ${{ env.REGISTRY }}/${OWNER}/flzx-panel-backend:\${FLZX_VERSION:-${VERSION}}" ./artifacts/docker-compose-v4.yml
+          grep -Fq "image: ${{ env.REGISTRY }}/${OWNER}/flzx-panel-frontend:\${FLZX_VERSION:-${VERSION}}" ./artifacts/docker-compose-v4.yml
 
           # 校验与后端内嵌摘要一致的 install.sh
           (cd ./artifacts && sha256sum -c install.sh.sha256)

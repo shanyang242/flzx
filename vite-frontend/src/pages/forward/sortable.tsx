@@ -204,5 +204,8 @@ export const ForwardPageShell = ({
   );
 
 export const getForwardDisplayFlow = (forward: Forward): number => {
-  return (forward.inFlow || 0) + (forward.outFlow || 0);
+  return (
+    (forward.rawInFlow ?? forward.inFlow ?? 0) +
+    (forward.rawOutFlow ?? forward.outFlow ?? 0)
+  );
 };

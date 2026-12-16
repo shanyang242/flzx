@@ -24,6 +24,25 @@ type batchOperationResult struct {
 	SuccessCount int                  `json:"successCount"`
 	FailCount    int                  `json:"failCount"`
 	Failures     []batchFailureDetail `json:"failures,omitempty"`
+	PendingCount int                  `json:"pendingCount,omitempty"`
+	Warnings     []string             `json:"warnings,omitempty"`
+}
+
+// A rule may have multiple offline entries. Count the rule once and keep
+// the node warnings separate from hard failures.
+func (r *batchOperationResult) recordDeployment(id int64, name string, warnings []string, err error) {
+	switch {
+	case err != nil:
+		r.FailCount++
+		r.Failures = appendBatchFailure(r.Failures, id, name, err)
+	case len(warnings) > 0:
+		r.PendingCount++
+		for _, message := range warnings {
+			r.Warnings = append(r.Warnings, fmt.Sprintf("#%d %s", id, message))
+		}
+	default:
+		r.SuccessCount++
+	}
 }
 
 func appendBatchFailure(failures []batchFailureDetail, id int64, name string, err error) []batchFailureDetail {

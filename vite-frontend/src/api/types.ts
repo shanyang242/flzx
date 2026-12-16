@@ -42,6 +42,8 @@ export interface ForwardApiItem {
   remoteAddr?: string;
   inFlow?: number;
   outFlow?: number;
+  rawInFlow?: number;
+  rawOutFlow?: number;
   userId?: number;
   tunnelId?: number;
   proxyProtocol?: number;
@@ -133,9 +135,6 @@ export interface TunnelDiagnosisApiItem {
   averageTime?: number;
   packetLoss?: number;
   fromChainType?: number;
-  fromInx?: number;
-  toChainType?: number;
-  toInx?: number;
   [key: string]: unknown;
 }
 
@@ -155,6 +154,8 @@ export interface ForwardDiagnosisApiData {
 export interface BatchOperationResult {
   successCount: number;
   failCount: number;
+  pendingCount?: number;
+  warnings?: string[];
   failures?: BatchOperationFailure[];
   [key: string]: unknown;
 }
