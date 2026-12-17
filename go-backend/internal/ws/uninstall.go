@@ -2,7 +2,6 @@ package ws
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -23,26 +22,28 @@ func (s *Server) serveUninstalledNode(w http.ResponseWriter, r *http.Request, se
 	if err != nil || pending == nil {
 		return false
 	}
+	crypto, err := security.NewAESCrypto(secret)
+	if err != nil {
+		return false
+	}
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return true
 	}
 	defer conn.Close()
+	conn.SetReadLimit(wsUninstallReadLimit)
 
-	crypto, _ := security.NewAESCrypto(secret)
-	requestID := fmt.Sprintf("uninstall_%d", time.Now().UnixNano())
+	requestID := newRequestID("uninstall")
 	payload, err := json.Marshal(map[string]interface{}{"type": "UninstallAgent", "data": nil, "requestId": requestID})
 	if err != nil {
 		return true
 	}
-	if crypto != nil {
-		encrypted, err := crypto.Encrypt(payload)
-		if err != nil {
-			return true
-		}
-		if payload, err = json.Marshal(map[string]interface{}{"encrypted": true, "data": encrypted, "timestamp": time.Now().UnixMilli()}); err != nil {
-			return true
-		}
+	encrypted, err := crypto.Encrypt(payload)
+	if err != nil {
+		return true
+	}
+	if payload, err = json.Marshal(map[string]interface{}{"encrypted": true, "data": encrypted, "timestamp": time.Now().UnixMilli()}); err != nil {
+		return true
 	}
 	if err := writeWSMessage(&connWrap{conn: conn}, websocket.TextMessage, payload); err != nil {
 		return true
@@ -54,8 +55,8 @@ func (s *Server) serveUninstalledNode(w http.ResponseWriter, r *http.Request, se
 		if err != nil {
 			return true // Still pending; retried on the next connection.
 		}
-		text := decryptIfNeeded(raw, crypto, secret)
-		if !strings.Contains(text, requestID) {
+		text, ok := decryptNodePayload(raw, crypto, secret)
+		if !ok || !strings.Contains(text, requestID) {
 			continue
 		}
 		var resp commandResponse

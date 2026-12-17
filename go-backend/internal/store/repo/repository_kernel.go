@@ -94,6 +94,19 @@ func (r *Repository) ListRealmForwardsByNode(nodeID int64) ([]model.ForwardRecor
 	return forwardRecordsFromModels(forwards), nil
 }
 
+// ListRealmGrantsByNode loads only account/tunnel pairs used on this node.
+func (r *Repository) ListRealmGrantsByNode(nodeID int64) ([]model.UserTunnel, error) {
+	if r == nil || r.db == nil {
+		return nil, errors.New("repository not initialized")
+	}
+	var grants []model.UserTunnel
+	err := r.db.Model(&model.UserTunnel{}).
+		Joins("JOIN forward AS f ON f.user_id = user_tunnel.user_id AND f.tunnel_id = user_tunnel.tunnel_id").
+		Joins("JOIN forward_port AS fp ON fp.forward_id = f.id").
+		Where("fp.node_id = ?", nodeID).Distinct("user_tunnel.*").Find(&grants).Error
+	return grants, err
+}
+
 func defaultString(value, fallback string) string {
 	if strings.TrimSpace(value) == "" {
 		return fallback
@@ -102,8 +115,14 @@ func defaultString(value, fallback string) string {
 }
 
 func NormalizeForwardProxyProtocol(legacy, receive, send int) (int, int) {
+	if receive < 0 || receive > 2 {
+		receive = 0
+	}
 	if send == 0 && legacy > 0 {
 		send = legacy
+	}
+	if send < 0 || send > 2 {
+		send = 0
 	}
 	return receive, send
 }

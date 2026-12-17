@@ -7,12 +7,14 @@ COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 RUN corepack enable pnpm && pnpm install --frozen-lockfile
 
 COPY . .
-RUN pnpm run build
+ARG VITE_API_BASE
+ARG FLZX_TRUSTED_PANEL_ORIGINS
+RUN node scripts/nginx-csp.mjs nginx.production.conf && pnpm run build
 
 # 生产阶段
 FROM nginx:stable-alpine AS production-stage
 
-COPY nginx.conf /etc/nginx/nginx.conf
+COPY --from=builder /app/nginx.production.conf /etc/nginx/nginx.conf
 
 COPY --from=builder /app/dist /usr/share/nginx/html
 

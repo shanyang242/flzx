@@ -11,13 +11,16 @@
 | `/api/v1/tunnel/diagnose` | `{"tunnelId":1}` |
 | `/api/v1/tunnel/batch-redeploy` | `{"ids":[1,2]}`，结果分为 `successCount`、`pendingCount`（缺省 0）、`failCount`，离线入口见 `warnings` |
 | `/api/v1/tunnel/update-order` | `{"tunnels":[{"id":1,"inx":0}]}` |
-| `/api/v1/tunnel/delete-preview` | `{"id":1}`，查询关联转发 |
-| `/api/v1/tunnel/delete` | `{"id":1}`，按普通删除流程处理 |
-| `/api/v1/tunnel/delete-with-forwards` | `{"id":1,"action":"replace","targetTunnelId":2}`，或明确授权的 `action: "delete_forwards"` |
-| `/api/v1/tunnel/batch-delete-preview` | `{"ids":[1,2]}` |
-| `/api/v1/tunnel/batch-delete-with-forwards` | `ids`、`action` 和替换时的 `targetTunnelId` |
+| `/api/v1/tunnel/delete-preview` | `{"id":1}`，返回关联规则及 `previewVersion` |
+| `/api/v1/tunnel/delete` | `{"id":1}`，仅删除空隧道 |
+| `/api/v1/tunnel/batch-delete` | `{"ids":[1,2]}`，逐项检查，只删除空隧道 |
+| `/api/v1/tunnel/delete-with-forwards` | `{"id":1,"action":"replace","targetTunnelId":2,"previewVersion":"预览原值"}` |
+| `/api/v1/tunnel/batch-delete-preview` | `{"ids":[1,2]}`，逐项返回 `tunnelId` 和 `previewVersion` |
+| `/api/v1/tunnel/batch-delete-with-forwards` | `{"ids":[1,2],"action":"delete_empty","previewVersions":{"1":"原值一","2":"原值二"}}`，迁移时另传 `targetTunnelId` |
 
 可用线路和 `/api/v1/user/package` 的 `tunnels` 列表返回 `portRanges`，即所有入口服务器允许端口的交集。每段为包含两端的 `{"min":30000,"max":30010}`，单个端口的两端相等。空数组表示没有共同端口。非空时保留兼容字段 `portRangeMin` 和 `portRangeMax`，其中可能夹有不可用的端口。实际空闲情况以保存时校验为准。
+
+批量预览、删除和重新下发每次最多提交 100 个 `ids`，按原数组长度检查后去重。跨批操作先去重，再逐批预览并汇总。替换目标不得出现在任意批次的删除列表中。预览不完整时不要执行删除，写请求中断后先核对已处理结果。
 
 ## 线路结构
 
@@ -41,4 +44,6 @@
 
 使用 `replace` 时，目标授权和名额按每条规则的所属用户核对。迁移失败时保留源隧道，返回失败明细。成功迁移后，清理失败的旧监听也会进入重试队列。
 
-删除前调用预览。用户要求保留规则时用 `replace` 并确认目标线路的权限、端口和配置兼容；用户明确要求连规则一起删除时才用 `delete_forwards`。预览结果有未明确处置的关联转发时，先明确处理方式。
+删除前调用预览。空隧道用 `delete_empty`。保留规则时用 `replace` 并确认目标线路的权限、端口和配置兼容。仅在用户明确要求连规则一起删除时使用 `delete_forwards`。
+
+提交时原样回传预览版本。批量请求按本批 ID 从预览的 `items` 中组装 `previewVersions`，先核对 ID 无缺失、重复或多余项。版本覆盖全部关联规则 ID，界面显示的样例只是其中一部分。关联规则变化时，单条处理接口返回业务码 `409`，批量接口在 `failures` 中列出冲突项。对冲突项重新预览并确认后再提交。

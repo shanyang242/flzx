@@ -166,6 +166,9 @@ func (r *Repository) seedData(db *gorm.DB) error {
 		if adminUsername == "" {
 			adminUsername = "admin_user"
 		}
+		if !security.ValidUsername(adminUsername) {
+			return fmt.Errorf("FLZX_INIT_ADMIN_USER 不能超过 %d 个字符", security.MaxUsernameRunes)
+		}
 		presetPassword := strings.TrimSpace(os.Getenv("FLZX_INIT_ADMIN_PASSWORD"))
 		rawPassword := presetPassword
 		mustChange := 1

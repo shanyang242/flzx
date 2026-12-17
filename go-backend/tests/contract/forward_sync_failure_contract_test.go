@@ -428,8 +428,9 @@ func startMockNodeSessionWithCommandFailures(t *testing.T, baseURL string, nodeS
 			}
 
 			var cmd struct {
-				Type      string `json:"type"`
-				RequestID string `json:"requestId"`
+				Type      string          `json:"type"`
+				RequestID string          `json:"requestId"`
+				Data      json.RawMessage `json:"data"`
 			}
 			if err := json.Unmarshal(plain, &cmd); err != nil {
 				continue
@@ -448,6 +449,18 @@ func startMockNodeSessionWithCommandFailures(t *testing.T, baseURL string, nodeS
 				"message":   "OK",
 				"requestId": cmd.RequestID,
 			}
+			if cmd.Type == "KernelApply" && !shouldFail {
+				var data struct {
+					Hash                      string
+					Enabled, SnapshotCounters bool
+				}
+				_ = json.Unmarshal(cmd.Data, &data)
+				state := map[string]any{"type": "realm", "configHash": data.Hash, "running": data.Enabled}
+				if data.SnapshotCounters {
+					state["snapshotStatus"] = "empty"
+				}
+				respPayload["data"] = state
+			}
 			if shouldFail {
 				if strings.TrimSpace(failMsg) == "" {
 					failMsg = "mock command failed"
@@ -458,6 +471,13 @@ func startMockNodeSessionWithCommandFailures(t *testing.T, baseURL string, nodeS
 			respBytes, err := json.Marshal(respPayload)
 			if err != nil {
 				continue
+			}
+			if crypto, cryptoErr := security.NewAESCrypto(nodeSecret); cryptoErr == nil {
+				if enc, encErr := crypto.Encrypt(respBytes); encErr == nil {
+					if wrapped, wErr := json.Marshal(map[string]interface{}{"encrypted": true, "data": enc, "timestamp": time.Now().UnixMilli()}); wErr == nil {
+						respBytes = wrapped
+					}
+				}
 			}
 			_ = conn.WriteMessage(websocket.TextMessage, respBytes)
 		}
@@ -548,6 +568,18 @@ func startMockNodeSessionWithCommandRecorder(t *testing.T, baseURL string, nodeS
 				"message":   "OK",
 				"requestId": cmd.RequestID,
 			}
+			if cmd.Type == "KernelApply" && !shouldFail {
+				var data struct {
+					Hash                      string
+					Enabled, SnapshotCounters bool
+				}
+				_ = json.Unmarshal(cmd.Data, &data)
+				state := map[string]any{"type": "realm", "configHash": data.Hash, "running": data.Enabled}
+				if data.SnapshotCounters {
+					state["snapshotStatus"] = "empty"
+				}
+				respPayload["data"] = state
+			}
 			if shouldFail {
 				if strings.TrimSpace(failMsg) == "" {
 					failMsg = "mock command failed"
@@ -558,6 +590,13 @@ func startMockNodeSessionWithCommandRecorder(t *testing.T, baseURL string, nodeS
 			respBytes, err := json.Marshal(respPayload)
 			if err != nil {
 				continue
+			}
+			if crypto, cryptoErr := security.NewAESCrypto(nodeSecret); cryptoErr == nil {
+				if enc, encErr := crypto.Encrypt(respBytes); encErr == nil {
+					if wrapped, wErr := json.Marshal(map[string]interface{}{"encrypted": true, "data": enc, "timestamp": time.Now().UnixMilli()}); wErr == nil {
+						respBytes = wrapped
+					}
+				}
 			}
 			_ = conn.WriteMessage(websocket.TextMessage, respBytes)
 		}

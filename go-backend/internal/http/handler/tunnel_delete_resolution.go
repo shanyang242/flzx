@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -13,11 +14,13 @@ import (
 const tunnelDeletePreviewSampleLimit = 5
 
 const (
+	tunnelDeleteActionEmpty          = "delete_empty"
 	tunnelDeleteActionReplace        = "replace"
 	tunnelDeleteActionDeleteForwards = "delete_forwards"
 )
 
 var (
+	errTunnelPreviewChanged      = errors.New("隧道关联规则已变化或缺少确认，请重新预览")
 	errInvalidTunnelDeleteTarget = errors.New("invalid tunnel delete target")
 )
 
@@ -30,6 +33,7 @@ type tunnelDeleteForwardPreviewItem struct {
 }
 
 type tunnelDeletePreviewData struct {
+	PreviewVersion string                           `json:"previewVersion"`
 	TunnelID       int64                            `json:"tunnelId"`
 	TunnelName     string                           `json:"tunnelName"`
 	ForwardCount   int                              `json:"forwardCount"`
@@ -43,15 +47,17 @@ type tunnelBatchDeletePreviewData struct {
 }
 
 type tunnelDeleteWithForwardsRequest struct {
+	PreviewVersion string `json:"previewVersion"`
 	ID             int64  `json:"id"`
 	Action         string `json:"action"`
 	TargetTunnelID int64  `json:"targetTunnelId"`
 }
 
 type tunnelBatchDeleteWithForwardsRequest struct {
-	IDs            []int64 `json:"ids"`
-	Action         string  `json:"action"`
-	TargetTunnelID int64   `json:"targetTunnelId"`
+	PreviewVersions map[int64]string `json:"previewVersions"`
+	IDs             []int64          `json:"ids"`
+	Action          string           `json:"action"`
+	TargetTunnelID  int64            `json:"targetTunnelId"`
 }
 
 type tunnelDeleteWithForwardsResult struct {
@@ -116,12 +122,17 @@ func (h *Handler) tunnelBatchDeletePreview(w http.ResponseWriter, r *http.Reques
 	var req struct {
 		IDs []int64 `json:"ids"`
 	}
-	if err := decodeJSON(r.Body, &req); err != nil || len(req.IDs) == 0 {
+	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
+	normalizedIDs, err := validateBatchIDs(req.IDs)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 
-	preview, err := h.buildTunnelBatchDeletePreview(req.IDs)
+	preview, err := h.buildTunnelBatchDeletePreview(normalizedIDs)
 	if err != nil {
 		if strings.Contains(err.Error(), "不存在") {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -158,8 +169,12 @@ func (h *Handler) tunnelDeleteWithForwards(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	result, failures, err := h.processTunnelDeleteWithForwards(req.ID, action, req.TargetTunnelID)
+	result, failures, err := h.processTunnelDeleteWithForwards(req.ID, action, req.TargetTunnelID, req.PreviewVersion)
 	if err != nil {
+		if errors.Is(err, errTunnelPreviewChanged) {
+			response.WriteJSON(w, response.Err(409, err.Error()))
+			return
+		}
 		if err == errInvalidTunnelDeleteTarget {
 			response.WriteJSON(w, response.ErrDefault("目标隧道不能为空"))
 			return
@@ -191,8 +206,13 @@ func (h *Handler) tunnelBatchDeleteWithForwards(w http.ResponseWriter, r *http.R
 	}
 
 	var req tunnelBatchDeleteWithForwardsRequest
-	if err := decodeJSON(r.Body, &req); err != nil || len(req.IDs) == 0 {
+	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
+		return
+	}
+	normalizedIDs, err := validateBatchIDs(req.IDs)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 
@@ -206,12 +226,6 @@ func (h *Handler) tunnelBatchDeleteWithForwards(w http.ResponseWriter, r *http.R
 			response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
 			return
 		}
-	}
-
-	normalizedIDs := normalizeTunnelIDs(req.IDs)
-	if len(normalizedIDs) == 0 {
-		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
-		return
 	}
 
 	if action == tunnelDeleteActionReplace {
@@ -230,7 +244,7 @@ func (h *Handler) tunnelBatchDeleteWithForwards(w http.ResponseWriter, r *http.R
 	result := tunnelBatchDeleteWithForwardsResult{}
 	for _, tunnelID := range normalizedIDs {
 		tunnelName, _ := h.repo.GetTunnelName(tunnelID)
-		singleResult, failures, processErr := h.processTunnelDeleteWithForwards(tunnelID, action, req.TargetTunnelID)
+		singleResult, failures, processErr := h.processTunnelDeleteWithForwards(tunnelID, action, req.TargetTunnelID, req.PreviewVersions[tunnelID])
 		if processErr != nil {
 			result.FailCount++
 			result.Failures = appendBatchFailure(result.Failures, tunnelID, tunnelName, processErr)
@@ -297,6 +311,7 @@ func (h *Handler) buildTunnelDeletePreview(tunnelID int64) (*tunnelDeletePreview
 	}
 
 	return &tunnelDeletePreviewData{
+		PreviewVersion: tunnelDependencyVersion(tunnelID, forwards),
 		TunnelID:       tunnelID,
 		TunnelName:     tunnelName,
 		ForwardCount:   len(forwards),
@@ -305,10 +320,9 @@ func (h *Handler) buildTunnelDeletePreview(tunnelID int64) (*tunnelDeletePreview
 }
 
 func (h *Handler) buildTunnelBatchDeletePreview(ids []int64) (*tunnelBatchDeletePreviewData, error) {
-	normalizedIDs := normalizeTunnelIDs(ids)
-	items := make([]tunnelDeletePreviewData, 0, len(normalizedIDs))
+	items := make([]tunnelDeletePreviewData, 0, len(ids))
 	totalForwardCount := 0
-	for _, id := range normalizedIDs {
+	for _, id := range ids {
 		preview, err := h.buildTunnelDeletePreview(id)
 		if err != nil {
 			return nil, err
@@ -326,28 +340,12 @@ func (h *Handler) buildTunnelBatchDeletePreview(ids []int64) (*tunnelBatchDelete
 func normalizeTunnelDeleteAction(action string) (string, error) {
 	normalized := strings.TrimSpace(action)
 	if normalized == "" {
-		return tunnelDeleteActionDeleteForwards, nil
+		return tunnelDeleteActionEmpty, nil
 	}
-	if normalized != tunnelDeleteActionReplace && normalized != tunnelDeleteActionDeleteForwards {
+	if normalized != tunnelDeleteActionEmpty && normalized != tunnelDeleteActionReplace && normalized != tunnelDeleteActionDeleteForwards {
 		return "", errors.New("invalid tunnel delete action")
 	}
 	return normalized, nil
-}
-
-func normalizeTunnelIDs(ids []int64) []int64 {
-	seen := make(map[int64]struct{}, len(ids))
-	out := make([]int64, 0, len(ids))
-	for _, id := range ids {
-		if id <= 0 {
-			continue
-		}
-		if _, exists := seen[id]; exists {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
-	}
-	return out
 }
 
 func summarizeTunnelDeleteRuleFailures(failures []batchFailureDetail) string {
@@ -371,38 +369,49 @@ func summarizeTunnelDeleteRuleFailures(failures []batchFailureDetail) string {
 	return strings.Join(parts, "；")
 }
 
-func (h *Handler) processTunnelDeleteWithForwards(tunnelID int64, action string, targetTunnelID int64) (tunnelDeleteWithForwardsResult, []batchFailureDetail, error) {
-	preview, err := h.buildTunnelDeletePreview(tunnelID)
+// ListForwardsByTunnel returns the entire dependency set in ascending ID order.
+// The short list shown in the dialog is only a sample.
+func tunnelDependencyVersion(id int64, forwards []forwardRecord) string {
+	digest := sha256.New()
+	fmt.Fprintf(digest, "tunnel/%d", id)
+	for _, f := range forwards {
+		fmt.Fprintf(digest, "/%d", f.ID)
+	}
+	return fmt.Sprintf("%x", digest.Sum(nil))
+}
+
+func (h *Handler) processTunnelDeleteWithForwards(tunnelID int64, action string, targetTunnelID int64, version string) (tunnelDeleteWithForwardsResult, []batchFailureDetail, error) {
+	if _, err := h.getTunnelRecord(tunnelID); err != nil {
+		return tunnelDeleteWithForwardsResult{}, nil, err
+	}
+	forwards, err := h.listForwardsByTunnel(tunnelID)
 	if err != nil {
 		return tunnelDeleteWithForwardsResult{}, nil, err
 	}
-
-	result := tunnelDeleteWithForwardsResult{ForwardCount: preview.ForwardCount}
-	if preview.ForwardCount == 0 {
-		if err := h.deleteTunnelAndCleanup(tunnelID); err != nil {
-			return tunnelDeleteWithForwardsResult{}, nil, err
-		}
-		return result, nil, nil
+	result := tunnelDeleteWithForwardsResult{ForwardCount: len(forwards)}
+	if (version != "" || len(forwards) > 0) && version != tunnelDependencyVersion(tunnelID, forwards) {
+		return result, nil, errTunnelPreviewChanged
 	}
-
+	if len(forwards) == 0 || action == tunnelDeleteActionEmpty {
+		return result, nil, h.deleteTunnelAndCleanup(tunnelID)
+	}
 	if action == tunnelDeleteActionDeleteForwards {
-		result.DeletedForwardCount = preview.ForwardCount
-		if err := h.deleteTunnelAndCleanup(tunnelID); err != nil {
-			return tunnelDeleteWithForwardsResult{}, nil, err
+		if err := h.deleteTunnelByID(tunnelID, version); err != nil {
+			return result, nil, err
 		}
+		result.DeletedForwardCount = len(forwards)
 		return result, nil, nil
 	}
-
 	if targetTunnelID <= 0 {
 		return tunnelDeleteWithForwardsResult{}, nil, errInvalidTunnelDeleteTarget
 	}
 	if targetTunnelID == tunnelID {
 		return tunnelDeleteWithForwardsResult{}, nil, errors.New("目标隧道不能与当前隧道相同")
 	}
-	return h.processTunnelDeleteReplaceAction(tunnelID, targetTunnelID, result)
+	return h.processTunnelDeleteReplaceAction(tunnelID, targetTunnelID, result, forwards)
 }
 
-func (h *Handler) processTunnelDeleteReplaceAction(tunnelID, targetTunnelID int64, result tunnelDeleteWithForwardsResult) (tunnelDeleteWithForwardsResult, []batchFailureDetail, error) {
+func (h *Handler) processTunnelDeleteReplaceAction(tunnelID, targetTunnelID int64, result tunnelDeleteWithForwardsResult, forwards []forwardRecord) (tunnelDeleteWithForwardsResult, []batchFailureDetail, error) {
 	targetTunnel, err := h.getTunnelRecord(targetTunnelID)
 	if err != nil {
 		return tunnelDeleteWithForwardsResult{}, nil, errors.New("目标隧道不存在")
@@ -411,7 +420,7 @@ func (h *Handler) processTunnelDeleteReplaceAction(tunnelID, targetTunnelID int6
 		return tunnelDeleteWithForwardsResult{}, nil, errors.New("目标隧道已禁用")
 	}
 
-	plans, failures, err := h.planTunnelDeleteForwardMigrations(tunnelID, targetTunnelID)
+	plans, failures, err := h.planTunnelDeleteForwardMigrations(forwards, targetTunnelID)
 	if err != nil {
 		return tunnelDeleteWithForwardsResult{}, nil, err
 	}
@@ -424,6 +433,15 @@ func (h *Handler) processTunnelDeleteReplaceAction(tunnelID, targetTunnelID int6
 			return tunnelDeleteWithForwardsResult{}, nil, errors.New("关联转发正在保存，请稍后重试")
 		}
 		defer h.finishForwardSave(plan.forward.ID)
+	}
+	// Recheck after reserving the selected rules. Final deletion separately
+	// requires an empty source, including any rules added during the RPCs.
+	current, err := h.listForwardsByTunnel(tunnelID)
+	if err != nil {
+		return result, nil, err
+	}
+	if tunnelDependencyVersion(tunnelID, current) != tunnelDependencyVersion(tunnelID, forwards) {
+		return result, nil, errTunnelPreviewChanged
 	}
 	// A later failure can still roll back every earlier migration. Keep the
 	// source listeners reserved until the entire batch has committed.
@@ -458,12 +476,7 @@ func (h *Handler) processTunnelDeleteReplaceAction(tunnelID, targetTunnelID int6
 	return result, nil, nil
 }
 
-func (h *Handler) planTunnelDeleteForwardMigrations(sourceTunnelID, targetTunnelID int64) ([]tunnelForwardMigrationPlan, []batchFailureDetail, error) {
-	forwards, err := h.listForwardsByTunnel(sourceTunnelID)
-	if err != nil {
-		return nil, nil, err
-	}
-
+func (h *Handler) planTunnelDeleteForwardMigrations(forwards []forwardRecord, targetTunnelID int64) ([]tunnelForwardMigrationPlan, []batchFailureDetail, error) {
 	entryNodes, err := h.tunnelEntryNodeIDs(targetTunnelID)
 	if err != nil {
 		return nil, nil, err
@@ -614,7 +627,7 @@ func (h *Handler) rollbackTunnelForwardMigrationPlans(plans []tunnelForwardMigra
 }
 
 func (h *Handler) deleteTunnelAndCleanup(tunnelID int64) error {
-	return h.deleteTunnelByID(tunnelID)
+	return h.deleteTunnelByID(tunnelID, "")
 }
 
 func minInt(a, b int) int {

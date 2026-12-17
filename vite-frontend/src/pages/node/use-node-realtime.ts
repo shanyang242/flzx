@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import axios from "axios";
 
 import { IS_DEMO, startDemoRealtime } from "@/demo";
-import { getToken } from "@/utils/session";
+import { getToken, SESSION_UPDATED_EVENT } from "@/utils/session";
 
 export interface NodeRealtimeMessage {
   id?: string | number;
@@ -112,11 +112,14 @@ function clearTimer(t: ReturnType<typeof setTimeout> | null) {
 }
 
 function closeSocket() {
+  lingerTimer = clearTimer(lingerTimer);
   reconnectTimer = clearTimer(reconnectTimer);
   quietTimer = clearTimer(quietTimer);
   flushTimer = clearTimer(flushTimer);
   queue = [];
   attempts = 0;
+  socketUrl = "";
+  socketToken = "";
   if (socket) {
     socket.onopen = null;
     socket.onmessage = null;
@@ -138,9 +141,35 @@ function closeSocket() {
   });
 }
 
+function handleSessionUpdated() {
+  const token = getToken() || "";
+
+  if (!token) {
+    closeSocket();
+
+    return;
+  }
+  if (socket && socketToken !== token) {
+    closeSocket();
+    if (handlers.size > 0) {
+      openSocket();
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener(SESSION_UPDATED_EVENT, handleSessionUpdated);
+}
+
 function openSocket() {
   const url = getRealtimeWsUrl();
   const token = getToken() || "";
+
+  if (!token) {
+    closeSocket();
+
+    return;
+  }
 
   // Another login (a new token) must not keep the old stream.
   if (socket && (socketUrl !== url || socketToken !== token)) closeSocket();

@@ -21,12 +21,53 @@ import (
 )
 
 const (
-	maxDownloadBytes = 256 << 20
-	maxEntryBytes    = 256 << 20
-	downloadTimeout  = 4 * time.Minute
+	maxDownloadBytes     = 256 << 20
+	maxEntryBytes        = 256 << 20
+	maxTotalExtractBytes = 256 << 20
+	maxExtractEntries    = 64
+	downloadTimeout      = 4 * time.Minute
 )
 
 var sha256HexPattern = regexp.MustCompile(`\b[0-9a-fA-F]{64}\b`)
+
+// Hashes of the unpacked executables, taken from the verified 2.9.6 archives.
+// These also cover preinstalled files in Docker volumes and script installs.
+var realmExecutableSHA256 = map[string]string{
+	"amd64": "6a1733bfc51e3d19743757ca08f4c81f36afe7972eab0607bef264fc99064208",
+	"arm64": "386f1f3845d3ccf07541b00fcf7e9ba51209666134265ef49cf63dc1896e7326",
+	"arm":   "ac3772583d6f0cd86576960e87e06b652d3a645ce0da70f451318391988f8cfd",
+}
+
+func verifyRealmBinary(path string) error {
+	if allowUntrustedKernelForTest {
+		return nil
+	}
+	return verifyExecutableDigest(path, realmExecutableSHA256[runtime.GOARCH])
+}
+
+func verifyExecutableDigest(path, want string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if want == "" || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxEntryBytes {
+		return fmt.Errorf("realm 二进制文件或架构无效")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxEntryBytes+1))
+	if err != nil {
+		return err
+	}
+	if n != info.Size() || hex.EncodeToString(h.Sum(nil)) != want {
+		return fmt.Errorf("realm 二进制文件 SHA256 校验失败")
+	}
+	return nil
+}
 
 // parseChecksum extracts the first SHA-256 digest from a checksum file. It
 // accepts `sha256sum` output as well as digest files where the 64-hex token
@@ -57,10 +98,18 @@ func resolveArch(d *Download) (string, error) {
 // fetchHTTPClient allows tests to supply a TLS test server's client.
 var fetchHTTPClient = http.DefaultClient
 
+func isTrustedDownloadHost(host string) bool {
+	_, ok := trustedDownloadHosts[strings.ToLower(strings.TrimSpace(host))]
+	return ok
+}
+
 func fetch(ctx context.Context, rawURL string, limit int64, w io.Writer) error {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || parsed.Host == "" {
 		return fmt.Errorf("下载地址仅支持 HTTPS: %s", rawURL)
+	}
+	if !allowUntrustedKernelForTest && !isTrustedDownloadHost(parsed.Hostname()) {
+		return fmt.Errorf("拒绝从不受信任的主机下载: %s", parsed.Hostname())
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
 	if err != nil {
@@ -73,6 +122,9 @@ func fetch(ctx context.Context, rawURL string, limit int64, w io.Writer) error {
 		}
 		if req.URL == nil || !strings.EqualFold(req.URL.Scheme, "https") {
 			return fmt.Errorf("拒绝降级到非 HTTPS 重定向地址")
+		}
+		if !allowUntrustedKernelForTest && !isTrustedDownloadHost(req.URL.Hostname()) {
+			return fmt.Errorf("拒绝重定向到不受信任的主机: %s", req.URL.Hostname())
 		}
 		return nil
 	}
@@ -140,25 +192,41 @@ func resolveGitHub(ctx context.Context, g *GitHubRelease, arch string) (url, dig
 // install downloads, verifies and unpacks a binary into binDir. It refuses to
 // install anything whose SHA-256 it cannot establish.
 func install(d *Download, binDir string) error {
+	if !allowUntrustedKernelForTest {
+		if err := d.validateTrustedRealm(); err != nil {
+			return err
+		}
+	}
 	arch, err := resolveArch(d)
 	if err != nil {
 		return err
 	}
-	url := strings.ReplaceAll(d.URL, "{ARCH}", arch)
+	downloadURL := strings.ReplaceAll(d.URL, "{ARCH}", arch)
 	sumURL := strings.ReplaceAll(d.ChecksumURL, "{ARCH}", arch)
 	want := strings.ToLower(d.SHA256[arch])
+	if !allowUntrustedKernelForTest {
+		pinned, ok := trustedRealmSHA256[arch]
+		if !ok {
+			return fmt.Errorf("当前架构 %s 没有内置受信任的 realm 校验值", arch)
+		}
+		if !strings.HasPrefix(downloadURL, trustedRealmURLPrefix) {
+			return fmt.Errorf("非法的 realm 下载地址")
+		}
+		want = pinned
+		sumURL = ""
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), downloadTimeout)
 	defer cancel()
 
-	if d.GitHub != nil && (strings.Contains(url, "{VERSION}") || url == "" || (want == "" && sumURL == "")) {
+	if allowUntrustedKernelForTest && d.GitHub != nil && (strings.Contains(downloadURL, "{VERSION}") || downloadURL == "" || (want == "" && sumURL == "")) {
 		ghURL, digest, err := resolveGitHub(ctx, d.GitHub, arch)
 		if err != nil {
 			return err
 		}
-		url, want = ghURL, digest
+		downloadURL, want = ghURL, digest
 	}
-	if strings.Contains(url, "{VERSION}") || url == "" {
+	if strings.Contains(downloadURL, "{VERSION}") || downloadURL == "" {
 		return fmt.Errorf("下载地址不完整")
 	}
 	if want == "" && sumURL == "" {
@@ -176,7 +244,7 @@ func install(d *Download, binDir string) error {
 	defer tmp.Close()
 
 	hasher := sha256.New()
-	if err := fetch(ctx, url, maxDownloadBytes, io.MultiWriter(tmp, hasher)); err != nil {
+	if err := fetch(ctx, downloadURL, maxDownloadBytes, io.MultiWriter(tmp, hasher)); err != nil {
 		return err
 	}
 	if want == "" {
@@ -200,11 +268,15 @@ func install(d *Download, binDir string) error {
 	}
 	defer os.RemoveAll(staging)
 
+	onlyName := ""
+	if !allowUntrustedKernelForTest {
+		onlyName = d.BinName
+	}
 	switch d.Archive {
 	case "zip":
-		err = extractZip(tmp.Name(), staging)
+		err = extractZip(tmp.Name(), staging, onlyName)
 	case "tar.gz":
-		err = extractTarGz(tmp.Name(), staging)
+		err = extractTarGz(tmp.Name(), staging, onlyName)
 	default:
 		err = copyFile(tmp.Name(), filepath.Join(staging, d.BinName), 0o755)
 	}
@@ -214,6 +286,9 @@ func install(d *Download, binDir string) error {
 	bin := filepath.Join(staging, d.BinName)
 	if st, err := os.Stat(bin); err != nil || st.IsDir() {
 		return fmt.Errorf("压缩包中没有找到 %s", d.BinName)
+	}
+	if err := verifyRealmBinary(bin); err != nil {
+		return err
 	}
 	if err := os.Chmod(bin, 0o755); err != nil {
 		return err
@@ -232,12 +307,14 @@ func entryName(name string) (string, bool) {
 	return base, true
 }
 
-func extractZip(src, dst string) error {
+func extractZip(src, dst, onlyName string) error {
 	zr, err := zip.OpenReader(src)
 	if err != nil {
 		return fmt.Errorf("解压失败: %v", err)
 	}
 	defer zr.Close()
+	var totalBytes int64
+	entries := 0
 	for _, f := range zr.File {
 		if !f.Mode().IsRegular() {
 			continue
@@ -246,20 +323,33 @@ func extractZip(src, dst string) error {
 		if !ok {
 			continue
 		}
+		if onlyName != "" && name != onlyName {
+			continue
+		}
+		entries++
+		if entries > maxExtractEntries {
+			return fmt.Errorf("压缩包内文件数量过多")
+		}
 		rc, err := f.Open()
 		if err != nil {
 			return err
 		}
-		err = writeLimited(filepath.Join(dst, name), rc, f.Mode().Perm()|0o600)
+		remaining := maxTotalExtractBytes - totalBytes
+		if remaining <= 0 {
+			rc.Close()
+			return fmt.Errorf("压缩包解压总大小超限")
+		}
+		written, err := writeLimitedCount(filepath.Join(dst, name), rc, f.Mode().Perm()|0o600, minInt64(maxEntryBytes, remaining))
 		rc.Close()
 		if err != nil {
 			return err
 		}
+		totalBytes += written
 	}
 	return nil
 }
 
-func extractTarGz(src, dst string) error {
+func extractTarGz(src, dst, onlyName string) error {
 	f, err := os.Open(src)
 	if err != nil {
 		return err
@@ -271,6 +361,8 @@ func extractTarGz(src, dst string) error {
 	}
 	defer gz.Close()
 	tr := tar.NewReader(gz)
+	var totalBytes int64
+	entries := 0
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -286,25 +378,50 @@ func extractTarGz(src, dst string) error {
 		if !ok {
 			continue
 		}
-		if err := writeLimited(filepath.Join(dst, name), tr, os.FileMode(hdr.Mode).Perm()|0o600); err != nil {
+		if onlyName != "" && name != onlyName {
+			continue
+		}
+		entries++
+		if entries > maxExtractEntries {
+			return fmt.Errorf("压缩包内文件数量过多")
+		}
+		remaining := maxTotalExtractBytes - totalBytes
+		if remaining <= 0 {
+			return fmt.Errorf("压缩包解压总大小超限")
+		}
+		written, err := writeLimitedCount(filepath.Join(dst, name), tr, os.FileMode(hdr.Mode).Perm()|0o600, minInt64(maxEntryBytes, remaining))
+		if err != nil {
 			return err
 		}
+		totalBytes += written
 	}
 }
 
+func minInt64(a, b int64) int64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 func writeLimited(path string, r io.Reader, mode os.FileMode) error {
+	_, err := writeLimitedCount(path, r, mode, maxEntryBytes)
+	return err
+}
+
+func writeLimitedCount(path string, r io.Reader, mode os.FileMode, limit int64) (int64, error) {
 	out, err := os.OpenFile(path, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	n, err := io.Copy(out, io.LimitReader(r, maxEntryBytes+1))
+	n, err := io.Copy(out, io.LimitReader(r, limit+1))
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil && n > maxEntryBytes {
+	if err == nil && n > limit {
 		err = fmt.Errorf("压缩包内文件过大")
 	}
-	return err
+	return n, err
 }
 
 func copyFile(src, dst string, mode os.FileMode) error {

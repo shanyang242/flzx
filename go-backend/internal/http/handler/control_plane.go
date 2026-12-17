@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -106,11 +107,15 @@ func (h *Handler) getNodeRecord(nodeID int64) (*nodeRecord, error) {
 }
 
 func (h *Handler) sendNodeCommandWithTimeout(nodeID int64, commandType string, data interface{}, timeout time.Duration, tolerateNotFound bool) (ws.CommandResult, error) {
+	return h.sendNodeCommandWithContext(context.Background(), nodeID, commandType, data, timeout, tolerateNotFound)
+}
+
+func (h *Handler) sendNodeCommandWithContext(ctx context.Context, nodeID int64, commandType string, data interface{}, timeout time.Duration, tolerateNotFound bool) (ws.CommandResult, error) {
 	if timeout <= 0 {
 		timeout = defaultNodeCommandTimeout
 	}
 
-	result, err := h.wsServer.SendCommand(nodeID, commandType, data, timeout)
+	result, err := h.wsServer.SendCommandContext(ctx, nodeID, commandType, data, timeout)
 	if err == nil {
 		return result, nil
 	}

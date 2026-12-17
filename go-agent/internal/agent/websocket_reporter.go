@@ -145,6 +145,12 @@ const (
 	maxConcurrentTCPPings       = 8
 	maxQueuedTCPPings           = 256
 	maxConcurrentReadCommands   = 16
+	// Maximum encrypted message in both directions. Keep aligned with
+	// wsNodeReadLimit on the panel. Inline config keeps its own 4 MiB cap.
+	wsMaxReadBytes              = 16 << 20
+	maxDecompressedMessageBytes = 4 << 20
+	maxTCPPingCount             = 20
+	maxTCPPingTimeoutMS         = 10000
 )
 
 type WebSocketReporter struct {
@@ -299,15 +305,16 @@ func (w *WebSocketReporter) connect() error {
 	if err != nil {
 		return err
 	}
+	if strings.TrimSpace(w.secret) == "" || w.aesCrypto == nil {
+		return fmt.Errorf("节点密钥未配置或加密器未初始化，拒绝建立未加密连接")
+	}
 
 	dialer := *websocket.DefaultDialer
 	dialer.HandshakeTimeout = 10 * time.Second
 
 	header := http.Header{}
-	if strings.TrimSpace(w.secret) != "" {
-		header.Set("X-Node-Secret", w.secret)
-		header.Set("Authorization", w.secret)
-	}
+	header.Set("X-Node-Secret", w.secret)
+	header.Set("Authorization", w.secret)
 
 	conn, resp, err := wsDial(&dialer, targetURL, header)
 	if err != nil {
@@ -319,6 +326,7 @@ func (w *WebSocketReporter) connect() error {
 		return nil
 	}
 
+	conn.SetReadLimit(wsMaxReadBytes)
 	w.conn = conn
 	w.connected = true
 	_ = conn.SetReadDeadline(time.Now().Add(reporterReadWait))
@@ -558,15 +566,14 @@ func (w *WebSocketReporter) collectSystemInfo() SystemInfo {
 	}
 }
 
-func (w *WebSocketReporter) encryptPayload(jsonData []byte) []byte {
+func (w *WebSocketReporter) encryptPayload(jsonData []byte) ([]byte, error) {
 	if w.aesCrypto == nil {
-		return jsonData
+		return nil, fmt.Errorf("AES 加密器未初始化，拒绝明文发送")
 	}
 
 	encryptedData, err := w.aesCrypto.Encrypt(jsonData)
 	if err != nil {
-		fmt.Printf("⚠️ 加密失败，发送原始数据: %v\n", err)
-		return jsonData
+		return nil, fmt.Errorf("加密消息失败: %w", err)
 	}
 
 	encryptedMessage := map[string]interface{}{
@@ -576,10 +583,9 @@ func (w *WebSocketReporter) encryptPayload(jsonData []byte) []byte {
 	}
 	messageData, err := json.Marshal(encryptedMessage)
 	if err != nil {
-		fmt.Printf("⚠️ 序列化加密消息失败，发送原始数据: %v\n", err)
-		return jsonData
+		return nil, fmt.Errorf("序列化加密消息失败: %w", err)
 	}
-	return messageData
+	return messageData, nil
 }
 
 type metricEnvelope struct {
@@ -601,8 +607,14 @@ func (w *WebSocketReporter) sendSystemInfo(sysInfo SystemInfo) error {
 		return fmt.Errorf("序列化系统信息失败: %v", err)
 	}
 
-	messageData := w.encryptPayload(jsonData)
+	messageData, err := w.encryptPayload(jsonData)
+	if err != nil {
+		return err
+	}
 
+	if len(messageData) > 4<<20 {
+		return fmt.Errorf("节点指标消息超过 4 MiB")
+	}
 	w.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
 	if err := w.conn.WriteMessage(websocket.TextMessage, messageData); err != nil {
 		w.connected = false
@@ -643,27 +655,26 @@ func (w *WebSocketReporter) receiveMessages(conn *websocket.Conn) {
 func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byte) {
 	switch messageType {
 	case websocket.TextMessage:
+		if w.aesCrypto == nil {
+			fmt.Printf("❌ 未初始化解密器，拒绝处理消息\n")
+			return
+		}
 		var encryptedWrapper struct {
 			Encrypted bool   `json:"encrypted"`
 			Data      string `json:"data"`
 			Timestamp int64  `json:"timestamp"`
 		}
-
-		if err := json.Unmarshal(message, &encryptedWrapper); err == nil && encryptedWrapper.Encrypted {
-			if w.aesCrypto != nil {
-				decryptedData, err := w.aesCrypto.Decrypt(encryptedWrapper.Data)
-				if err != nil {
-					fmt.Printf("❌ 解密失败: %v\n", err)
-					w.sendErrorResponse("DecryptError", fmt.Sprintf("解密失败: %v", err))
-					return
-				}
-				message = decryptedData
-			} else {
-				fmt.Printf("❌ 收到加密消息但没有加密器\n")
-				w.sendErrorResponse("NoDecryptor", "没有可用的解密器")
-				return
-			}
+		if err := json.Unmarshal(message, &encryptedWrapper); err != nil || !encryptedWrapper.Encrypted || strings.TrimSpace(encryptedWrapper.Data) == "" {
+			fmt.Printf("❌ 拒绝未加密的控制消息\n")
+			return
 		}
+		decryptedData, err := w.aesCrypto.Decrypt(encryptedWrapper.Data)
+		if err != nil {
+			fmt.Printf("❌ 解密失败: %v\n", err)
+			w.sendErrorResponse("DecryptError", fmt.Sprintf("解密失败: %v", err))
+			return
+		}
+		message = decryptedData
 
 		var compressedMsg struct {
 			Type       string          `json:"type"`
@@ -683,14 +694,19 @@ func (w *WebSocketReporter) handleReceivedMessage(messageType int, message []byt
 			}
 			defer gzipReader.Close()
 
-			var decompressedData bytes.Buffer
-			if _, err := decompressedData.ReadFrom(gzipReader); err != nil {
+			decompressedData, err := io.ReadAll(io.LimitReader(gzipReader, maxDecompressedMessageBytes+1))
+			if err != nil {
 				fmt.Printf("❌ 解压数据失败: %v\n", err)
 				w.sendErrorResponse("DecompressError", fmt.Sprintf("解压失败: %v", err))
 				return
 			}
+			if len(decompressedData) > maxDecompressedMessageBytes {
+				fmt.Printf("❌ 解压后的消息超过大小限制\n")
+				w.sendErrorResponse("DecompressError", "解压后的消息过大")
+				return
+			}
 
-			message = decompressedData.Bytes()
+			message = decompressedData
 
 			var cmdMsg CommandMessage
 			cmdMsg.Type = compressedMsg.Type
@@ -818,6 +834,28 @@ func agentRestartCommand(script string) *exec.Cmd {
 	return exec.Command("systemd-run", "--quiet", "/bin/sh", "-c", script)
 }
 
+func (w *WebSocketReporter) encodeResponse(response CommandResponse) ([]byte, error) {
+	raw, err := json.Marshal(response)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := w.encryptPayload(raw)
+	if err != nil || len(encoded) <= wsMaxReadBytes {
+		return encoded, err
+	}
+	// Report an explicit failure on the same request rather than sending
+	// an unreadable partial snapshot or waiting for the panel to time out.
+	failure, err := json.Marshal(CommandResponse{Type: response.Type, RequestId: response.RequestId, Message: "节点响应加密后超过 16 MiB"})
+	if err != nil {
+		return nil, err
+	}
+	encoded, err = w.encryptPayload(failure)
+	if len(encoded) > wsMaxReadBytes {
+		return nil, fmt.Errorf("响应标识过长")
+	}
+	return encoded, err
+}
+
 func (w *WebSocketReporter) sendResponse(response CommandResponse) {
 	w.connMutex.Lock()
 	defer w.connMutex.Unlock()
@@ -827,16 +865,10 @@ func (w *WebSocketReporter) sendResponse(response CommandResponse) {
 		return
 	}
 
-	jsonData, err := json.Marshal(response)
+	messageData, err := w.encodeResponse(response)
 	if err != nil {
-		fmt.Printf("❌ 序列化响应失败: %v\n", err)
+		fmt.Printf("❌ 编码响应失败: %v\n", err)
 		return
-	}
-
-	messageData := w.encryptPayload(jsonData)
-
-	if len(messageData) > 10*1024*1024 {
-		fmt.Printf("⚠️ 响应消息过大 (%.2f MB)，可能会被拒绝\n", float64(len(messageData))/(1024*1024))
 	}
 
 	timeout := 5 * time.Second
@@ -845,6 +877,8 @@ func (w *WebSocketReporter) sendResponse(response CommandResponse) {
 	}
 
 	w.conn.SetWriteDeadline(time.Now().Add(timeout))
+	// The client writer fragments large replies into masked continuation
+	// frames. The panel reads and authenticates the complete snapshot once.
 	if err := w.conn.WriteMessage(websocket.TextMessage, messageData); err != nil {
 		fmt.Printf("❌ 发送响应失败: %v\n", err)
 		w.connected = false
@@ -1036,8 +1070,14 @@ func (w *WebSocketReporter) handleTcpPing(ctx context.Context, data interface{})
 	if req.Count <= 0 {
 		req.Count = 4
 	}
+	if req.Count > maxTCPPingCount {
+		req.Count = maxTCPPingCount
+	}
 	if req.Timeout <= 0 {
 		req.Timeout = 5000
+	}
+	if req.Timeout > maxTCPPingTimeoutMS {
+		req.Timeout = maxTCPPingTimeoutMS
 	}
 
 	avgTime, packetLoss, err := tcpPingHost(ctx, req.IP, req.Port, req.Count, req.Timeout)

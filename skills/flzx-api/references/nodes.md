@@ -40,6 +40,8 @@
 
 ## 删除
 
+批量删除每次最多提交 100 个 `ids`，重复项也计入请求上限，同一节点只处理一次。先全局去重再分批，保持各批的 `uninstall` 选择一致。分别检查 `deleted`、`failed`、`uninstalled`、`pending`、`unsupported` 和 `warnings`。请求中断时停止后续操作并复查节点列表。
+
 默认只删除面板记录；`uninstall: true` 还会尝试卸载服务器上的 agent、停止 `realm`、清理 `inet flzx_kernel` 表并删除 `/etc/flzx-agent`。先确认服务器是否被隧道使用，并使用用户指定的删除方式。
 
 删除会在卸载前检查最后一个转发入口和未结算回执。收到拒绝时，先为受影响规则增加可用入口或迁移规则，并等待回执处理完成。

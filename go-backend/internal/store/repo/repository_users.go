@@ -53,19 +53,31 @@ func (r *Repository) UsernameExistsExceptID(username string, exceptID int64) (bo
 	return count > 0, nil
 }
 
-func (r *Repository) UpdateUserNameAndPassword(userID int64, username, passwordHash string, now int64) error {
+var ErrCredentialsChanged = errors.New("账号凭据已更新，请重新登录")
+
+// Keep the millisecond timestamp for existing sessions, advancing even on a
+// same-millisecond write or a backwards clock adjustment.
+func nextCredentialVersion(now int64) any {
+	return gorm.Expr("MAX(COALESCE(password_changed_at, 0) + 1, ?)", now)
+}
+
+func (r *Repository) UpdateUserNameAndPassword(userID int64, username, passwordHash string, now, expectedVersion int64) error {
 	if r == nil || r.db == nil {
 		return errors.New("repository not initialized")
 	}
 	if err := r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&model.User{}).Where("id = ?", userID).Updates(map[string]interface{}{
+		res := tx.Model(&model.User{}).Where("id = ? AND COALESCE(password_changed_at, 0) = ?", userID, expectedVersion).Updates(map[string]interface{}{
 			"user":                 username,
 			"pwd":                  passwordHash,
-			"password_changed_at":  now,
+			"password_changed_at":  nextCredentialVersion(now),
 			"must_change_password": 0,
 			"updated_time":         now,
-		}).Error; err != nil {
-			return err
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrCredentialsChanged
 		}
 		return tx.Model(&model.Forward{}).Where("user_id = ? AND user_name <> ?", userID, username).Update("user_name", username).Error
 	}); err != nil {
@@ -73,6 +85,20 @@ func (r *Repository) UpdateUserNameAndPassword(userID int64, username, passwordH
 	}
 	if userID == 1 {
 		r.ClearInitialAdminCredentialsFile()
+	}
+	return nil
+}
+
+func (r *Repository) RequirePasswordChangeAtVersion(userID, expectedVersion int64) error {
+	if r == nil || r.db == nil {
+		return errors.New("repository not initialized")
+	}
+	res := r.db.Model(&model.User{}).Where("id = ? AND COALESCE(password_changed_at, 0) = ?", userID, expectedVersion).Update("must_change_password", 1)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected != 1 {
+		return ErrCredentialsChanged
 	}
 	return nil
 }
@@ -312,7 +338,7 @@ func (r *Repository) UpdateUser(id int64, username, pwdHash string, expTime, flo
 	}
 	if pwdHash != "" {
 		updates["pwd"] = pwdHash
-		updates["password_changed_at"] = now
+		updates["password_changed_at"] = nextCredentialVersion(now)
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.User{}).Where("id = ?", id).Updates(updates).Error; err != nil {

@@ -359,11 +359,20 @@ func TestForwardCounterAccountingIsolatesMissingMetadata(t *testing.T) {
 	f := setupNftablesCollectionFixture(t)
 	h := f.handler
 	now := time.Now()
-	hashes := map[int64]string{f.forwardID: "realm:test", 999: "realm:test"}
+	// A formerly assigned rule may still have an old baseline. It must
+	// stay frozen, while a never-assigned rule (998) gets no baseline.
+	if err := h.repo.UpsertNftCounterStates([]repo.NftCounterStateInput{{
+		NodeID: f.nodeID, ForwardID: 999, Protocol: "tcp", Direction: counterDirectionToTarget,
+		RuleHash: "realm:test", Bytes: 100, CollectedTime: now.UnixMilli(),
+	}}, now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	hashes := map[int64]string{f.forwardID: "realm:test", 999: "realm:test", 998: "realm:test"}
 	sample := func(n uint64) []forwardCounterSample {
 		return []forwardCounterSample{
 			{ForwardID: f.forwardID, Protocol: "tcp", Direction: counterDirectionToTarget, Bytes: n},
 			{ForwardID: 999, Protocol: "tcp", Direction: counterDirectionToTarget, Bytes: n},
+			{ForwardID: 998, Protocol: "tcp", Direction: counterDirectionToTarget, Bytes: n},
 		}
 	}
 	h.accountForwardCounterSamples(f.nodeID, sample(100), hashes, now)

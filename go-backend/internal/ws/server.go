@@ -1,6 +1,9 @@
 package ws
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -66,13 +69,22 @@ const (
 	wsPongWait    = 45 * time.Second
 	wsWriteWait   = 5 * time.Second
 	wsAuthTimeout = 5 * time.Second
+	// 10,000 ports x 4 counters x 2 generations, including JSON, AEAD
+	// and base64. Keep this in sync with the agent's wsMaxReadBytes.
+	wsNodeReadLimit       = 16 << 20
+	wsRealtimeLimit       = 4 << 20
+	wsAdminReadLimit      = 16 << 10
+	wsUninstallReadLimit  = 64 << 10
+	wsMaxPendingAdminAuth = 64
 )
 
 type CommandResult struct {
-	Type    string                 `json:"type"`
-	Success bool                   `json:"success"`
-	Message string                 `json:"message"`
-	Data    map[string]interface{} `json:"data,omitempty"`
+	// Keep the original numeric representation for 64-bit kernel counters.
+	KernelData json.RawMessage        `json:"-"`
+	Type       string                 `json:"type"`
+	Success    bool                   `json:"success"`
+	Message    string                 `json:"message"`
+	Data       map[string]interface{} `json:"data,omitempty"`
 }
 
 type Server struct {
@@ -90,7 +102,8 @@ type Server struct {
 	// lastMetric holds each online node's latest broadcast metric message, so
 	// a page that connects between agent reports shows metrics right away
 	// instead of waiting for the next report.
-	lastMetric map[int64]string
+	lastMetric       map[int64]string
+	pendingAdminAuth chan struct{}
 }
 
 type SystemInfo struct {
@@ -166,10 +179,11 @@ func NewServer(repo *repo.Repository, jwtSecret string) *Server {
 		upgrader: websocket.Upgrader{
 			CheckOrigin: func(r *http.Request) bool { return true },
 		},
-		admins:     make(map[*adminSession]struct{}),
-		nodes:      make(map[int64]*nodeSession),
-		pending:    make(map[string]pendingRequest),
-		lastMetric: make(map[int64]string),
+		admins:           make(map[*adminSession]struct{}),
+		nodes:            make(map[int64]*nodeSession),
+		pending:          make(map[string]pendingRequest),
+		lastMetric:       make(map[int64]string),
+		pendingAdminAuth: make(chan struct{}, wsMaxPendingAdminAuth),
 	}
 }
 
@@ -253,11 +267,28 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, userID int6
 }
 
 func (s *Server) handleAdminWithMessageAuth(w http.ResponseWriter, r *http.Request) {
+	if s.pendingAdminAuth != nil {
+		select {
+		case s.pendingAdminAuth <- struct{}{}:
+		default:
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
+		}
+	}
+	released := false
+	releaseSlot := func() {
+		if s.pendingAdminAuth != nil && !released {
+			released = true
+			<-s.pendingAdminAuth
+		}
+	}
+	defer releaseSlot()
+
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	conn.SetReadLimit(16 * 1024)
+	conn.SetReadLimit(wsAdminReadLimit)
 	_ = conn.SetReadDeadline(time.Now().Add(wsAuthTimeout))
 	msgType, payload, err := conn.ReadMessage()
 	if err != nil || msgType != websocket.TextMessage {
@@ -280,10 +311,12 @@ func (s *Server) handleAdminWithMessageAuth(w http.ResponseWriter, r *http.Reque
 		_ = conn.Close()
 		return
 	}
+	releaseSlot()
 	s.serveAdminConn(conn, userID, claims)
 }
 
 func (s *Server) serveAdminConn(conn *websocket.Conn, userID int64, claims auth.Claims) {
+	conn.SetReadLimit(wsAdminReadLimit)
 	cw := &connWrap{conn: conn}
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
@@ -313,10 +346,16 @@ func (s *Server) serveAdminConn(conn *websocket.Conn, userID int64, claims auth.
 }
 
 func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64, secret string) {
+	nodeCrypto, err := security.NewAESCrypto(secret)
+	if err != nil {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
 	conn, err := s.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
+	conn.SetReadLimit(wsNodeReadLimit)
 	cw := &connWrap{conn: conn}
 	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	conn.SetPongHandler(func(string) error {
@@ -330,11 +369,6 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	s.mu.Lock()
 	if old, ok := s.nodes[nodeID]; ok {
 		_ = old.conn.conn.Close()
-	}
-	// 初始化 AES 加密器并缓存（仅创建一次）
-	var nodeCrypto *security.AESCrypto
-	if strings.TrimSpace(secret) != "" {
-		nodeCrypto, _ = security.NewAESCrypto(secret)
 	}
 	ns := &nodeSession{nodeID: nodeID, secret: secret, conn: cw, crypto: nodeCrypto}
 	s.nodes[nodeID] = ns
@@ -378,8 +412,17 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 			return
 		}
 
-		msg := decryptIfNeeded(payload, ns.crypto, secret)
-		s.tryResolvePending(nodeID, msg)
+		msg, ok := decryptNodePayload(payload, ns.crypto, secret)
+		if !ok {
+			log.Printf("node %d: dropped unencrypted or invalid encrypted websocket message", nodeID)
+			continue
+		}
+		// Large receipts belong to one pending command, never to the
+		// dashboard. Only a fully reassembled and authenticated message
+		// reaches the accounting transaction.
+		if s.tryResolvePending(nodeID, msg) || len(payload) > wsRealtimeLimit {
+			continue
+		}
 
 		var parsed struct {
 			Type string `json:"type"`
@@ -418,9 +461,27 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	}
 }
 
+func newRequestID(prefix string) string {
+	var buf [16]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return prefix + "_" + hex.EncodeToString(buf[:])
+	}
+	return fmt.Sprintf("%s_%d", prefix, time.Now().UnixNano())
+}
+
 func (s *Server) SendCommand(nodeID int64, cmdType string, data interface{}, timeout time.Duration) (CommandResult, error) {
+	return s.SendCommandContext(context.Background(), nodeID, cmdType, data, timeout)
+}
+
+func (s *Server) SendCommandContext(ctx context.Context, nodeID int64, cmdType string, data interface{}, timeout time.Duration) (CommandResult, error) {
 	if s == nil {
 		return CommandResult{}, errors.New("server not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return CommandResult{}, err
 	}
 	if strings.TrimSpace(cmdType) == "" {
 		return CommandResult{}, errors.New("command type is empty")
@@ -436,7 +497,7 @@ func (s *Server) SendCommand(nodeID int64, cmdType string, data interface{}, tim
 		return CommandResult{}, errors.New("服务器不在线")
 	}
 
-	requestID := fmt.Sprintf("%d_%d", nodeID, time.Now().UnixNano())
+	requestID := newRequestID(strconv.FormatInt(nodeID, 10))
 	ch := make(chan CommandResult, 1)
 
 	s.mu.Lock()
@@ -467,30 +528,38 @@ func (s *Server) SendCommand(nodeID int64, cmdType string, data interface{}, tim
 		return CommandResult{}, err
 	}
 
-	messageData := rawCmd
-	if ns.crypto != nil {
-		encrypted, err := ns.crypto.Encrypt(rawCmd)
-		if err != nil {
-			cleanup()
-			return CommandResult{}, err
-		}
-		wrapper := map[string]interface{}{
-			"encrypted": true,
-			"data":      encrypted,
-			"timestamp": time.Now().UnixMilli(),
-		}
-		messageData, err = json.Marshal(wrapper)
-		if err != nil {
-			cleanup()
-			return CommandResult{}, err
-		}
+	if ns.crypto == nil {
+		cleanup()
+		return CommandResult{}, errors.New("节点加密会话未初始化")
+	}
+	encrypted, err := ns.crypto.Encrypt(rawCmd)
+	if err != nil {
+		cleanup()
+		return CommandResult{}, err
+	}
+	wrapper := map[string]interface{}{
+		"encrypted": true,
+		"data":      encrypted,
+		"timestamp": time.Now().UnixMilli(),
+	}
+	messageData, err := json.Marshal(wrapper)
+	if err != nil {
+		cleanup()
+		return CommandResult{}, err
 	}
 
+	if len(messageData) > wsNodeReadLimit {
+		cleanup()
+		return CommandResult{}, errors.New("节点命令加密后超过 16 MiB，请减少单节点配置")
+	}
 	err = writeWSMessage(ns.conn, websocket.TextMessage, messageData)
 	if err != nil {
 		cleanup()
 		return CommandResult{}, err
 	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 
 	select {
 	case result, ok := <-ch:
@@ -504,54 +573,41 @@ func (s *Server) SendCommand(nodeID int64, cmdType string, data interface{}, tim
 			return result, errors.New(result.Message)
 		}
 		return result, nil
-	case <-time.After(timeout):
+	case <-ctx.Done():
+		cleanup()
+		return CommandResult{}, ctx.Err()
+	case <-timer.C:
 		cleanup()
 		return CommandResult{}, errors.New("等待服务器响应超时")
 	}
 }
 
-func (s *Server) tryResolvePending(nodeID int64, message string) {
-	if s == nil || strings.TrimSpace(message) == "" {
-		return
+func (s *Server) tryResolvePending(nodeID int64, message string) bool {
+	if s == nil || !strings.Contains(message, "\"requestId\"") {
+		return false
 	}
-
-	// 快速短路：指标消息永远不含 requestId，跳过完整 JSON 解析
-	if !strings.Contains(message, "\"requestId\"") {
-		return
-	}
-
 	var resp commandResponse
-	if err := json.Unmarshal([]byte(message), &resp); err != nil {
-		return
-	}
-	if strings.TrimSpace(resp.RequestID) == "" {
-		return
+	if err := json.Unmarshal([]byte(message), &resp); err != nil || strings.TrimSpace(resp.RequestID) == "" {
+		return false
 	}
 
 	s.mu.Lock()
 	p, ok := s.pending[resp.RequestID]
-	if ok {
-		delete(s.pending, resp.RequestID)
+	if !ok || p.nodeID != nodeID {
+		s.mu.Unlock()
+		return true
 	}
+	delete(s.pending, resp.RequestID)
 	s.mu.Unlock()
-	if !ok {
-		return
-	}
-	if p.nodeID != nodeID {
-		select {
-		case p.ch <- CommandResult{Type: resp.Type, Success: false, Message: "服务器响应与请求不匹配"}:
-		default:
-		}
-		close(p.ch)
-		return
-	}
 
 	result := CommandResult{
 		Type:    resp.Type,
 		Success: resp.Success,
 		Message: resp.Message,
 	}
-	if len(resp.Data) > 0 {
+	if resp.Type == "KernelApplyResponse" || resp.Type == "KernelStatusResponse" {
+		result.KernelData = resp.Data
+	} else if len(resp.Data) > 0 {
 		var data map[string]interface{}
 		if err := json.Unmarshal(resp.Data, &data); err == nil {
 			result.Data = data
@@ -563,6 +619,7 @@ func (s *Server) tryResolvePending(nodeID int64, message string) {
 	default:
 	}
 	close(p.ch)
+	return true
 }
 
 func (s *Server) failPendingForNode(nodeID int64, message string) {
@@ -669,26 +726,23 @@ func (s *Server) broadcastToRealtime(message string) {
 	}
 }
 
-func decryptIfNeeded(payload []byte, crypto *security.AESCrypto, secret string) string {
-	text := string(payload)
-	var wrap encryptedMessage
-	if err := json.Unmarshal(payload, &wrap); err != nil || !wrap.Encrypted || strings.TrimSpace(wrap.Data) == "" {
-		return text
-	}
-
-	// 优先使用缓存的 crypto 实例
+func decryptNodePayload(payload []byte, crypto *security.AESCrypto, secret string) (string, bool) {
 	c := crypto
 	if c == nil && strings.TrimSpace(secret) != "" {
 		c, _ = security.NewAESCrypto(secret)
 	}
 	if c == nil {
-		return text
+		return "", false
+	}
+	var wrap encryptedMessage
+	if err := json.Unmarshal(payload, &wrap); err != nil || !wrap.Encrypted || strings.TrimSpace(wrap.Data) == "" {
+		return "", false
 	}
 	plain, err := c.Decrypt(wrap.Data)
 	if err != nil {
-		return text
+		return "", false
 	}
-	return string(plain)
+	return string(plain), true
 }
 
 func (s *Server) validateAdminSession(userID int64, claims auth.Claims) bool {
@@ -702,7 +756,7 @@ func (s *Server) validateAdminSession(userID int64, claims auth.Claims) bool {
 		return true
 	}
 	state, err := s.getUserAuthState(userID)
-	if err != nil || state == nil || state.Status != 1 || state.RoleID != claims.RoleID || claims.IatMs <= state.PasswordChangedAt || state.MustChangePassword {
+	if err != nil || state == nil || state.Status != 1 || state.RoleID != claims.RoleID || !claims.MatchesCredentialVersion(state.PasswordChangedAt) || state.MustChangePassword {
 		return false
 	}
 	return true
@@ -715,10 +769,29 @@ func writeWSMessage(cw *connWrap, messageType int, payload []byte) error {
 	cw.mu.Lock()
 	defer cw.mu.Unlock()
 
-	_ = cw.conn.SetWriteDeadline(time.Now().Add(wsWriteWait))
-	err := cw.conn.WriteMessage(messageType, payload)
-	_ = cw.conn.SetWriteDeadline(time.Time{})
-	return err
+	wait := wsWriteWait
+	if len(payload) > 1<<20 {
+		wait = 30 * time.Second
+	}
+	_ = cw.conn.SetWriteDeadline(time.Now().Add(wait))
+	defer cw.conn.SetWriteDeadline(time.Time{})
+	if len(payload) <= 64<<10 {
+		return cw.conn.WriteMessage(messageType, payload)
+	}
+
+	// Native continuation frames keep a snapshot atomic on the wire.
+	writer, err := cw.conn.NextWriter(messageType)
+	if err != nil {
+		return err
+	}
+	for len(payload) > 0 {
+		n := min(len(payload), 64<<10)
+		if _, err := writer.Write(payload[:n]); err != nil {
+			return err
+		}
+		payload = payload[n:]
+	}
+	return writer.Close()
 }
 
 func startKeepalive(cw *connWrap, done <-chan struct{}, validate func() bool) {

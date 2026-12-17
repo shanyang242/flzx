@@ -20,9 +20,9 @@ features:
   - title: 纯净 realm 端口转发
     details: 全面采用 realm 内核承载 TCP / UDP 单跳端口转发，支持多入口、多目标轮询/IP 哈希负载均衡与 PROXY Protocol。
   - title: 多用户与独立配额
-    details: 为普通用户分配可用隧道、流量、到期时间、规则数和每月重置日，并为单条隧道设置独立权限。
+    details: 为普通用户分配可用隧道、流量、到期时间、规则数和每月重置日，并为单条隧道设置独立权限。节点重新下发规则时会复核账号与授权。
   - title: nftables 流量统计
     details: 通过节点侧 nftables（inet flzx_kernel）按端口统计流量，支持单/双向计费模式、流量倍率与超额自动停用/重置恢复。
   - title: 两个面板容器
-    details: Go 后端使用 SQLite，前端由 Nginx 提供服务；面板和节点镜像支持 Linux AMD64 / ARM64，节点预装校验版 realm。
+    details: Go 后端使用 SQLite，前端由 Nginx 提供服务；面板和节点镜像支持 Linux AMD64 / ARM64，节点启动 Realm 前会核对可执行文件的 SHA-256 摘要。
 ---

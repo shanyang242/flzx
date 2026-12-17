@@ -74,12 +74,41 @@ docker compose -f docker-compose-v4.yml logs --tail=100 backend frontend
 1. **配置 HTTPS 反向代理（推荐）**：为面板域名配置有效 TLS 证书，将请求反代至前端容器 `127.0.0.1:8080`。前端容器内 Nginx 已自动转发 `/api/v1/`、`/flow/test` 与 `/system-info` 到 `backend:6365`；请确保外层反代：
    - 正确转发 WebSocket 升级头（`Upgrade`、`Connection`）以支持 `/system-info`；
    - 对流式诊断接口（`/api/v1/tunnel/diagnose/stream`、`/api/v1/forward/diagnose/stream`）关闭响应缓冲（如 `proxy_buffering off;`）；
-   - 透传 `Host`、`X-Real-IP`、`X-Forwarded-For` 与 `X-Forwarded-Proto`。
+   - 转发 `Host` 和 `X-Forwarded-Proto`。直接接收客户端请求的代理应使用连接来源重写 `X-Real-IP` 与 `X-Forwarded-For`，后续代理逐跳追加来源地址。
 2. **临时受限入口（未配置域名时）**：在本地电脑建立 SSH 隧道后访问 `http://127.0.0.1:8080`：
 
 ```bash
 ssh -N -L 8080:127.0.0.1:8080 root@你的服务器地址
 ```
+
+### 跨域前端与 WebView
+
+同源部署无需额外配置。分离部署时，在源码根目录构建前端镜像，按需指定以下参数。示例中的域名请换成自己的地址。
+
+```bash
+docker build \
+  --build-arg VITE_API_BASE=https://api.example.com \
+  --build-arg FLZX_TRUSTED_PANEL_ORIGINS=https://panel.example.com,https://panel2.example.com:8443 \
+  -t flzx-frontend:local ./vite-frontend
+```
+
+`VITE_API_BASE` 设置浏览器使用的 API 基址，末尾无需附加 `/api/v1/`。WebView 可切换的额外地址通过 `FLZX_TRUSTED_PANEL_ORIGINS` 指定，使用英文逗号分隔 HTTPS 来源。请用域名或 IPv4 地址，可带端口，不要包含路径、凭据或通配符。
+
+构建时会为每个地址生成对应的 HTTPS 与 WSS 连接许可。变更清单后需重新构建并部署该前端镜像。若外层代理也设置了内容安全策略，请确保它允许这些来源。跨域 API 仍需正确处理跨域请求和 WebSocket 升级。
+
+### 配置登录限流使用的可信代理
+
+后端独立运行时默认只使用直连地址。新版 Compose 将前端容器固定在 `172.28.0.3`，默认只信任该地址。若调整了 Docker 网段，请一并修改前端容器地址和后端的 `FLZX_TRUSTED_PROXIES`。
+
+有多层反向代理时，在 `.env` 中填入各层代理的实际来源 IP 或专用 CIDR，用英文逗号分隔。后端从右向左检查 `X-Forwarded-For`，遇到第一个不在可信列表中的地址就停止。遗漏外层代理会让多个用户共用一个登录限额。
+
+例如，确认只有宿主机反代能连接前端，且前端看到的反代地址为 `172.28.0.1` 时，可这样设置。
+
+```dotenv
+FLZX_TRUSTED_PROXIES=172.28.0.3,172.28.0.1
+```
+
+不要直接信任所有私网地址或与普通客户端共用的网段。修改后在部署目录执行 `docker compose -f docker-compose-v4.yml up -d`。无效地址和 `/0` 网段会导致后端拒绝启动。
 
 ## 5. 首次登录与配置节点连接地址
 

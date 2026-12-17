@@ -35,7 +35,7 @@ jobs:
           shopt -s globstar nullglob
           test_files=(src/pages/forward/**/*.test.ts src/pages/forward/**/*.test.js src/pages/forward/**/*.test.mjs)
           test ${#test_files[@]} -gt 0
-          node --experimental-strip-types --test "${test_files[@]}"
+          node --experimental-strip-types --test "${test_files[@]}" scripts/nginx-csp.test.mjs
 
       - name: Build
         run: pnpm run build

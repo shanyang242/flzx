@@ -29,19 +29,22 @@ jobs:
 
       - name: Determine release version
         id: version
+        env:
+          RAW_OWNER: ${{ github.repository_owner }}
+          RAW_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
         run: |
           # 镜像 owner 需要小写
-          IMAGE_OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          echo "image_owner=$IMAGE_OWNER" >> $GITHUB_OUTPUT
+          IMAGE_OWNER=$(printf '%s' "$RAW_OWNER" | tr '[:upper:]' '[:lower:]')
+          echo "image_owner=$IMAGE_OWNER" >> "$GITHUB_OUTPUT"
 
           # Tag 或手动触发：使用 tag 名 / 填写的版本号，全量构建并发版
-          VERSION="${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}"
+          VERSION="$RAW_VERSION"
           if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.-]*$ ]]; then
             echo "::error::版本号必须以数字开头，例如 0.0.1"
             exit 1
           fi
           echo "🏷️ Release version: $VERSION"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
   build-agent:
     name: Build FLZX Agent Binary

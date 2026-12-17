@@ -34,10 +34,44 @@ func newTCPPingTestReporter(t *testing.T) (*WebSocketReporter, *websocket.Conn) 
 	panelConn := <-connections
 	t.Cleanup(func() { panelConn.Close() })
 	reporter := NewWebSocketReporter("", "tcp-ping-test-secret")
-	reporter.conn, reporter.connected, reporter.aesCrypto = agentConn, true, nil
+	reporter.conn, reporter.connected = agentConn, true
 	t.Cleanup(reporter.Stop)
 	panelConn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	return reporter, panelConn
+}
+
+func encryptTestCommand(t *testing.T, reporter *WebSocketReporter, cmd CommandMessage) []byte {
+	t.Helper()
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := reporter.encryptPayload(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return wrapped
+}
+
+func readEncryptedPanelJSON(t *testing.T, panel *websocket.Conn, reporter *WebSocketReporter, out interface{}) {
+	t.Helper()
+	var env struct {
+		Encrypted bool   `json:"encrypted"`
+		Data      string `json:"data"`
+	}
+	if err := panel.ReadJSON(&env); err != nil {
+		t.Fatal(err)
+	}
+	if !env.Encrypted || env.Data == "" {
+		t.Fatalf("expected encrypted panel response, got %+v", env)
+	}
+	plain, err := reporter.aesCrypto.Decrypt(env.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(plain, out); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newTCPPingTestTarget(t *testing.T) (int, *atomic.Int64) {
@@ -71,13 +105,10 @@ func TestTCPPingQueueCompletesMoreThanEightTargets(t *testing.T) {
 				reporter.readCommandSem <- struct{}{}
 			}
 			for i := 0; i < total; i++ {
-				raw, err := json.Marshal(CommandMessage{
+				raw := encryptTestCommand(t, reporter, CommandMessage{
 					Type: "TcpPing", RequestId: fmt.Sprintf("target-%d", i), TimeoutMS: 5000,
 					Data: TcpPingRequest{IP: "127.0.0.1", Port: port, Count: 4, Timeout: 2000},
 				})
-				if err != nil {
-					t.Fatal(err)
-				}
 				reporter.handleReceivedMessage(websocket.TextMessage, raw)
 			}
 			reporter.startTCPPingWorkers()
@@ -87,9 +118,7 @@ func TestTCPPingQueueCompletesMoreThanEightTargets(t *testing.T) {
 					CommandResponse
 					Data TcpPingResponse `json:"data"`
 				}
-				if err := panel.ReadJSON(&response); err != nil {
-					t.Fatal(err)
-				}
+				readEncryptedPanelJSON(t, panel, reporter, &response)
 				if response.Type != "TcpPingResponse" || !response.Success || !response.Data.Success || response.Data.PacketLoss != 0 {
 					t.Fatalf("healthy probe failed: %+v", response)
 				}
@@ -115,9 +144,7 @@ func TestTCPPingQueueSkipsExpiredTargets(t *testing.T) {
 	reporter.tcpPingQueue <- task
 	reporter.startTCPPingWorkers()
 	var response CommandResponse
-	if err := panel.ReadJSON(&response); err != nil {
-		t.Fatal(err)
-	}
+	readEncryptedPanelJSON(t, panel, reporter, &response)
 	if response.Success || response.RequestId != "expired" || response.Message != "TCP探测排队超时" {
 		t.Fatalf("unexpected expired response: %+v", response)
 	}
@@ -133,9 +160,7 @@ func TestTCPPingQueueReportsFullWithoutBlockingReceiver(t *testing.T) {
 	}
 	reporter.dispatchCommand(CommandMessage{Type: "TcpPing", RequestId: "overflow"})
 	var response CommandResponse
-	if err := panel.ReadJSON(&response); err != nil {
-		t.Fatal(err)
-	}
+	readEncryptedPanelJSON(t, panel, reporter, &response)
 	if response.Success || response.RequestId != "overflow" || response.Message != "TCP探测队列已满，请稍后重试" {
 		t.Fatalf("unexpected queue-full response: %+v", response)
 	}

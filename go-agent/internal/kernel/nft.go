@@ -24,6 +24,7 @@ const nftTable = "flzx_kernel"
 // variable so tests can capture scripts without root.
 var nftRunner = func(ctx context.Context, stdin string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "nft", args...)
+	cmd.Env = childProcessEnv()
 	if stdin != "" {
 		cmd.Stdin = strings.NewReader(stdin)
 	}
@@ -285,35 +286,8 @@ func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSync
 	rules := expandPorts(ports)
 	sig := hashString(nftScript(rules))
 
-	if sig == n.state.Signature && (len(rules) == 0 || exists) {
-		if snapshotCounters && exists && n.state.Epoch != "" {
-			out, readErr := nftRunner(ctx, "", "list", "counters", "table", "inet", nftTable)
-			if readErr != nil {
-				err := fmt.Errorf("读取 nft 计数失败: %w", readErr)
-				n.lastErr = err.Error()
-				return nftSyncResult{}, err
-			}
-			values, parseErr := parseCounterListing(out)
-			if parseErr != nil {
-				n.lastErr = parseErr.Error()
-				return nftSyncResult{}, parseErr
-			}
-			var (
-				flushed      []Counter
-				flushedEpoch string
-			)
-			parsed := countersFromListing(values)
-			if len(parsed) > 0 {
-				n.attachRuleEpochs(parsed)
-				flushed = parsed
-				flushedEpoch = n.state.Epoch
-			}
-			n.lastErr = ""
-			return nftSyncResult{
-				flushed:      flushed,
-				flushedEpoch: flushedEpoch,
-			}, nil
-		}
+	unchanged := sig == n.state.Signature && (len(rules) == 0 || exists)
+	if unchanged && (!snapshotCounters || !exists) {
 		n.lastErr = ""
 		return nftSyncResult{}, nil
 	}
@@ -337,6 +311,33 @@ func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSync
 			n.lastErr = parseErr.Error()
 			return nftSyncResult{}, parseErr
 		}
+		parsed := countersFromListing(values)
+		if snapshotCounters {
+			// An existing table with unidentifiable counters is not proof
+			// of an empty snapshot. Leave it intact until it can be read.
+			if len(parsed) != len(values) || (len(parsed) > 0 && n.state.Epoch == "") {
+				n.lastErr = "无法确认旧 nft 计数的归属或周期"
+				return nftSyncResult{}, errors.New(n.lastErr)
+			}
+			present := make(map[int64]bool, len(n.state.RuleEpochs))
+			for _, counter := range parsed {
+				present[counter.InboundID] = true
+			}
+			for id := range n.state.RuleEpochs {
+				if !present[id] {
+					n.lastErr = "旧 nft 计数快照缺少已记录的规则"
+					return nftSyncResult{}, errors.New(n.lastErr)
+				}
+			}
+			if unchanged {
+				n.lastErr = ""
+				if len(parsed) == 0 {
+					return nftSyncResult{}, nil
+				}
+				n.attachRuleEpochs(parsed)
+				return nftSyncResult{flushed: parsed, flushedEpoch: n.state.Epoch}, nil
+			}
+		}
 		if n.state.Epoch != "" {
 			preserved = make(map[string]nftCounterValue, len(values))
 			for _, v := range values {
@@ -344,7 +345,6 @@ func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSync
 					preserved[v.name] = v
 				}
 			}
-			parsed := countersFromListing(values)
 			if len(parsed) > 0 {
 				preservedIDs = make(map[int64]bool, len(parsed))
 				for _, c := range parsed {

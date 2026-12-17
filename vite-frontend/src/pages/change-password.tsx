@@ -34,8 +34,8 @@ export default function ChangePasswordPage() {
       newErrors.newUsername = t("请输入新用户名");
     } else if (form.newUsername.length < 3) {
       newErrors.newUsername = t("用户名长度至少3位");
-    } else if (form.newUsername.length > 20) {
-      newErrors.newUsername = t("用户名长度不能超过20位");
+    } else if (Array.from(form.newUsername.trim()).length > 100) {
+      newErrors.newUsername = t("用户名长度不能超过100位");
     }
 
     if (!form.currentPassword.trim()) {

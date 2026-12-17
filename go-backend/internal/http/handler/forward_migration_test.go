@@ -68,7 +68,11 @@ func TestForwardReplacePlansQuotaBeforeMoving(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	res := postJSON(t, router, token, "/api/v1/tunnel/delete-with-forwards", map[string]any{"id": 10, "action": "replace", "targetTunnelId": 11})
+	preview, previewErr := a.h.buildTunnelDeletePreview(10)
+	if previewErr != nil {
+		t.Fatal(previewErr)
+	}
+	res := postJSON(t, router, token, "/api/v1/tunnel/delete-with-forwards", map[string]any{"id": 10, "action": "replace", "targetTunnelId": 11, "previewVersion": preview.PreviewVersion})
 	if res.Code == 0 || len(a.commandsOfType("KernelApply")) != 0 {
 		t.Fatalf("started moving two rules with only one slot: %+v", res)
 	}
@@ -87,7 +91,11 @@ func TestForwardReplaceQueuesOfflineSource(t *testing.T) {
 	if err := r.ReplaceForwardPorts(31, []forwardPortReplaceEntry{{NodeID: 2, Port: 30001}}); err != nil {
 		t.Fatal(err)
 	}
-	res := postJSON(t, router, token, "/api/v1/tunnel/delete-with-forwards", map[string]any{"id": 10, "action": "replace", "targetTunnelId": 11})
+	preview, previewErr := a.h.buildTunnelDeletePreview(10)
+	if previewErr != nil {
+		t.Fatal(previewErr)
+	}
+	res := postJSON(t, router, token, "/api/v1/tunnel/delete-with-forwards", map[string]any{"id": 10, "action": "replace", "targetTunnelId": 11, "previewVersion": preview.PreviewVersion})
 	if res.Code != 0 {
 		t.Fatal(res)
 	}

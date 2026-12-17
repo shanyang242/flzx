@@ -263,6 +263,11 @@ export default function UserPage() {
 
       return;
     }
+    if (Array.from(username).length > 100) {
+      toast.error(t("用户名长度不能超过100位"));
+
+      return;
+    }
     if (!form.id && form.pwd.length < 6) {
       toast.error(t("密码长度至少为 6 位"));
 

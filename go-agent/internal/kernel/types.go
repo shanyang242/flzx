@@ -67,6 +67,8 @@ type State struct {
 	Restarts        int       `json:"restarts"`
 	StartedAt       int64     `json:"startedAt"`
 	Logs            []string  `json:"logs,omitempty"`
+	SnapshotStatus  string    `json:"snapshotStatus,omitempty"`
+	SnapshotCount   int       `json:"snapshotCount,omitempty"`
 	FlushedCounters []Counter `json:"flushedCounters,omitempty"`
 	FlushedEpoch    string    `json:"flushedEpoch,omitempty"`
 	NewCounters     []Counter `json:"newCounters,omitempty"`
@@ -125,6 +127,36 @@ var (
 	safeVersionPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]{0,39}$`)
 )
 
+const (
+	trustedRealmVersion    = "2.9.6"
+	trustedRealmURL        = "https://github.com/zhboner/realm/releases/download/v2.9.6/realm-{ARCH}.tar.gz"
+	trustedRealmURLPrefix  = "https://github.com/zhboner/realm/releases/download/"
+	maxKernelConfigBytes   = 4 << 20
+	maxKernelPortsPerApply = 10000
+)
+
+var trustedRealmArchMap = map[string]string{
+	"amd64": "x86_64-unknown-linux-musl",
+	"arm64": "aarch64-unknown-linux-musl",
+	"arm":   "armv7-unknown-linux-musleabihf",
+}
+
+var trustedRealmSHA256 = map[string]string{
+	"x86_64-unknown-linux-musl":      "b1cc335547bea8bb2a88178bef12ec7f2363e36200e7ea1d4e1e67627929bf65",
+	"aarch64-unknown-linux-musl":     "f4c0318dd86854da483dcb7645b4f39cae2cc3f91c688fef969d53220b949488",
+	"armv7-unknown-linux-musleabihf": "ceedaf367c78f911eac227b2b88b3132f964d05a8b71f7a6a7e429dc78ec1862",
+}
+
+var trustedDownloadHosts = map[string]struct{}{
+	"github.com":                           {},
+	"objects.githubusercontent.com":        {},
+	"release-assets.githubusercontent.com": {},
+}
+
+// allowUntrustedKernelForTest is only toggled inside package tests that run a
+// local httptest fake kernel. Production always enforces the pinned realm policy.
+var allowUntrustedKernelForTest = false
+
 func safeName(name string) bool {
 	return safeNamePattern.MatchString(name) && !strings.Contains(name, "..")
 }
@@ -146,11 +178,90 @@ func (r *ApplyRequest) validate() error {
 		if !safeName(f.Name) || filepath.Base(f.Name) != f.Name {
 			return fmt.Errorf("非法配置文件名: %s", f.Name)
 		}
+		if len(f.Content) > maxKernelConfigBytes {
+			return fmt.Errorf("配置文件过大: %s", f.Name)
+		}
+	}
+	if !allowUntrustedKernelForTest {
+		if err := r.validateTrustedRealmPolicy(); err != nil {
+			return err
+		}
 	}
 	return r.validatePorts()
 }
 
+func (r *ApplyRequest) validateTrustedRealmPolicy() error {
+	if r.Type != "realm" {
+		return fmt.Errorf("不支持的内核类型: %s", r.Type)
+	}
+	if r.Version != trustedRealmVersion {
+		return fmt.Errorf("仅允许安装受信任的 realm 版本 %s，收到 %s", trustedRealmVersion, r.Version)
+	}
+	if err := r.Download.validateTrustedRealm(); err != nil {
+		return err
+	}
+	if r.Enabled && (len(r.Files) != 1 || strings.TrimSpace(r.Files[0].Content) == "") {
+		return fmt.Errorf("启用 realm 时必须提供非空的 config.toml")
+	}
+	if len(r.Files) > 1 {
+		return fmt.Errorf("realm 仅允许单个配置文件 config.toml")
+	}
+	for _, f := range r.Files {
+		if f.Name != "config.toml" {
+			return fmt.Errorf("realm 仅允许写入 config.toml，拒绝 %s", f.Name)
+		}
+	}
+	if len(r.Args) > 0 {
+		if len(r.Args) != 2 || r.Args[0] != "-c" || r.Args[1] != "{RUN_DIR}/config.toml" {
+			return fmt.Errorf("非法的 realm 启动参数")
+		}
+	} else if r.Enabled {
+		return fmt.Errorf("启用 realm 时必须提供固定启动参数")
+	}
+	return nil
+}
+
+func (d *Download) validateTrustedRealm() error {
+	if d == nil {
+		return fmt.Errorf("缺少下载信息")
+	}
+	if d.BinName != "realm" {
+		return fmt.Errorf("非法的 realm 二进制名称: %s", d.BinName)
+	}
+	if d.Archive != "tar.gz" {
+		return fmt.Errorf("realm 仅允许 tar.gz 压缩包，收到 %s", d.Archive)
+	}
+	if d.GitHub != nil || strings.TrimSpace(d.ChecksumURL) != "" {
+		return fmt.Errorf("禁止使用动态 GitHub 发布解析或外部校验文件")
+	}
+	if strings.TrimSpace(d.URL) != trustedRealmURL {
+		return fmt.Errorf("非法的 realm 下载地址")
+	}
+	if len(d.ArchMap) == 0 {
+		return fmt.Errorf("缺少架构映射")
+	}
+	for goarch, arch := range d.ArchMap {
+		expected, ok := trustedRealmArchMap[goarch]
+		if !ok || arch != expected {
+			return fmt.Errorf("不支持或非法的架构映射: %s -> %s", goarch, arch)
+		}
+	}
+	if len(d.SHA256) == 0 {
+		return fmt.Errorf("缺少内置 SHA256 校验值")
+	}
+	for arch, sum := range d.SHA256 {
+		expected, ok := trustedRealmSHA256[arch]
+		if !ok || !strings.EqualFold(sum, expected) {
+			return fmt.Errorf("SHA256 校验值与内置受信任版本不匹配")
+		}
+	}
+	return nil
+}
+
 func (r *ApplyRequest) validatePorts() error {
+	if len(r.Ports) > maxKernelPortsPerApply {
+		return fmt.Errorf("端口数量超过上限 (%d)", maxKernelPortsPerApply)
+	}
 	for _, p := range r.Ports {
 		if p.Port < 1 || p.Port > 65535 || p.InboundID <= 0 {
 			return fmt.Errorf("非法端口: %d", p.Port)

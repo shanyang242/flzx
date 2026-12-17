@@ -821,6 +821,8 @@ export default function ForwardPage({
       newErrors.name = "请输入规则名称";
     } else if (trimmedName.length > 100) {
       newErrors.name = "规则名称长度不能超过100个字符";
+    } else if (/[\r\n|]/.test(trimmedName)) {
+      newErrors.name = "规则名称不能包含换行符或 | 字符";
     }
 
     if (!form.tunnelId) {
@@ -1463,9 +1465,16 @@ export default function ForwardPage({
         return;
       }
 
-      // 格式化导出数据：remoteAddr|name|inPort
+      // 格式化导出数据：remoteAddr|name|inPort（清理可能破坏分隔符或换行的字符）
       const exportLines = forwardsToExport.map((forward) => {
-        return `${forward.remoteAddr}|${forward.name}|${forward.inPort}`;
+        const safeRemote = String(forward.remoteAddr ?? "")
+          .replace(/[\r\n|]+/g, ",")
+          .trim();
+        const safeName = String(forward.name ?? "")
+          .replace(/[\r\n|]+/g, " ")
+          .trim();
+
+        return `${safeRemote}|${safeName}|${forward.inPort}`;
       });
 
       const exportText = exportLines.join("\n");
@@ -1600,12 +1609,13 @@ export default function ForwardPage({
           const line = lines[i].trim();
           const parts = line.split("|");
 
-          if (parts.length < 2) {
+          if (parts.length < 2 || parts.length > 3) {
             setImportResults((prev) => [
               {
                 line,
                 success: false,
-                message: "格式错误：需要至少包含目标地址和规则名称",
+                message:
+                  "格式错误：每行仅支持 目标地址|规则名称 或 目标地址|规则名称|入口端口",
               },
               ...prev,
             ]);
@@ -1620,6 +1630,18 @@ export default function ForwardPage({
                 line,
                 success: false,
                 message: "目标地址和规则名称不能为空",
+              },
+              ...prev,
+            ]);
+            continue;
+          }
+
+          if (/[\r\n|]/.test(name)) {
+            setImportResults((prev) => [
+              {
+                line,
+                success: false,
+                message: "规则名称不能包含换行符或 | 字符",
               },
               ...prev,
             ]);

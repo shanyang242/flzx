@@ -169,4 +169,17 @@ func TestApplyEnvConfigWritesValidAddrAndSecret(t *testing.T) {
 	if cfg.Addr != "[2001:db8::1]:8443" || cfg.Secret != "env-secret" {
 		t.Fatalf("LoadConfig() = %+v, want addr=[2001:db8::1]:8443 secret=env-secret", cfg)
 	}
+	if envSecret := os.Getenv("FLZX_AGENT_SECRET"); envSecret != "" {
+		t.Fatalf("expected FLZX_AGENT_SECRET to be unset after ApplyEnvConfig, got %q", envSecret)
+	}
+}
+
+func TestLoadConfigRejectsEmptySecret(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"addr":"https://panel.example.com:443","secret":"   "}`), 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	if _, err := LoadConfig(path); err == nil {
+		t.Fatal("expected LoadConfig to reject empty secret")
+	}
 }

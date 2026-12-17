@@ -204,7 +204,30 @@ func TestForwardRegressionTunnelDeletion(t *testing.T) {
 			if strings.HasSuffix(op, "with-forwards") {
 				body["action"] = "delete_forwards"
 			}
-			res := postJSON(t, router, token, "/api/v1/tunnel/"+op, body)
+			initial := postJSON(t, router, token, "/api/v1/tunnel/"+op, body)
+			if strings.HasPrefix(op, "batch-") {
+				if initial.Code != 0 || initial.Data.(map[string]any)["failCount"] != float64(1) {
+					t.Fatalf("unexpected rejection: %+v", initial)
+				}
+			} else if initial.Code == 0 {
+				t.Fatal("unconfirmed cascade succeeded")
+			}
+			if f, e := a.h.repo.GetForwardRecord(31); e != nil || f == nil || len(a.commandsOfType("KernelApply")) != 0 {
+				t.Fatal("unconfirmed deletion changed state")
+			}
+			preview, e := a.h.buildTunnelDeletePreview(10)
+			if e != nil {
+				t.Fatal(e)
+			}
+			body["action"] = "delete_forwards"
+			path := "delete-with-forwards"
+			if strings.HasPrefix(op, "batch-") {
+				path = "batch-delete-with-forwards"
+				body["previewVersions"] = map[int64]string{10: preview.PreviewVersion}
+			} else {
+				body["previewVersion"] = preview.PreviewVersion
+			}
+			res := postJSON(t, router, token, "/api/v1/tunnel/"+path, body)
 			fwd, err := a.h.repo.GetForwardRecord(31)
 			if err != nil || res.Code != 0 || fwd != nil {
 				t.Fatalf("delete failed: %+v fwd=%+v err=%v", res, fwd, err)
@@ -264,7 +287,11 @@ func TestForwardCleanupSurvivesOfflineTunnelDeletion(t *testing.T) {
 	// Perform the deletion without a WebSocket server, then reconnect to
 	// the same repository after both the grant and forward have gone.
 	offline := &Handler{repo: a.h.repo}
-	if err := offline.deleteTunnelByID(10); err != nil {
+	preview, err := offline.buildTunnelDeletePreview(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := offline.deleteTunnelByID(10, preview.PreviewVersion); err != nil {
 		t.Fatal(err)
 	}
 	if cmds := a.commandsOfType("KernelApply"); len(cmds) != 0 {

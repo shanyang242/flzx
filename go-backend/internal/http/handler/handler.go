@@ -1,13 +1,16 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -64,6 +67,11 @@ type Handler struct {
 	nodeOnlineRedeployAt     map[int64]time.Time
 	nodeOnlineRedeployQueued map[int64]struct{}
 	nodeOnlineRedeploying    map[int64]struct{}
+
+	loginLimiter       *loginRateLimiter
+	trustedProxies     []netip.Prefix
+	diagnosisLimiterMu sync.Mutex
+	diagnosisInFlight  map[int64]int
 }
 
 type loginRequest struct {
@@ -91,9 +99,17 @@ type changePasswordRequest struct {
 const (
 	pngDataURLPrefix          = "data:image/png;base64,"
 	maxBrandAssetDataURLBytes = 1024 * 1024
+	defaultMaxJSONBodyBytes   = 1 << 20
+	maxConfigJSONBodyBytes    = 4 << 20
+	maxTurnstileBodyBytes     = 64 << 10
 )
 
-func New(repo *repo.Repository, jwtSecret string) *Handler {
+var (
+	errRequestBodyTooLarge = errors.New("request body too large")
+	turnstileHTTPClient    = &http.Client{Timeout: 10 * time.Second}
+)
+
+func New(repo *repo.Repository, jwtSecret string, trusted ...netip.Prefix) *Handler {
 	h := &Handler{
 		repo:                     repo,
 		jwtSecret:                jwtSecret,
@@ -101,6 +117,9 @@ func New(repo *repo.Repository, jwtSecret string) *Handler {
 		nodeOnlineRedeployAt:     make(map[int64]time.Time),
 		nodeOnlineRedeployQueued: make(map[int64]struct{}),
 		nodeOnlineRedeploying:    make(map[int64]struct{}),
+		loginLimiter:             newLoginRateLimiter(),
+		trustedProxies:           trusted,
+		diagnosisInFlight:        make(map[int64]int),
 	}
 	h.wsServer.SetNodeOnlineHook(h.onNodeOnline)
 	h.wsServer.SetNodeMetricHook(func(nodeID int64, info ws.SystemInfo) {
@@ -195,6 +214,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 }
 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
+	h.loginWithVerifier(w, r, security.VerifyPassword)
+}
+
+func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, verify func(string, string) bool) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 		return
@@ -215,6 +238,21 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(req.Username) > maxLoginNameBytes {
+		response.WriteJSON(w, response.ErrDefault("用户名过长，请联系管理员"))
+		return
+	}
+	finish, ok := h.loginLimiter.reserve(clientIPFromRequest(r, h.trustedProxies...), req.Username)
+	if !ok {
+		response.WriteJSON(w, response.Err(429, "登录请求过多，请稍后再试"))
+		return
+	}
+
+	outcome := loginAborted
+	defer func() { finish(outcome) }()
+	if r.Context().Err() != nil {
+		return
+	}
 	captchaEnabled, err := h.captchaEnabled()
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -223,6 +261,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	if captchaEnabled {
 		captchaID := strings.TrimSpace(req.CaptchaID)
 		if captchaID == "" {
+			outcome = loginFailed
 			response.WriteJSON(w, response.ErrDefault("验证码校验失败"))
 			return
 		}
@@ -233,7 +272,11 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if !h.verifyCloudflareTurnstile(captchaID, strings.TrimSpace(secretCfg.Value)) {
+		if !h.verifyCloudflareTurnstile(r.Context(), captchaID, strings.TrimSpace(secretCfg.Value)) {
+			if r.Context().Err() != nil {
+				return
+			}
+			outcome = loginFailed
 			response.WriteJSON(w, response.ErrDefault("验证码校验失败"))
 			return
 		}
@@ -245,27 +288,57 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user == nil {
+		security.DummyVerifyPassword(req.Password)
+		outcome = loginFailed
 		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
 		return
 	}
-	if !security.VerifyPassword(user.Pwd, req.Password) {
+	if !verify(user.Pwd, req.Password) {
+		outcome = loginFailed
 		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
 		return
 	}
-	if user.Status == 0 {
+	// Verify the same credentials we read before the password check began.
+	current, err := h.repo.GetUserByID(user.ID)
+	if err != nil {
+		response.WriteJSON(w, response.Err(-2, "读取账号状态失败"))
+		return
+	}
+	if current == nil || current.PasswordChangedAt != user.PasswordChangedAt || current.Pwd != user.Pwd || current.User != user.User || current.RoleID != user.RoleID {
+		outcome = loginFailed
+		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
+		return
+	}
+	user = current
+	if user.Status != 1 {
+		outcome = loginFailed
 		response.WriteJSON(w, response.ErrDefault("账号被停用"))
 		return
 	}
+	outcome = loginSucceeded
+	// Older profiles could store names too large for a JWT. Authenticate
+	// those accounts by ID and restrict the session to changing credentials.
+	tokenName := user.User
+	mustRename := !security.ValidUsername(user.User)
+	if mustRename {
+		tokenName = ""
+	}
+	requirePasswordChange := mustRename || user.MustChangePassword != 0 || (user.RoleID == 0 && (user.User == "admin_user" || req.Password == "admin_user"))
+	if requirePasswordChange && user.MustChangePassword == 0 {
+		if err := h.repo.RequirePasswordChangeAtVersion(user.ID, user.PasswordChangedAt); err != nil {
+			if errors.Is(err, repo.ErrCredentialsChanged) {
+				response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
+				return
+			}
+			response.WriteJSON(w, response.Err(-2, "设置账号更新状态失败"))
+			return
+		}
+	}
 
-	token, err := auth.GenerateTokenAt(user.ID, user.User, user.RoleID, h.jwtSecret, time.Now())
+	token, err := auth.GenerateSessionToken(user.ID, tokenName, user.RoleID, h.jwtSecret, user.PasswordChangedAt)
 	if err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
-	}
-
-	requirePasswordChange := user.MustChangePassword != 0 || (user.RoleID == 0 && (user.User == "admin_user" || req.Password == "admin_user"))
-	if requirePasswordChange && user.MustChangePassword == 0 {
-		_ = h.repo.SetUserMustChangePassword(user.ID, true)
 	}
 	response.WriteJSON(w, response.OK(map[string]interface{}{
 		"token":                 token,
@@ -482,7 +555,7 @@ func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload map[string]string
-	if err := decodeJSON(r.Body, &payload); err != nil {
+	if err := decodeJSONWithLimit(r.Body, &payload, maxConfigJSONBodyBytes); err != nil {
 		response.WriteJSON(w, response.ErrDefault("配置数据不能为空"))
 		return
 	}
@@ -529,7 +602,7 @@ func (h *Handler) updateSingleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req configSingleRequest
-	if err := decodeJSON(r.Body, &req); err != nil {
+	if err := decodeJSONWithLimit(r.Body, &req, maxConfigJSONBodyBytes); err != nil {
 		response.WriteJSON(w, response.ErrDefault("配置名称不能为空"))
 		return
 	}
@@ -639,6 +712,10 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("新用户名不能为空"))
 		return
 	}
+	if !security.ValidUsername(req.NewUsername) {
+		response.WriteJSON(w, response.ErrDefault("用户名长度不能超过 100 个字符"))
+		return
+	}
 	if strings.TrimSpace(req.CurrentPassword) == "" {
 		response.WriteJSON(w, response.ErrDefault("当前密码不能为空"))
 		return
@@ -670,6 +747,10 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !claims.MatchesCredentialVersion(user.PasswordChangedAt) {
+		response.WriteJSON(w, response.Err(401, repo.ErrCredentialsChanged.Error()))
+		return
+	}
 	if !security.VerifyPassword(user.Pwd, req.CurrentPassword) {
 		response.WriteJSON(w, response.ErrDefault("当前密码错误"))
 		return
@@ -701,7 +782,11 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	if err := h.repo.UpdateUserNameAndPassword(userID, req.NewUsername, hashedPassword, time.Now().UnixMilli()); err != nil {
+	if err := h.repo.UpdateUserNameAndPassword(userID, req.NewUsername, hashedPassword, time.Now().UnixMilli(), user.PasswordChangedAt); err != nil {
+		if errors.Is(err, repo.ErrCredentialsChanged) {
+			response.WriteJSON(w, response.Err(409, err.Error()))
+			return
+		}
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
@@ -738,8 +823,25 @@ func (h *Handler) captchaEnabled() (bool, error) {
 }
 
 func decodeJSON(body io.ReadCloser, out interface{}) error {
+	return decodeJSONWithLimit(body, out, defaultMaxJSONBodyBytes)
+}
+
+func decodeJSONWithLimit(body io.ReadCloser, out interface{}, maxBytes int64) error {
+	if body == nil {
+		return io.EOF
+	}
 	defer body.Close()
-	decoder := json.NewDecoder(body)
+	if maxBytes <= 0 {
+		maxBytes = defaultMaxJSONBodyBytes
+	}
+	data, err := io.ReadAll(io.LimitReader(body, maxBytes+1))
+	if err != nil {
+		return err
+	}
+	if int64(len(data)) > maxBytes {
+		return errRequestBodyTooLarge
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(out)
 }
@@ -764,14 +866,23 @@ func userRoleFromRequest(r *http.Request) (int64, int, error) {
 	return userID, claims.RoleID, nil
 }
 
-func (h *Handler) verifyCloudflareTurnstile(token, secretKey string) bool {
+func (h *Handler) verifyCloudflareTurnstile(ctx context.Context, token, secretKey string) bool {
 	if token == "" || secretKey == "" {
 		return false
 	}
-	resp, err := http.PostForm("https://challenges.cloudflare.com/turnstile/v0/siteverify", url.Values{
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	form := url.Values{
 		"secret":   {secretKey},
 		"response": {token},
-	})
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://challenges.cloudflare.com/turnstile/v0/siteverify", strings.NewReader(form.Encode()))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := turnstileHTTPClient.Do(req)
 	if err != nil {
 		return false
 	}
@@ -779,7 +890,7 @@ func (h *Handler) verifyCloudflareTurnstile(token, secretKey string) bool {
 	var body struct {
 		Success bool `json:"success"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxTurnstileBodyBytes)).Decode(&body); err != nil {
 		return false
 	}
 	return body.Success

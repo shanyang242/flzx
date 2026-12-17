@@ -139,6 +139,10 @@ const validateNyItem = (line: string, value: unknown): ParsedNyImportLine => {
     return { line, error: "name不能为空" };
   }
 
+  if (/[\r\n|]/.test(name)) {
+    return { line, error: "name不能包含换行符或 | 字符" };
+  }
+
   if (normalizedListenPort === undefined) {
     return { line, error: "listen_port格式错误，应为1-65535之间的数字" };
   }

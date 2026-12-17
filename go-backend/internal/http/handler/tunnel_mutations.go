@@ -713,6 +713,12 @@ func (h *Handler) tunnelDiagnose(w http.ResponseWriter, r *http.Request) {
 	if id <= 0 {
 		return
 	}
+	actorUserID, actorRole, _ := userRoleFromRequest(r)
+	if !h.acquireDiagnosisSlot(actorUserID, actorRole) {
+		response.WriteJSON(w, response.Err(429, "诊断任务过多，请等待当前诊断完成"))
+		return
+	}
+	defer h.releaseDiagnosisSlot(actorUserID)
 	ctx, cancel := context.WithTimeout(r.Context(), diagnosisRequestTimeout)
 	defer cancel()
 	result, err := h.diagnoseTunnelRuntime(ctx, id)
@@ -737,6 +743,10 @@ func (h *Handler) tunnelUpdateOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
+		return
+	}
+	if len(req.Tunnels) > maxOrderItems {
+		response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("单次排序最多支持 %d 项", maxOrderItems)))
 		return
 	}
 	if err := h.repo.UpdateTunnelOrders(req.Tunnels, time.Now().UnixMilli()); err != nil {
@@ -808,12 +818,40 @@ func (h *Handler) tunnelBatchRedeploy(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, response.OK(result))
 }
 
-func (h *Handler) deleteTunnelByID(id int64) error {
+// An absent version permits only an empty tunnel. Check membership and
+// cascade in one transaction, serializing with new port allocations.
+func (h *Handler) deleteTunnelByID(id int64, version string) error {
 	if h == nil || h.repo == nil {
 		return errors.New("repository not initialized")
 	}
-
-	if err := h.repo.DeleteTunnelCascade(id); err != nil {
+	err := func() error {
+		h.forwardPortMu.Lock()
+		defer h.forwardPortMu.Unlock()
+		return h.repo.Transaction(func(tx *repo.Repository) error {
+			tunnel, err := tx.GetTunnelRecord(id)
+			if err != nil {
+				return err
+			}
+			if tunnel == nil {
+				return repo.ErrTunnelNotFound
+			}
+			forwards, err := tx.ListForwardsByTunnel(id)
+			if err != nil {
+				return err
+			}
+			if version == "" && len(forwards) != 0 || version != "" && version != tunnelDependencyVersion(id, forwards) {
+				return errTunnelPreviewChanged
+			}
+			for _, f := range forwards {
+				if !h.beginForwardSave(f.ID) {
+					return errForwardSaveBusy
+				}
+				defer h.finishForwardSave(f.ID)
+			}
+			return tx.DeleteTunnelCascade(id)
+		})
+	}()
+	if err != nil {
 		return err
 	}
 	h.retryForwardCleanups()

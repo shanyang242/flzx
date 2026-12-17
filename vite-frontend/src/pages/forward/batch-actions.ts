@@ -27,6 +27,21 @@ export interface ForwardBatchActionOutcome {
   resetTargetTunnel?: boolean;
 }
 
+function interruptedBatch(response: {
+  msg: string;
+  data: BatchOperationResult;
+}): ForwardBatchActionOutcome {
+  return {
+    toastVariant: "error",
+    toastMessage: response.msg,
+    failureDetails: extractBatchFailures(response.data),
+    shouldRefresh: true,
+    closeDeleteModal: true,
+    closeChangeTunnelModal: true,
+    resetTargetTunnel: true,
+  };
+}
+
 const normalizeBatchResult = (value: unknown): BatchOperationResult => {
   const raw = (value ?? {}) as Partial<BatchOperationResult>;
 
@@ -88,13 +103,7 @@ export const executeForwardBatchDelete = async (
   try {
     const response = await batchDeleteForwards(ids);
 
-    if (response.code !== 0) {
-      return {
-        toastVariant: "error",
-        toastMessage: response.msg || "删除失败",
-        shouldRefresh: false,
-      };
-    }
+    if (response.code !== 0) return interruptedBatch(response);
 
     const summary = normalizeBatchResult(response.data);
 
@@ -129,13 +138,7 @@ export const executeForwardBatchToggleService = async (
       ? await batchResumeForwards(ids)
       : await batchPauseForwards(ids);
 
-    if (response.code !== 0) {
-      return {
-        toastVariant: "error",
-        toastMessage: response.msg || fallback,
-        shouldRefresh: false,
-      };
-    }
+    if (response.code !== 0) return interruptedBatch(response);
 
     const summary = normalizeBatchResult(response.data);
 
@@ -166,13 +169,7 @@ export const executeForwardBatchRedeploy = async (
   try {
     const response = await batchRedeployForwards(ids);
 
-    if (response.code !== 0) {
-      return {
-        toastVariant: "error",
-        toastMessage: response.msg || "下发失败",
-        shouldRefresh: false,
-      };
-    }
+    if (response.code !== 0) return interruptedBatch(response);
 
     const summary = normalizeBatchResult(response.data);
 
@@ -205,13 +202,7 @@ export const executeForwardBatchChangeTunnel = async (
       targetTunnelId,
     });
 
-    if (response.code !== 0) {
-      return {
-        toastVariant: "error",
-        toastMessage: response.msg || "隧道失败",
-        shouldRefresh: false,
-      };
-    }
+    if (response.code !== 0) return interruptedBatch(response);
 
     const summary = normalizeBatchResult(response.data);
 

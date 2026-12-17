@@ -1,3 +1,5 @@
+import { validTunnelPreview, validTunnelPreviews } from "@/api/batches";
+
 import type {
   BatchOperationFailure,
   TunnelBatchDeletePreviewApiData,
@@ -394,7 +396,10 @@ export default function TunnelPage({
     try {
       const response = await previewTunnelDelete(tunnel.id);
 
-      if (response.code !== 0 || !response.data) {
+      if (
+        response.code !== 0 ||
+        !validTunnelPreview(response.data, tunnel.id)
+      ) {
         toast.error(response.msg || "获取删除依赖失败");
         setDeleteModalOpen(false);
         resetDeleteState();
@@ -413,11 +418,15 @@ export default function TunnelPage({
   };
 
   const confirmDelete = async () => {
-    if (!tunnelToDelete) return;
+    if (
+      !tunnelToDelete ||
+      !tunnelDeletePreview ||
+      !validTunnelPreview(tunnelDeletePreview, tunnelToDelete.id)
+    )
+      return;
 
-    const forwardCount = tunnelDeletePreview?.forwardCount ?? 0;
-    const action: TunnelDeleteAction =
-      forwardCount > 0 ? deleteAction : "delete_forwards";
+    const forwardCount = tunnelDeletePreview.forwardCount;
+    const action = forwardCount > 0 ? deleteAction : "delete_empty";
 
     if (
       action === "replace" &&
@@ -436,6 +445,7 @@ export default function TunnelPage({
     try {
       const response = await deleteTunnelWithForwards({
         id: tunnelToDelete.id,
+        previewVersion: tunnelDeletePreview.previewVersion,
         action,
         targetTunnelId:
           action === "replace"
@@ -474,6 +484,11 @@ export default function TunnelPage({
           return next;
         });
         resetDeleteState();
+      } else if (response.code === 409) {
+        toast.error(response.msg);
+        setDeleteModalOpen(false);
+        resetDeleteState();
+        await refreshTunnelList(false);
       } else if (
         response.data &&
         typeof response.data === "object" &&
@@ -871,6 +886,15 @@ export default function TunnelPage({
   const handleBatchDelete = async () => {
     if (selectedIds.size === 0) return;
     if (
+      !batchDeletePreview ||
+      !validTunnelPreviews(batchDeletePreview, selectedTunnelIdList)
+    ) {
+      toast.error("删除预览不完整或选择已变化，请重新预览");
+      setBatchDeleteModalOpen(false);
+      resetBatchDeleteState();
+      return;
+    }
+    if (
       batchDeleteHasForwardDependencies &&
       batchDeleteAction === "replace" &&
       (!batchDeleteTargetTunnelId || batchDeleteReplaceUnavailable)
@@ -889,9 +913,15 @@ export default function TunnelPage({
     try {
       const res = await batchDeleteTunnelsWithForwards({
         ids: selectedTunnelIdList,
+        previewVersions: Object.fromEntries(
+          batchDeletePreview.items.map((item) => [
+            item.tunnelId,
+            item.previewVersion,
+          ]),
+        ),
         action: batchDeleteHasForwardDependencies
           ? batchDeleteAction
-          : "delete_forwards",
+          : "delete_empty",
         targetTunnelId:
           batchDeleteHasForwardDependencies && batchDeleteAction === "replace"
             ? (batchDeleteTargetTunnelId ?? undefined)
@@ -899,15 +929,7 @@ export default function TunnelPage({
       });
 
       if (res.code === 0) {
-        const result = (res.data || {
-          successCount: 0,
-          failCount: 0,
-          warnings: [],
-        }) as {
-          successCount: number;
-          failCount: number;
-          warnings?: string[];
-        };
+        const result = res.data;
         const warningCount = result?.warnings?.length ?? 0;
 
         if (result.failCount === 0) {
@@ -941,17 +963,23 @@ export default function TunnelPage({
             percent: 75,
           });
         }
-        await refreshTunnelList(false);
-        setSelectedIds(new Set());
-        setSelectMode(false);
-        setBatchDeleteModalOpen(false);
-        resetBatchDeleteState();
       } else {
-        toast.error(res.msg || "删除失败");
+        const failures = extractBatchFailures(res.data);
+
+        if (failures.length > 0) {
+          openBatchResultModal("批量删除中断", res.msg, failures);
+        } else {
+          toast.error(res.msg, { duration: 8000 });
+        }
       }
     } catch (error) {
-      toast.error(extractApiErrorMessage(error, "删除失败"));
+      toast.error(extractApiErrorMessage(error, "删除结果未确认，请刷新核对"));
     } finally {
+      setSelectedIds(new Set());
+      setSelectMode(false);
+      setBatchDeleteModalOpen(false);
+      resetBatchDeleteState();
+      await refreshTunnelList(false);
       setBatchProgress({ active: false, label: "", percent: 0 });
       setBatchLoading(false);
     }
@@ -986,20 +1014,26 @@ export default function TunnelPage({
             toast.error(buildBatchFailureMessage(result, summary));
           }
         }
-        setSelectedIds(new Set());
-        setSelectMode(false);
         setBatchProgress({
           active: true,
           label: `${summary}，正在刷新列表...`,
           percent: 100,
         });
-        await refreshTunnelList(false);
       } else {
-        toast.error(res.msg || "下发失败");
+        const failures = extractBatchFailures(res.data);
+
+        if (failures.length > 0) {
+          openBatchResultModal("批量下发中断", res.msg, failures);
+        } else {
+          toast.error(res.msg, { duration: 8000 });
+        }
       }
     } catch (error) {
-      toast.error(extractApiErrorMessage(error, "下发失败"));
+      toast.error(extractApiErrorMessage(error, "下发结果未确认，请刷新核对"));
     } finally {
+      setSelectedIds(new Set());
+      setSelectMode(false);
+      await refreshTunnelList(false);
       setBatchProgress({ active: false, label: "", percent: 0 });
       setBatchLoading(false);
     }

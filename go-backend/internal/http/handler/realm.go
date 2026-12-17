@@ -80,17 +80,12 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, opts realmRenderOptions) ([]k
 	activeForwardIDs := make([]int64, 0, len(forwards))
 	userIDSet := make(map[int64]struct{}, len(forwards))
 	userIDs := make([]int64, 0, len(forwards))
-	nowMs := time.Now().UnixMilli()
 	for i := range forwards {
 		f := &forwards[i]
 		tunnel := tunnels[f.TunnelID]
 		tunnelActive := tunnel != nil && tunnel.Status == 1
-		run := f.Status == 1 && f.PausePending == 0 && tunnelActive
-		if !run && f.ResumePending != 0 && f.PausePending == 0 && f.PauseReason != model.ForwardPauseReasonManual && tunnelActive {
-			if reason, eligErr := h.currentAutoPauseReasonForForward(f, nowMs); eligErr == nil && reason == model.ForwardPauseReasonNone {
-				run = true
-			}
-		}
+		resuming := f.ResumePending != 0 && f.PauseReason != model.ForwardPauseReasonManual
+		run := (f.Status == 1 || resuming) && f.PausePending == 0 && tunnelActive
 		if !run {
 			continue
 		}
@@ -109,6 +104,15 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, opts realmRenderOptions) ([]k
 	if err != nil {
 		return nil, nil, err
 	}
+	grants, err := h.repo.ListRealmGrantsByNode(nodeID)
+	if err != nil {
+		return nil, nil, err
+	}
+	byOwner := make(map[userTunnelSlotKey]*model.UserTunnel, len(grants))
+	for i := range grants {
+		g := &grants[i]
+		byOwner[userTunnelSlotKey{userID: g.UserID, tunnelID: g.TunnelID}] = g
+	}
 	portsByForward, err := h.repo.ListForwardPortsByForwardIDs(activeForwardIDs)
 	if err != nil {
 		return nil, nil, err
@@ -117,13 +121,22 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, opts realmRenderOptions) ([]k
 	dns := h.realmDNS.forRender(lookupForwardIPs)
 	var endpoints []kernel.RealmEndpoint
 	var ports []map[string]interface{}
+	nowMs := time.Now().UnixMilli()
 	for _, idx := range activeIndices {
 		f := &forwards[idx]
+		owner := users[f.UserID]
+		grant := byOwner[userTunnelSlotKey{userID: f.UserID, tunnelID: f.TunnelID}]
+		if err := checkForwardRuntimeAccess(owner, grant, nowMs); err != nil {
+			if f.ID == opts.requiredForwardID {
+				return nil, nil, err
+			}
+			continue
+		}
 		lookup := dns.lookup
 		if f.ID == opts.requiredForwardID || f.ResumePending != 0 {
 			lookup = dns.fresh
 		}
-		prepared, prepErr := prepareForwardForRuntimeWithOwner(f, users[f.UserID], lookup)
+		prepared, prepErr := prepareForwardForRuntimeWithOwner(f, owner, lookup)
 		if prepErr != nil {
 			if f.ID == opts.requiredForwardID {
 				return nil, nil, prepErr
@@ -291,6 +304,12 @@ func (h *Handler) syncSingleRealmNode(nodeID int64, opts realmRenderOptions) (wa
 	}
 	install := k.InstalledVersion == ""
 	if err := h.applyKernelWith(k.ID, install, opts); err != nil {
+		if errors.Is(err, errSnapshotPending) {
+			return fmt.Sprintf("服务器 %s %v", h.nodeLabel(nodeID), err), true, nil
+		}
+		if errors.Is(err, errUnconfirmedApply) {
+			return "", true, err
+		}
 		if isNodeOfflineError(err) {
 			return fmt.Sprintf("服务器 %s 不在线，realm 配置待服务器上线后下发", h.nodeLabel(nodeID)), false, nil
 		}

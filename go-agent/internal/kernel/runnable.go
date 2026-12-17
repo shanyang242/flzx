@@ -19,26 +19,35 @@ var elfMachines = map[string]elf.Machine{
 	"loong64": elf.EM_LOONGARCH,
 }
 
+const maxELFInterpBytes = 4096
+
 // checkRunnable reports why a Linux binary cannot run on this machine,
 // without running it: a binary built for another CPU, or one that needs a
 // dynamic loader the system lacks (a glibc build on musl systems such as
 // Alpine), fails to exec with "exec format error" or "no such file or
-// directory". Anything that is not ELF is left for exec to judge.
+// directory". In production mode non-ELF binaries (e.g. scripts) are refused.
 func checkRunnable(path string) error {
 	if runtime.GOOS != "linux" {
 		return nil
 	}
-	return checkELF(path, runtime.GOARCH, func(p string) bool {
+	return checkELFFormat(path, runtime.GOARCH, func(p string) bool {
 		_, err := os.Stat(p)
 		return err == nil
-	})
+	}, !allowUntrustedKernelForTest)
 }
 
 func checkELF(path, goarch string, exists func(string) bool) error {
+	return checkELFFormat(path, goarch, exists, false)
+}
+
+func checkELFFormat(path, goarch string, exists func(string) bool, requireELF bool) error {
 	f, err := elf.Open(path)
 	if err != nil {
 		var fe *elf.FormatError
 		if errors.As(err, &fe) {
+			if requireELF {
+				return fmt.Errorf("拒绝执行非 ELF 格式内核文件")
+			}
 			return nil // a script or other non-ELF file
 		}
 		return err
@@ -50,6 +59,9 @@ func checkELF(path, goarch string, exists func(string) bool) error {
 	for _, p := range f.Progs {
 		if p.Type != elf.PT_INTERP {
 			continue
+		}
+		if p.Filesz == 0 || p.Filesz > maxELFInterpBytes {
+			return fmt.Errorf("无效的动态加载器段大小: %d", p.Filesz)
 		}
 		buf := make([]byte, p.Filesz)
 		if _, err := p.ReadAt(buf, 0); err != nil {

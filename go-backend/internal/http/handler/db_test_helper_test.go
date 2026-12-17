@@ -105,7 +105,39 @@ func newCleanupAgentWithReply(t *testing.T, reply func(cleanupAgentCommand) ws.C
 			if reply != nil {
 				result = reply(command)
 			}
-			if err := conn.WriteJSON(map[string]interface{}{"type": command.Type, "requestId": command.RequestID, "success": result.Success, "message": result.Message, "data": result.Data}); err != nil {
+			if result.Type == "" {
+				result.Type = command.Type + "Response"
+				if command.Type == "KernelApply" && result.Success {
+					var req struct {
+						Hash                      string
+						Enabled, SnapshotCounters bool
+					}
+					if err := json.Unmarshal(command.Data, &req); err != nil {
+						t.Error(err)
+						return
+					}
+					state := map[string]any{"type": "realm", "configHash": req.Hash, "running": req.Enabled}
+					for key, value := range result.Data {
+						state[key] = value
+					}
+					if req.SnapshotCounters {
+						var snapshot agentKernelState
+						raw, _ := json.Marshal(state)
+						_ = json.Unmarshal(raw, &snapshot)
+						switch {
+						case snapshot.NftSyncPending:
+							state["snapshotStatus"] = "pending"
+						case len(snapshot.FlushedCounters) > 0:
+							state["snapshotStatus"] = "complete"
+							state["snapshotCount"] = len(snapshot.FlushedCounters)
+						default:
+							state["snapshotStatus"] = "empty"
+						}
+					}
+					result.Data = state
+				}
+			}
+			if err := writeEncryptedNodeJSON(conn, crypto, map[string]interface{}{"type": result.Type, "requestId": command.RequestID, "success": result.Success, "message": result.Message, "data": result.Data}); err != nil {
 				return
 			}
 		}
@@ -122,6 +154,22 @@ func newCleanupAgentWithReply(t *testing.T, reply func(cleanupAgentCommand) ws.C
 	}
 	a.probe(t)
 	return a
+}
+
+func writeEncryptedNodeJSON(conn *websocket.Conn, crypto *security.AESCrypto, payload interface{}) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	encrypted, err := crypto.Encrypt(raw)
+	if err != nil {
+		return err
+	}
+	return conn.WriteJSON(map[string]interface{}{
+		"encrypted": true,
+		"data":      encrypted,
+		"timestamp": time.Now().UnixMilli(),
+	})
 }
 
 func (a *cleanupAgent) probe(t *testing.T) {

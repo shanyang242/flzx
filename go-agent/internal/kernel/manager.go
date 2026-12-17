@@ -168,8 +168,11 @@ func (m *Manager) syncNft(snapshotCounters bool) nftSyncResult {
 // removed and installed again, so a bad download does not stick forever.
 func (m *Manager) ensureBinary(inst *instance, label string, d *Download, dir string) (string, error) {
 	path := filepath.Join(dir, d.BinName)
-	if _, err := os.Stat(path); err == nil {
-		bad := checkRunnable(path)
+	if _, err := os.Lstat(path); err == nil {
+		bad := verifyRealmBinary(path)
+		if bad == nil {
+			bad = checkRunnable(path)
+		}
 		if bad == nil {
 			return path, nil
 		}
@@ -281,6 +284,17 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 	st := m.state(req.Type, false)
 	st.FlushedCounters = syncRes.flushed
 	st.FlushedEpoch = syncRes.flushedEpoch
+	if req.SnapshotCounters {
+		switch {
+		case failure != nil || st.NftSyncPending || st.NftError != "":
+			st.SnapshotStatus = "pending"
+		case len(st.FlushedCounters) == 0:
+			st.SnapshotStatus = "empty"
+		default:
+			st.SnapshotStatus = "complete"
+			st.SnapshotCount = len(st.FlushedCounters)
+		}
+	}
 	if failure == nil {
 		st.NewCounters = syncRes.newCounters
 	}
@@ -367,6 +381,9 @@ func (m *Manager) startProcess(inst *instance) {
 	m.mu.Unlock()
 
 	p := newProcess(bin, expandArgs(args, runDir, filepath.Dir(bin)), runDir, inst.logs)
+	if !allowUntrustedKernelForTest {
+		p.verify = verifyRealmBinary
+	}
 	m.mu.Lock()
 	inst.proc = p
 	m.mu.Unlock()
@@ -417,6 +434,14 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 		inst.req.Enabled = false
 		m.mu.Unlock()
 	case "start", "restart":
+		req := inst.req
+		req.Enabled = true
+		if err := req.validate(); err != nil {
+			return m.state(kernelType, false), err
+		}
+		if err := verifyRealmBinary(inst.bin); err != nil {
+			return m.state(kernelType, false), err
+		}
 		m.stopProcess(inst)
 		m.mu.Lock()
 		inst.req.Enabled = true
@@ -563,6 +588,7 @@ func detectVersion(bin string, args []string) string {
 		return ""
 	}
 	cmd := exec.Command(bin, args...)
+	cmd.Env = childProcessEnv()
 	done := make(chan struct{})
 	var out []byte
 	go func() {

@@ -299,6 +299,9 @@ func TestTunnelCreatePersistsZeroTrafficRatio(t *testing.T) {
 	if err := r.DB().Create(&fwd).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := r.DB().Create(&model.ForwardPort{ForwardID: 501, NodeID: 1, Port: 30001}).Error; err != nil {
+		t.Fatal(err)
+	}
 	h.applyRealmCounters(1, "e1", []agentKernelCounter{
 		{InboundID: kernel.RealmCounterID(501), Proto: "tcp", Dir: "in", Bytes: 100},
 		{InboundID: kernel.RealmCounterID(501), Proto: "tcp", Dir: "out", Bytes: 100},

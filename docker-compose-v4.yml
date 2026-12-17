@@ -13,6 +13,7 @@ services:
       DB_PATH: /app/data/flzx.db
       DATABASE_URL: ${DATABASE_URL:-}
       JWT_SECRET: ${JWT_SECRET}
+      FLZX_TRUSTED_PROXIES: ${FLZX_TRUSTED_PROXIES:-172.28.0.3}
       SERVER_ADDR: :6365
       TZ: Asia/Shanghai
       FLZX_VERSION: ${FLZX_VERSION:-dev}
@@ -48,7 +49,8 @@ services:
       backend:
         condition: service_healthy
     networks:
-      - flzx-network
+      flzx-network:
+        ipv4_address: 172.28.0.3
 
 volumes:
   sqlite_data:
@@ -61,4 +63,4 @@ networks:
     driver: bridge
     ipam:
       config:
-        - subnet: 172.80.0.0/16
+        - subnet: 172.28.0.0/16

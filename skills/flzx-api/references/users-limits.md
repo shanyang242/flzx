@@ -21,7 +21,7 @@
 {"user":"example-user","pwd":"用户提供的密码","status":1,"expTime":0,"flow":100,"flowMiB":102400,"flowResetTime":1,"num":10,"tunnelIds":[1]}
 ```
 
-`pwd` 至少 6 位；更新时留空表示不改密码。`user` 是用户名字段，不是登录接口使用的 `username`。`tunnelIds` 是替换整个隧道授权集合；只修改配额时不要顺带发送一个不完整的授权列表。
+`user` 去除首尾空白后须为 1 至 100 个 Unicode 字符。`pwd` 至少 6 位；更新时留空表示不改密码。`user` 是用户名字段，不是登录接口使用的 `username`。`tunnelIds` 是替换整个隧道授权集合；只修改配额时不要顺带发送一个不完整的授权列表。
 
 配额含义：
 

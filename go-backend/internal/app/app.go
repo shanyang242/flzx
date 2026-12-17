@@ -41,12 +41,16 @@ func OpenRepository(cfg config.Config) (*repo.Repository, error) {
 }
 
 func New(cfg config.Config) (*App, error) {
+	trusted, err := cfg.TrustedProxyPrefixes()
+	if err != nil {
+		return nil, err
+	}
 	r, err := OpenRepository(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	h := handler.New(r, cfg.JWTSecret)
+	h := handler.New(r, cfg.JWTSecret, trusted...)
 	router := httpserver.NewRouter(h, cfg.JWTSecret)
 
 	s := &http.Server{
@@ -56,6 +60,7 @@ func New(cfg config.Config) (*App, error) {
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      5 * time.Minute,
 		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    64 << 10,
 	}
 
 	return &App{cfg: cfg, server: s, repo: r, h: h}, nil

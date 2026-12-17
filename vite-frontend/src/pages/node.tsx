@@ -824,26 +824,29 @@ export default function NodePage({
     try {
       const res = await batchDeleteNodes(Array.from(selectedIds), uninstall);
 
-      if (res.code === 0) {
-        const r = res.data;
-        const parts = [`已删除 ${r?.deleted ?? selectedIds.size} 个服务器`];
+      const r = res.data;
 
-        if (r?.uninstalled) parts.push(`${r.uninstalled} 个正在卸载 agent`);
-        if (r?.pending)
+      if (res.code === 0) {
+        const parts = [`已删除 ${r.deleted} 个服务器`];
+
+        if (r.failed) parts.push(`${r.failed} 个删除失败`);
+        if (r.uninstalled) parts.push(`${r.uninstalled} 个正在卸载 agent`);
+        if (r.pending)
           parts.push(`${r.pending} 个离线，将在下次连接面板时卸载`);
-        toast.success(parts.join("，"), { duration: 6000 });
-        if (r?.failed) toast.error(`${r.failed} 个服务器删除失败`);
-        showDeleteWarnings(r?.warnings);
-        setNodeList((prev) => prev.filter((n) => !selectedIds.has(n.id)));
-        setSelectedIds(new Set());
-        setBatchDeleteModalOpen(false);
-        setSelectMode(false);
+        const notify = r.failed ? toast.error : toast.success;
+
+        notify(parts.join("，"), { duration: 6000 });
       } else {
-        toast.error(res.msg || "删除失败");
+        toast.error(res.msg, { duration: 8000 });
       }
+      showDeleteWarnings(r.warnings);
     } catch {
-      toast.error("网络错误，请重试");
+      toast.error("删除结果未确认，请刷新核对后再操作");
     } finally {
+      setSelectedIds(new Set());
+      setBatchDeleteModalOpen(false);
+      setSelectMode(false);
+      await loadNodes();
       setBatchLoading(false);
     }
   };

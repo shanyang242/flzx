@@ -38,13 +38,36 @@ type nftCounterStateKey struct {
 }
 
 func (h *Handler) accountForwardCounterSamplesTx(nodeID int64, samples []forwardCounterSample, hashes map[int64]string, now time.Time) (flowUploadBatch, error) {
+	// Authorize baselines as well as nonzero deltas. A previous owner may
+	// still be eligible for the last snapshot of a pending migration.
+	seen := make(map[int64]struct{})
+	ids := make([]int64, 0)
+	for _, sample := range samples {
+		if _, exists := seen[sample.ForwardID]; !exists && sample.ForwardID > 0 {
+			seen[sample.ForwardID] = struct{}{}
+			ids = append(ids, sample.ForwardID)
+		}
+	}
+	metas, err := h.repo.NodeAccountingMetas(nodeID, ids)
+	if err != nil {
+		return flowUploadBatch{}, err
+	}
+	if len(metas) == 0 {
+		return flowUploadBatch{}, nil
+	}
+	allowed := make([]forwardCounterSample, 0, len(samples))
+	for _, sample := range samples {
+		if _, ok := metas[sample.ForwardID]; ok {
+			allowed = append(allowed, sample)
+		}
+	}
 	oldStates, err := h.repo.GetNftCounterStatesByNode(nodeID)
 	if err != nil {
 		log.Printf("forward counter accounting failed op=list_states node_id=%d err=%v", nodeID, err)
 		return flowUploadBatch{}, err
 	}
 	nowMs := now.UnixMilli()
-	deltas, newStates := buildNftCounterDeltas(nodeID, samples, oldStates, hashes, nowMs)
+	deltas, newStates := buildNftCounterDeltas(nodeID, allowed, oldStates, hashes, nowMs)
 	if len(newStates) == 0 {
 		if len(deltas) != 0 {
 			log.Printf("forward counter accounting skipped suspicious deltas without states node_id=%d deltas=%d", nodeID, len(deltas))
@@ -52,43 +75,6 @@ func (h *Handler) accountForwardCounterSamplesTx(nodeID int64, samples []forward
 		return flowUploadBatch{}, nil
 	}
 
-	var metas map[int64]repo.FlowUploadForwardMeta
-	forwardIDs := make([]int64, 0, len(deltas))
-	for _, delta := range deltas {
-		if delta.ForwardID > 0 {
-			forwardIDs = append(forwardIDs, delta.ForwardID)
-		}
-	}
-	if len(deltas) != 0 {
-		metas, err = h.repo.NodeAccountingMetas(nodeID, forwardIDs)
-		if err != nil {
-			log.Printf("forward counter accounting failed op=load_flow_metas node_id=%d err=%v", nodeID, err)
-			return flowUploadBatch{}, err
-		}
-		// A deleted rule can remain on the node after a failed cleanup. Keep
-		// its baseline for a later retry without blocking unrelated forwards.
-		missing := make(map[int64]struct{})
-		keptDeltas := deltas[:0]
-		for _, delta := range deltas {
-			if _, exists := metas[delta.ForwardID]; !exists {
-				missing[delta.ForwardID] = struct{}{}
-				log.Printf("forward counter accounting skipped state advance op=unusable_flow_meta node_id=%d forward_id=%d", nodeID, delta.ForwardID)
-				continue
-			}
-			keptDeltas = append(keptDeltas, delta)
-		}
-		deltas = keptDeltas
-		keptStates := newStates[:0]
-		for _, state := range newStates {
-			if _, absent := missing[state.ForwardID]; !absent {
-				keptStates = append(keptStates, state)
-			}
-		}
-		newStates = keptStates
-		if len(newStates) == 0 {
-			return flowUploadBatch{}, nil
-		}
-	}
 	if len(deltas) == 0 {
 		if err := h.repo.UpsertNftCounterStates(newStates, nowMs); err != nil {
 			log.Printf("forward counter accounting failed op=upsert_states node_id=%d err=%v", nodeID, err)

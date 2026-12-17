@@ -16,6 +16,57 @@ import (
 // DisableSafeRemoteAddrCheckForTesting allows bypassing the safety check during integration tests.
 var DisableSafeRemoteAddrCheckForTesting = false
 
+const (
+	maxForwardRemoteAddrLen = 2048
+	maxForwardRemoteTargets = 20
+	maxForwardResolvedIPs   = 64
+)
+
+var blockedForwardPrefixes = []netip.Prefix{
+	// IPv4 special-purpose ranges (documentation ranges 192.0.2.0/24,
+	// 198.51.100.0/24, 203.0.113.0/24 remain allowed for test compatibility).
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"),
+	netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("224.0.0.0/4"),
+	netip.MustParsePrefix("240.0.0.0/4"),
+	// IPv6 special-purpose, loopback, NAT64, IPv4-compatible/translated,
+	// Teredo, 6to4, ULA, link-local, deprecated site-local, and multicast.
+	netip.MustParsePrefix("::/96"),
+	netip.MustParsePrefix("::ffff:0:0/96"),
+	netip.MustParsePrefix("::ffff:0:0:0/96"),
+	netip.MustParsePrefix("64:ff9b::/96"),
+	netip.MustParsePrefix("64:ff9b:1::/48"),
+	netip.MustParsePrefix("100::/64"),
+	netip.MustParsePrefix("2001::/32"),
+	netip.MustParsePrefix("2001:2::/48"),
+	netip.MustParsePrefix("2002::/16"),
+	netip.MustParsePrefix("fc00::/7"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("fec0::/10"),
+	netip.MustParsePrefix("ff00::/8"),
+}
+
+func validateForwardRemoteAddrBounds(addr string) error {
+	if len(addr) > maxForwardRemoteAddrLen {
+		return fmt.Errorf("目标地址长度不能超过 %d 字节", maxForwardRemoteAddrLen)
+	}
+	parts := splitRemoteParts(addr)
+	if len(parts) == 0 {
+		return fmt.Errorf("目标地址不能为空")
+	}
+	if len(parts) > maxForwardRemoteTargets {
+		return fmt.Errorf("目标地址数量不能超过 %d 个", maxForwardRemoteTargets)
+	}
+	return nil
+}
+
 // splitRemoteParts splits a multi-address string by commas and newlines.
 func splitRemoteParts(addr string) []string {
 	addr = strings.ReplaceAll(addr, "\n", ",")
@@ -41,10 +92,10 @@ func resolveSafeRemoteAddr(addr string, lookup func(string) ([]net.IP, error)) (
 	if DisableSafeRemoteAddrCheckForTesting {
 		return addr, nil
 	}
-	parts := splitRemoteParts(addr)
-	if len(parts) == 0 {
-		return "", fmt.Errorf("目标地址不能为空")
+	if err := validateForwardRemoteAddrBounds(addr); err != nil {
+		return "", err
 	}
+	parts := splitRemoteParts(addr)
 	var targets []string
 	seen := make(map[string]bool)
 	for _, part := range parts {
@@ -72,6 +123,9 @@ func resolveSafeRemoteAddr(addr string, lookup func(string) ([]net.IP, error)) (
 			}
 			target := net.JoinHostPort(ip.String(), strconv.Itoa(portNumber))
 			if !seen[target] {
+				if len(targets) >= maxForwardResolvedIPs {
+					return "", fmt.Errorf("目标地址解析结果数量超过上限 (%d)", maxForwardResolvedIPs)
+				}
 				targets = append(targets, target)
 				seen[target] = true
 			}
@@ -84,11 +138,20 @@ func resolveSafeRemoteAddr(addr string, lookup func(string) ([]net.IP, error)) (
 }
 
 func isPublicForwardIP(ip net.IP) bool {
-	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
 		return false
 	}
-	if v4 := ip.To4(); v4 != nil {
-		return v4[0] != 0 && v4[0] < 224 && !(v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127)
+	addr = addr.Unmap()
+	if !addr.IsGlobalUnicast() || addr.IsPrivate() || addr.IsLoopback() ||
+		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() ||
+		addr.IsInterfaceLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return false
+	}
+	for _, prefix := range blockedForwardPrefixes {
+		if prefix.Contains(addr) {
+			return false
+		}
 	}
 	return true
 }

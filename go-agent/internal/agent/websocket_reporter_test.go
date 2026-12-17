@@ -227,3 +227,46 @@ func TestCollectSystemInfoReportsCapacity(t *testing.T) {
 		}
 	}
 }
+
+func TestEncryptPayloadFailsClosedWithoutCrypto(t *testing.T) {
+	reporter := NewWebSocketReporter("panel.example.com:443", "")
+	if _, err := reporter.encryptPayload([]byte(`{"type":"metric"}`)); err == nil {
+		t.Fatal("expected encryptPayload to fail closed when aesCrypto is nil")
+	}
+	if err := reporter.connect(); err == nil {
+		t.Fatal("expected connect to fail closed when secret/crypto is empty")
+	}
+}
+
+func TestHandleReceivedMessageRejectsPlaintextCommands(t *testing.T) {
+	reporter := NewWebSocketReporter("panel.example.com:443", "strict-secret")
+	plainCmd := []byte(`{"type":"TcpPing","requestId":"plain-1","data":{"ip":"127.0.0.1","port":80}}`)
+	reporter.handleReceivedMessage(websocket.TextMessage, plainCmd)
+	if got := len(reporter.tcpPingQueue); got != 0 {
+		t.Fatalf("plaintext command was enqueued instead of rejected: queue len=%d", got)
+	}
+}
+
+func TestEnqueueTCPPingCapsExcessiveTimeoutBudget(t *testing.T) {
+	reporter := NewWebSocketReporter("panel.example.com:443", "strict-secret")
+	defer reporter.Stop()
+	before := time.Now()
+	reporter.enqueueTCPPing(CommandMessage{
+		Type:      "TcpPing",
+		RequestId: "huge-budget",
+		TimeoutMS: int64((24 * time.Hour) / time.Millisecond),
+	})
+	select {
+	case task := <-reporter.tcpPingQueue:
+		defer task.cancel()
+		deadline, ok := task.ctx.Deadline()
+		if !ok {
+			t.Fatal("expected queued task to have a deadline")
+		}
+		if remaining := deadline.Sub(before); remaining > maxTCPPingBudget+time.Second {
+			t.Fatalf("timeout budget was not capped: got %v > %v", remaining, maxTCPPingBudget)
+		}
+	default:
+		t.Fatal("expected task to be queued")
+	}
+}

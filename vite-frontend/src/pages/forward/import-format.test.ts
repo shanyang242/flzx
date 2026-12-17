@@ -136,3 +136,13 @@ test("text and NY imports accept the same IPv6 and mixed targets", () => {
     );
   }
 });
+
+test("parseNyFormatData rejects names containing newlines or pipe delimiters", () => {
+  for (const badName of ["a|b", "line1\n127.0.0.1:80|evil|30001", "line1\rline2"]) {
+    const [res] = parseNyFormatData(
+      JSON.stringify({ dest: ["192.0.2.1:443"], name: badName }),
+    );
+
+    assert.ok(res.error, `expected error for ${JSON.stringify(badName)}`);
+  }
+});

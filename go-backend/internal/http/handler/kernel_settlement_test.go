@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +16,131 @@ func finalKernelResponse(cmd cleanupAgentCommand) ws.CommandResult {
 		return ws.CommandResult{Success: true, Data: map[string]any{"type": "realm", "flushedEpoch": "prev", "flushedCounters": []agentKernelCounter{auditCounter(31, 1100)}}}
 	}
 	return ws.CommandResult{Success: true}
+}
+
+func TestApplyReceiptRequiresConfirmedCutover(t *testing.T) {
+	for _, mode := range []string{"no-state", "wrong-hash", "wrong-type", "wrong-kernel", "stopped", "duplicate", "missing", "partial", "pending", "empty", "complete"} {
+		t.Run(mode, func(t *testing.T) {
+			a, _, _ := setupForwardReconciliation(t, func(cmd cleanupAgentCommand) ws.CommandResult {
+				var data struct {
+					Hash    string
+					Enabled bool
+				}
+				_ = json.Unmarshal(cmd.Data, &data)
+				state := map[string]any{"type": "realm", "configHash": data.Hash, "running": data.Enabled}
+				reply := ws.CommandResult{Success: true, Type: "KernelApplyResponse", Data: state}
+				switch mode {
+				case "no-state":
+					reply.Data = nil
+				case "wrong-hash":
+					state["configHash"] = "not-current"
+				case "wrong-type":
+					reply.Type = "KernelStatusResponse"
+				case "wrong-kernel":
+					state["type"] = "other"
+					state["snapshotStatus"] = "empty"
+				case "stopped":
+					state["running"] = !data.Enabled
+					state["snapshotStatus"] = "empty"
+				case "duplicate":
+					state["snapshotStatus"] = "complete"
+					state["snapshotCount"] = 2
+					state["flushedEpoch"] = "prev"
+					state["flushedCounters"] = []agentKernelCounter{auditCounter(31, 1100), auditCounter(31, 1100)}
+				case "pending":
+					state["snapshotStatus"] = "pending"
+					state["nftSyncPending"] = true
+				case "empty":
+					state["snapshotStatus"] = "empty"
+				case "complete", "partial":
+					state["snapshotStatus"] = "complete"
+					state["snapshotCount"] = 1
+					state["flushedEpoch"] = "prev"
+					if mode == "complete" {
+						state["flushedCounters"] = []agentKernelCounter{auditCounter(31, 1100)}
+					}
+				}
+				return reply
+			})
+			r := a.h.repo
+			mustWriteFixture(t, r.DB().Create(&model.PendingForwardCleanup{NodeID: 1, ForwardID: 31, PreviousUserID: 2, PreviousTunnelID: 10, PreviousUserTunnelID: 51, PreviousTrafficRatio: 1, PreviousTunnelFlow: 1}).Error)
+			a.h.applyRealmCounters(1, "prev", []agentKernelCounter{auditCounter(31, 100)}, time.Now())
+			warnings, err := a.h.syncRealmNodes([]int64{1}, realmRenderOptions{})
+			bound, readErr := r.PendingMigrationBound(1)
+			mustWriteFixture(t, readErr)
+			confirmed := mode == "empty" || mode == "complete"
+			if (bound == 0) != confirmed || (err == nil && len(warnings) == 0) != confirmed {
+				t.Fatalf("pending=%d warnings=%v err=%v", bound, warnings, err)
+			}
+			if !confirmed {
+				rows, e := r.GetNftCounterStatesByNode(1)
+				if e != nil || len(rows) != 1 || rows[0].Bytes != 100 {
+					t.Fatalf("changed baseline: %v %v", rows, e)
+				}
+			}
+		})
+	}
+}
+
+func TestMissingSnapshotSurvivesStatusAndSettlesOnceOnRetry(t *testing.T) {
+	var ready atomic.Bool
+	var hash string
+	a, router, tok := setupForwardReconciliation(t, func(cmd cleanupAgentCommand) ws.CommandResult {
+		if cmd.Type == "KernelStatus" {
+			return ws.CommandResult{Success: true, Data: map[string]any{"nftAvailable": true, "kernels": []map[string]any{{"type": "realm", "configHash": hash, "running": true}}}}
+		}
+		if cmd.Type == "KernelApply" {
+			var req struct {
+				Hash    string
+				Enabled bool
+			}
+			if err := json.Unmarshal(cmd.Data, &req); err != nil {
+				t.Error(err)
+			}
+			hash = req.Hash
+			if !ready.Load() {
+				return ws.CommandResult{Type: "KernelApplyResponse", Success: true, Data: map[string]any{"type": "realm", "configHash": hash, "running": req.Enabled}}
+			}
+		}
+		return finalKernelResponse(cmd)
+	})
+	seedMigrationTarget(t, a, true)
+	r := a.h.repo
+	db := r.DB()
+	mustWriteFixture(t, db.Exec("UPDATE tunnel SET traffic_ratio=3 WHERE id=11").Error)
+	a.h.applyRealmCounters(1, "prev", []agentKernelCounter{auditCounter(31, 100)}, time.Now())
+	res := postJSON(t, router, tok, "/api/v1/forward/update", map[string]any{"id": 31, "tunnelId": 11, "inPort": 30001})
+	if res.Code != 0 {
+		t.Fatal(res)
+	}
+	checkPending := func(pending bool) {
+		t.Helper()
+		a.h.refreshNodeKernelStatus(1)
+		bound, err := r.PendingMigrationBound(1)
+		mustWriteFixture(t, err)
+		var node model.Node
+		mustWriteFixture(t, db.First(&node, 1).Error)
+		if (bound > 0) != pending || (node.NftError == errSnapshotPending.Error()) != pending {
+			t.Fatalf("pending=%v bound=%d nft=%q", pending, bound, node.NftError)
+		}
+	}
+	checkPending(true)
+	ready.Store(true)
+	a.h.retryForwardCleanups()
+	checkPending(false)
+	// A repeated apply and an identical sample must not bill the final delta twice.
+	if _, err := a.h.syncRealmNodes([]int64{1}, realmRenderOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		a.h.applyRealmCounters(1, "prev", []agentKernelCounter{auditCounter(31, 1200)}, time.Now())
+	}
+	var old, next model.UserTunnel
+	mustWriteFixture(t, db.First(&old, 51).Error)
+	mustWriteFixture(t, db.First(&next, 52).Error)
+	if old.InFlow != 1000 || next.InFlow != 300 {
+		t.Fatalf("billed old=%d new=%d", old.InFlow, next.InFlow)
+	}
 }
 
 func TestAccountingBoundaryKeepsSourceTariff(t *testing.T) {

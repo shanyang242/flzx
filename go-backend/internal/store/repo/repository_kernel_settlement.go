@@ -6,8 +6,11 @@ import (
 
 // At most one generation of a rule runs on a node. If the node was offline
 // for several moves, its first unacknowledged owner still owns the counters.
+// Results are strictly scoped to forwards currently assigned to nodeID or
+// awaiting migration settlement on nodeID so one node cannot forge traffic
+// counters for forwards owned by another node.
 func (r *Repository) NodeAccountingMetas(nodeID int64, ids []int64) (map[int64]FlowUploadForwardMeta, error) {
-	metas, err := r.GetFlowUploadForwardMetas(ids)
+	metas, err := r.GetFlowUploadForwardMetasForNode(nodeID, ids)
 	if err != nil || len(ids) == 0 {
 		return metas, err
 	}

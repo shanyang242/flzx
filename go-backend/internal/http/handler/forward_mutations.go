@@ -29,6 +29,39 @@ func normalizeForwardStrategy(raw string, fallback string) (string, error) {
 	return s, nil
 }
 
+const maxForwardNameRunes = 200
+
+func validateForwardName(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("转发名称不能为空")
+	}
+	if len([]rune(name)) > maxForwardNameRunes {
+		return fmt.Errorf("转发名称不能超过 %d 个字符", maxForwardNameRunes)
+	}
+	if strings.ContainsAny(name, "\r\n|") {
+		return errors.New("转发名称不能包含换行符或 | 字符")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return errors.New("转发名称不能包含控制字符")
+		}
+	}
+	return nil
+}
+
+func parseProxyProtocolVersion(raw any, fallback int) (int, error) {
+	s := asString(raw)
+	if s == "" {
+		return fallback, nil
+	}
+	v, err := strconv.Atoi(s)
+	if err != nil || v < 0 || v > 2 {
+		return 0, errors.New("PROXY Protocol 版本仅支持 0、1 或 2")
+	}
+	return v, nil
+}
+
 // Only an omitted port, a blank value, null or zero may request the default.
 func parseForwardPort(raw any) (int, error) {
 	s := asString(raw)
@@ -77,6 +110,14 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("转发名称和目标地址不能为空"))
 		return
 	}
+	if err := validateForwardName(name); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	if err := validateForwardRemoteAddrBounds(remoteAddr); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	if _, err := h.prepareForwardForRuntime(&forwardRecord{UserID: userID, RemoteAddr: remoteAddr}); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
@@ -106,9 +147,21 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	proxyProtocol := asInt(req["proxyProtocol"], 0)
-	proxyProtocolReceive := asInt(req["proxyProtocolReceive"], 0)
-	proxyProtocolSend := asInt(req["proxyProtocolSend"], proxyProtocol)
+	proxyProtocol, err := parseProxyProtocolVersion(req["proxyProtocol"], 0)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	proxyProtocolReceive, err := parseProxyProtocolVersion(req["proxyProtocolReceive"], 0)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	proxyProtocolSend, err := parseProxyProtocolVersion(req["proxyProtocolSend"], proxyProtocol)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	strategy, err := normalizeForwardStrategy(asString(req["strategy"]), "round")
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -124,6 +177,10 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		h.forwardPortMu.Lock()
 		defer h.forwardPortMu.Unlock()
 
+		if current, e := h.getTunnelRecord(tunnelID); e != nil || current.Status != 1 {
+			validation = errors.New("隧道不存在或已禁用")
+			return
+		}
 		if err := h.checkUserForwardQuotaForCreate(userID, roleID, tunnelID); err != nil {
 			validation = err
 			return
@@ -256,11 +313,17 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if tunnelID != forward.TunnelID {
+		if actorRole != 0 {
+			if err := h.checkUserForwardActionAllowed(actorUserID, actorRole, tunnelID, "迁移"); err != nil {
+				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				return
+			}
+		}
 		if err := h.checkForwardMigrationOwner(h.repo, forward, tunnelID, 0); err != nil {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
 			return
 		}
-	} else if err := h.ensureTunnelPermission(actorUserID, actorRole, tunnelID); err != nil {
+	} else if err := h.checkUserForwardActionAllowed(actorUserID, actorRole, tunnelID, "更新"); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
@@ -278,9 +341,17 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 	if name == "" {
 		name = forward.Name
 	}
+	if err := validateForwardName(name); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 	remoteAddr := strings.TrimSpace(asString(req["remoteAddr"]))
 	if remoteAddr == "" {
 		remoteAddr = forward.RemoteAddr
+	}
+	if err := validateForwardRemoteAddrBounds(remoteAddr); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
 	}
 	if _, err := h.prepareForwardForRuntime(&forwardRecord{UserID: forward.UserID, RemoteAddr: remoteAddr}); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -337,9 +408,21 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, inPortProvided := req["inPort"]
-	proxyProtocol := asInt(req["proxyProtocol"], forward.ProxyProtocol)
-	proxyProtocolReceive := asInt(req["proxyProtocolReceive"], forward.ProxyProtocolReceive)
-	proxyProtocolSend := asInt(req["proxyProtocolSend"], forward.ProxyProtocolSend)
+	proxyProtocol, err := parseProxyProtocolVersion(req["proxyProtocol"], forward.ProxyProtocol)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	proxyProtocolReceive, err := parseProxyProtocolVersion(req["proxyProtocolReceive"], forward.ProxyProtocolReceive)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	proxyProtocolSend, err := parseProxyProtocolVersion(req["proxyProtocolSend"], forward.ProxyProtocolSend)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 
 	var (
 		validation   error
@@ -487,13 +570,18 @@ func (h *Handler) forwardForceDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardPause(w http.ResponseWriter, r *http.Request) {
-	h.quotaControlMu.Lock()
-	defer h.quotaControlMu.Unlock()
 	id := idFromBody(r, w)
 	if id <= 0 {
 		return
 	}
-	forward, _, _, err := h.resolveForwardAccess(r, id)
+	actorUserID, actorRole, err := userRoleFromRequest(r)
+	if err != nil {
+		response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
+		return
+	}
+	h.quotaControlMu.Lock()
+	defer h.quotaControlMu.Unlock()
+	forward, err := h.ensureForwardAccessByActor(actorUserID, actorRole, id)
 	if err != nil {
 		if errors.Is(err, errForwardNotFound) {
 			response.WriteJSON(w, response.ErrDefault("转发不存在"))
@@ -530,13 +618,18 @@ func (h *Handler) forwardResetFlow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardResume(w http.ResponseWriter, r *http.Request) {
-	h.quotaControlMu.Lock()
-	defer h.quotaControlMu.Unlock()
 	id := idFromBody(r, w)
 	if id <= 0 {
 		return
 	}
-	forward, _, actorRole, err := h.resolveForwardAccess(r, id)
+	actorUserID, actorRole, err := userRoleFromRequest(r)
+	if err != nil {
+		response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
+		return
+	}
+	h.quotaControlMu.Lock()
+	defer h.quotaControlMu.Unlock()
+	forward, err := h.ensureForwardAccessByActor(actorUserID, actorRole, id)
 	if err != nil {
 		if errors.Is(err, errForwardNotFound) {
 			response.WriteJSON(w, response.ErrDefault("转发不存在"))
@@ -571,7 +664,7 @@ func (h *Handler) forwardDiagnose(w http.ResponseWriter, r *http.Request) {
 	if id <= 0 {
 		return
 	}
-	forward, _, _, err := h.resolveForwardAccess(r, id)
+	forward, actorUserID, actorRole, err := h.resolveForwardAccess(r, id)
 	if err != nil {
 		if errors.Is(err, errForwardNotFound) {
 			response.WriteJSON(w, response.ErrDefault("转发不存在"))
@@ -580,6 +673,27 @@ func (h *Handler) forwardDiagnose(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
+	if actorRole != 0 {
+		tunnel, tErr := h.getTunnelRecord(forward.TunnelID)
+		if tErr != nil {
+			response.WriteJSON(w, response.ErrDefault("隧道不存在"))
+			return
+		}
+		if tunnel.Status != 1 {
+			response.WriteJSON(w, response.ErrDefault("隧道已禁用，无法诊断转发"))
+			return
+		}
+		if qErr := h.checkUserForwardActionAllowed(actorUserID, actorRole, forward.TunnelID, "诊断"); qErr != nil {
+			response.WriteJSON(w, response.ErrDefault(qErr.Error()))
+			return
+		}
+	}
+	if !h.acquireDiagnosisSlot(actorUserID, actorRole) {
+		response.WriteJSON(w, response.Err(429, "诊断任务过多，请等待当前诊断完成"))
+		return
+	}
+	defer h.releaseDiagnosisSlot(actorUserID)
+
 	ctx, cancel := context.WithTimeout(r.Context(), diagnosisRequestTimeout)
 	defer cancel()
 	payload, err := h.diagnoseForwardRuntime(ctx, forward)
@@ -600,6 +714,10 @@ func (h *Handler) forwardUpdateOrder(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := decodeJSON(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
+		return
+	}
+	if len(req.Forwards) > maxOrderItems {
+		response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("单次排序最多支持 %d 项", maxOrderItems)))
 		return
 	}
 	userID, role, err := userRoleFromRequest(r)
@@ -649,8 +767,6 @@ func (h *Handler) forwardBatchDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) forwardBatchPause(w http.ResponseWriter, r *http.Request) {
-	h.quotaControlMu.Lock()
-	defer h.quotaControlMu.Unlock()
 	ids := idsFromBody(r, w)
 	if ids == nil {
 		return
@@ -664,25 +780,27 @@ func (h *Handler) forwardBatchPause(w http.ResponseWriter, r *http.Request) {
 	f := 0
 	failures := make([]batchFailureDetail, 0)
 	for _, id := range ids {
-		forward, accessErr := h.ensureForwardAccessByActor(actorUserID, actorRole, id)
-		if accessErr != nil {
-			f++
-			failures = appendBatchFailure(failures, id, "", accessErr)
-			continue
-		}
-		if err := h.applyManualForwardStatusChange(forward, 0, time.Now().UnixMilli()); err != nil {
-			f++
-			failures = appendBatchFailure(failures, id, forward.Name, err)
-			continue
-		}
-		s++
+		func() {
+			h.quotaControlMu.Lock()
+			defer h.quotaControlMu.Unlock()
+			forward, accessErr := h.ensureForwardAccessByActor(actorUserID, actorRole, id)
+			if accessErr != nil {
+				f++
+				failures = appendBatchFailure(failures, id, "", accessErr)
+				return
+			}
+			if err := h.applyManualForwardStatusChange(forward, 0, time.Now().UnixMilli()); err != nil {
+				f++
+				failures = appendBatchFailure(failures, id, forward.Name, err)
+				return
+			}
+			s++
+		}()
 	}
 	response.WriteJSON(w, response.OK(batchOperationResult{SuccessCount: s, FailCount: f, Failures: failures}))
 }
 
 func (h *Handler) forwardBatchResume(w http.ResponseWriter, r *http.Request) {
-	h.quotaControlMu.Lock()
-	defer h.quotaControlMu.Unlock()
 	ids := idsFromBody(r, w)
 	if ids == nil {
 		return
@@ -697,34 +815,38 @@ func (h *Handler) forwardBatchResume(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UnixMilli()
 	failures := make([]batchFailureDetail, 0)
 	for _, id := range ids {
-		forward, accessErr := h.ensureForwardAccessByActor(actorUserID, actorRole, id)
-		if accessErr != nil {
-			f++
-			failures = appendBatchFailure(failures, id, "", accessErr)
-			continue
-		}
-		tunnel, tunnelErr := h.getTunnelRecord(forward.TunnelID)
-		if tunnelErr != nil {
-			f++
-			failures = appendBatchFailure(failures, id, forward.Name, errors.New("隧道不存在"))
-			continue
-		}
-		if tunnel.Status != 1 {
-			f++
-			failures = appendBatchFailure(failures, id, forward.Name, errors.New("隧道已禁用，无法恢复转发"))
-			continue
-		}
-		if quotaErr := h.checkUserForwardQuotaForResume(forward.UserID, actorRole, forward.TunnelID); quotaErr != nil {
-			f++
-			failures = appendBatchFailure(failures, id, forward.Name, quotaErr)
-			continue
-		}
-		if err := h.applyManualForwardStatusChange(forward, 1, now); err != nil {
-			f++
-			failures = appendBatchFailure(failures, id, forward.Name, err)
-			continue
-		}
-		s++
+		func() {
+			h.quotaControlMu.Lock()
+			defer h.quotaControlMu.Unlock()
+			forward, accessErr := h.ensureForwardAccessByActor(actorUserID, actorRole, id)
+			if accessErr != nil {
+				f++
+				failures = appendBatchFailure(failures, id, "", accessErr)
+				return
+			}
+			tunnel, tunnelErr := h.getTunnelRecord(forward.TunnelID)
+			if tunnelErr != nil {
+				f++
+				failures = appendBatchFailure(failures, id, forward.Name, errors.New("隧道不存在"))
+				return
+			}
+			if tunnel.Status != 1 {
+				f++
+				failures = appendBatchFailure(failures, id, forward.Name, errors.New("隧道已禁用，无法恢复转发"))
+				return
+			}
+			if quotaErr := h.checkUserForwardQuotaForResume(forward.UserID, actorRole, forward.TunnelID); quotaErr != nil {
+				f++
+				failures = appendBatchFailure(failures, id, forward.Name, quotaErr)
+				return
+			}
+			if err := h.applyManualForwardStatusChange(forward, 1, now); err != nil {
+				f++
+				failures = appendBatchFailure(failures, id, forward.Name, err)
+				return
+			}
+			s++
+		}()
 	}
 	response.WriteJSON(w, response.OK(batchOperationResult{SuccessCount: s, FailCount: f, Failures: failures}))
 }
@@ -761,12 +883,21 @@ func (h *Handler) forwardBatchChangeTunnel(w http.ResponseWriter, r *http.Reques
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
+	forwardIDs, err := dedupeBoundedIDs(req.ForwardIDs, maxBatchIDs)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	if len(forwardIDs) == 0 {
+		response.WriteJSON(w, response.ErrDefault("请选择需要迁移的转发"))
+		return
+	}
 	actorUserID, actorRole, err := userRoleFromRequest(r)
 	if err != nil {
 		response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
 		return
 	}
-	if err := h.checkUserTunnelQuotaForAction(actorUserID, actorRole, req.TargetTunnelID, false, "迁移"); err != nil {
+	if err := h.checkUserForwardActionAllowed(actorUserID, actorRole, req.TargetTunnelID, "迁移"); err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
@@ -780,10 +911,7 @@ func (h *Handler) forwardBatchChangeTunnel(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var result batchOperationResult
-	for _, id := range req.ForwardIDs {
-		if id <= 0 {
-			continue
-		}
+	for _, id := range forwardIDs {
 		warnings, err := h.migrateForward(id, actorUserID, actorRole, req.TargetTunnelID)
 		var name string
 		if err != nil {

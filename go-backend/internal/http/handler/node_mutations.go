@@ -468,6 +468,10 @@ func (h *Handler) nodeUpdateOrder(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
+	if len(req.Nodes) > maxOrderItems {
+		response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("单次排序最多支持 %d 项", maxOrderItems)))
+		return
+	}
 	if err := h.repo.UpdateNodeOrders(req.Nodes, time.Now().UnixMilli()); err != nil {
 		if errors.Is(err, repo.ErrNodeNotFound) {
 			response.WriteJSON(w, response.ErrDefault(err.Error()))
@@ -512,14 +516,9 @@ func (h *Handler) nodeBatchDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
-	var ids []int64
-	for _, x := range asAnySlice(req["ids"]) {
-		if id := asInt64(x, 0); id > 0 {
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		response.WriteJSON(w, response.ErrDefault("ids不能为空"))
+	ids, err := batchIDsFromValues(req["ids"])
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	uninstall := asBool(req["uninstall"], false)

@@ -7,22 +7,33 @@ import (
 	"encoding/json"
 	"errors"
 	"strconv"
+	"strings"
 	"time"
 )
 
 const (
-	algorithm  = "HmacSHA256"
-	expireTime = 7 * 24 * time.Hour
+	algorithm      = "HmacSHA256"
+	expireTime     = 7 * 24 * time.Hour
+	maxTokenLength = 4096
 )
 
 type Claims struct {
-	Sub    string `json:"sub"`
-	Iat    int64  `json:"iat"`
-	IatMs  int64  `json:"iat_ms"`
-	Exp    int64  `json:"exp"`
-	User   string `json:"user"`
-	Name   string `json:"name"`
-	RoleID int    `json:"role_id"`
+	Sub               string `json:"sub"`
+	Iat               int64  `json:"iat"`
+	IatMs             int64  `json:"iat_ms"`
+	Exp               int64  `json:"exp"`
+	User              string `json:"user"`
+	Name              string `json:"name"`
+	RoleID            int    `json:"role_id"`
+	CredentialVersion *int64 `json:"pwd_v,omitempty"`
+}
+
+// Sessions issued before version binding expire under the original timestamp rule.
+func (c Claims) MatchesCredentialVersion(version int64) bool {
+	if c.CredentialVersion == nil {
+		return c.IatMs > version
+	}
+	return *c.CredentialVersion == version
 }
 
 type tokenHeader struct {
@@ -35,15 +46,24 @@ func GenerateToken(userID int64, username string, roleID int, secret string) (st
 }
 
 func GenerateTokenAt(userID int64, username string, roleID int, secret string, now time.Time) (string, error) {
+	return generateTokenAt(userID, username, roleID, secret, now, nil)
+}
+
+func GenerateSessionToken(userID int64, username string, roleID int, secret string, version int64) (string, error) {
+	return generateTokenAt(userID, username, roleID, secret, time.Now(), &version)
+}
+
+func generateTokenAt(userID int64, username string, roleID int, secret string, now time.Time, version *int64) (string, error) {
 	header := tokenHeader{Alg: algorithm, Typ: "JWT"}
 	claims := Claims{
-		Sub:    strconv.FormatInt(userID, 10),
-		Iat:    now.Unix(),
-		IatMs:  now.UnixMilli(),
-		Exp:    now.Add(expireTime).Unix(),
-		User:   username,
-		Name:   username,
-		RoleID: roleID,
+		Sub:               strconv.FormatInt(userID, 10),
+		Iat:               now.Unix(),
+		IatMs:             now.UnixMilli(),
+		Exp:               now.Add(expireTime).Unix(),
+		User:              username,
+		Name:              username,
+		RoleID:            roleID,
+		CredentialVersion: version,
 	}
 
 	headerPart, err := encodeJSON(header)
@@ -56,7 +76,11 @@ func GenerateTokenAt(userID int64, username string, roleID int, secret string, n
 	}
 	sig := sign(headerPart+"."+payloadPart, secret)
 
-	return headerPart + "." + payloadPart + "." + sig, nil
+	token := headerPart + "." + payloadPart + "." + sig
+	if len(token) > maxTokenLength {
+		return "", errors.New("token exceeds length limit")
+	}
+	return token, nil
 }
 
 func ValidateToken(token, secret string) (Claims, bool) {
@@ -68,6 +92,9 @@ func ValidateToken(token, secret string) (Claims, bool) {
 }
 
 func ParseClaims(token, secret string) (Claims, error) {
+	if len(token) == 0 || len(token) > maxTokenLength {
+		return Claims{}, errors.New("invalid token")
+	}
 	parts := splitToken(token)
 	if len(parts) != 3 {
 		return Claims{}, errors.New("invalid token")
@@ -97,18 +124,10 @@ func ParseClaims(token, secret string) (Claims, error) {
 }
 
 func splitToken(token string) []string {
-	parts := make([]string, 0, 3)
-	current := ""
-	for i := 0; i < len(token); i++ {
-		if token[i] == '.' {
-			parts = append(parts, current)
-			current = ""
-			continue
-		}
-		current += string(token[i])
+	if strings.Count(token, ".") != 2 {
+		return nil
 	}
-	parts = append(parts, current)
-	return parts
+	return strings.Split(token, ".")
 }
 
 func encodeJSON(v interface{}) (string, error) {

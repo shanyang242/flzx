@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"flzx-agent/internal/agent"
@@ -29,8 +30,12 @@ func LoadConfig(configPath string) (*Config, error) {
 		return nil, fmt.Errorf("解析配置文件失败: %v", err)
 	}
 	config.Addr = strings.TrimSpace(config.Addr)
+	config.Secret = strings.TrimSpace(config.Secret)
 	if _, err := agent.PanelHost(config.Addr); err != nil {
 		return nil, err
+	}
+	if config.Secret == "" {
+		return nil, fmt.Errorf("配置文件缺少节点密钥 secret")
 	}
 	return &config, nil
 }
@@ -68,5 +73,33 @@ func ApplyEnvConfig(configPath string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(configPath, data, 0o600)
+	if err := writeConfigAtomic(configPath, data); err != nil {
+		return err
+	}
+	if secret != "" {
+		_ = os.Unsetenv("FLZX_AGENT_SECRET")
+	}
+	return nil
+}
+
+func writeConfigAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, ".config.json.*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }

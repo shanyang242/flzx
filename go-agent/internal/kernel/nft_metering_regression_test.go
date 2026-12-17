@@ -839,6 +839,9 @@ func TestManagerApplySnapshotCounters(t *testing.T) {
 			{InboundID: 101, Proto: "tcp", Dir: "in", Bytes: 4096, Epoch: origRuleEpoch},
 			{InboundID: 101, Proto: "tcp", Dir: "out", Bytes: 2048, Epoch: origRuleEpoch},
 		}
+		if st.SnapshotStatus != "complete" || st.SnapshotCount != len(wantSnapshot) {
+			t.Fatalf("incomplete proof: %+v", st)
+		}
 		if !reflect.DeepEqual(st.FlushedCounters, wantSnapshot) {
 			t.Fatalf("FlushedCounters:\ngot:  %+v\nwant: %+v", st.FlushedCounters, wantSnapshot)
 		}
@@ -852,7 +855,7 @@ func TestManagerApplySnapshotCounters(t *testing.T) {
 		if err != nil {
 			t.Fatalf("snapshot read error must not fail apply: %v", err)
 		}
-		if !st.NftSyncPending || !strings.Contains(st.NftError, "snapshot read failed") {
+		if st.SnapshotStatus != "pending" || !st.NftSyncPending || !strings.Contains(st.NftError, "snapshot read failed") {
 			t.Fatalf("expected pending error on snapshot read failure: %+v", st)
 		}
 		if len(st.FlushedCounters) != 0 || st.FlushedEpoch != "" {
@@ -981,6 +984,32 @@ func TestManagerApplySnapshotCounters(t *testing.T) {
 		}
 	})
 
+	t.Run("unknown epoch or missing rule cannot confirm empty snapshot", func(t *testing.T) {
+		ctrl := stubNftController(t)
+		srv, _ := serveKernel(t, zipWith(t, map[string]string{"realm": fakeKernel}))
+		m := NewManager(t.TempDir())
+		defer m.Shutdown()
+		req := applyReqWithPorts(srv, "v = 1", false, []Port{{InboundID: 101, Port: 20001, Network: "tcp"}})
+		if _, err := m.Apply(req); err != nil {
+			t.Fatal(err)
+		}
+		req.SnapshotCounters = true
+		ctrl.listOut = "table inet flzx_kernel {}"
+		assertPending := func() {
+			t.Helper()
+			st, err := m.Apply(req)
+			if err != nil || st.SnapshotStatus != "pending" || !st.NftSyncPending || ctrl.applyAttempts != 1 {
+				t.Fatalf("unverified old table was cleared or accepted: %v %+v", err, st)
+			}
+		}
+		assertPending()
+		m.nft.state.Epoch = ""
+		ctrl.listOut = "table inet flzx_kernel {\n counter in_101_tcp {\n packets 1 bytes 10\n }\n}\n"
+		assertPending()
+		req.Ports = append(req.Ports, Port{InboundID: 102, Port: 20002, Network: "tcp"})
+		assertPending()
+	})
+
 	t.Run("initial table creation with snapshotCounters does not read new table", func(t *testing.T) {
 		ctrl := stubNftController(t)
 		ctrl.afterApplyListOut = `table inet flzx_kernel {
@@ -1004,6 +1033,9 @@ func TestManagerApplySnapshotCounters(t *testing.T) {
 		}
 		if len(st.FlushedCounters) != 0 || st.FlushedEpoch != "" {
 			t.Fatalf("initial creation must not return FlushedCounters: %+v", st)
+		}
+		if st.SnapshotStatus != "empty" || st.SnapshotCount != 0 {
+			t.Fatalf("expected empty snapshot: %+v", st)
 		}
 		if len(st.NewCounters) != 2 {
 			t.Fatalf("expected 2 zero-baseline NewCounters, got %+v", st.NewCounters)

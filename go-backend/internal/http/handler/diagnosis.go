@@ -81,9 +81,47 @@ func (h *Handler) buildDiagnosisStreamStartItems(workItems []diagnosisWorkItem) 
 
 const (
 	diagnosisMaxConcurrency          = 8
+	maxConcurrentDiagnosisPerUser    = 2
+	maxConcurrentDiagnosisAdmin      = 4
 	defaultTunnelDiagnosisTargetHost = "www.bing.com"
 	defaultTunnelDiagnosisTargetPort = 443
 )
+
+func (h *Handler) acquireDiagnosisSlot(userID int64, roleID int) bool {
+	if h == nil {
+		return true
+	}
+	limit := maxConcurrentDiagnosisPerUser
+	if roleID == 0 {
+		limit = maxConcurrentDiagnosisAdmin
+	}
+	h.diagnosisLimiterMu.Lock()
+	defer h.diagnosisLimiterMu.Unlock()
+	if h.diagnosisInFlight == nil {
+		h.diagnosisInFlight = make(map[int64]int)
+	}
+	if h.diagnosisInFlight[userID] >= limit {
+		return false
+	}
+	h.diagnosisInFlight[userID]++
+	return true
+}
+
+func (h *Handler) releaseDiagnosisSlot(userID int64) {
+	if h == nil {
+		return
+	}
+	h.diagnosisLimiterMu.Lock()
+	defer h.diagnosisLimiterMu.Unlock()
+	if h.diagnosisInFlight == nil {
+		return
+	}
+	if h.diagnosisInFlight[userID] <= 1 {
+		delete(h.diagnosisInFlight, userID)
+	} else {
+		h.diagnosisInFlight[userID]--
+	}
+}
 
 func (h *Handler) diagnoseForwardRuntime(ctx context.Context, forward *forwardRecord) (map[string]interface{}, error) {
 	if ctx == nil {
@@ -223,6 +261,9 @@ func resolveDiagnosisTargets(remoteAddr string) ([]diagnosisTarget, error) {
 	if len(rawTargets) == 0 {
 		return nil, errors.New("目标地址不能为空")
 	}
+	if len(rawTargets) > maxForwardResolvedIPs {
+		return nil, fmt.Errorf("目标地址数量超过上限 (%d)", maxForwardResolvedIPs)
+	}
 
 	targets := make([]diagnosisTarget, 0, len(rawTargets))
 	for _, raw := range rawTargets {
@@ -289,10 +330,10 @@ func newDiagnosisTimeoutItem(workItem diagnosisWorkItem, message string) map[str
 	return item
 }
 
-func (h *Handler) executeDiagnosisWorkItem(workItem diagnosisWorkItem, options diagnosisExecOptions) map[string]interface{} {
+func (h *Handler) executeDiagnosisWorkItem(ctx context.Context, workItem diagnosisWorkItem, options diagnosisExecOptions) map[string]interface{} {
 	single := make([]map[string]interface{}, 0, 1)
 	nodeCache := map[int64]*nodeRecord{}
-	h.appendPathDiagnosis(&single, nodeCache, workItem.fromNodeID, workItem.targetIP, workItem.targetPort, workItem.description, workItem.metadata, options)
+	h.appendPathDiagnosis(ctx, &single, nodeCache, workItem.fromNodeID, workItem.targetIP, workItem.targetPort, workItem.description, workItem.metadata, options)
 
 	if len(single) == 0 {
 		return newDiagnosisTimeoutItem(workItem, "诊断任务未返回结果")
@@ -338,7 +379,7 @@ func (h *Handler) runDiagnosisWorkItems(ctx context.Context, workItems []diagnos
 				default:
 				}
 				options := diagnosisExecOptionsFromContext(ctx)
-				resultCh <- diagnosisWorkResult{index: index, item: h.executeDiagnosisWorkItem(workItems[index], options)}
+				resultCh <- diagnosisWorkResult{index: index, item: h.executeDiagnosisWorkItem(ctx, workItems[index], options)}
 			}
 		}()
 	}
@@ -411,7 +452,7 @@ func newDiagnosisResultItem(fromNodeID int64, targetIP string, targetPort int, d
 	return item
 }
 
-func (h *Handler) appendPathDiagnosis(results *[]map[string]interface{}, nodeCache map[int64]*nodeRecord, fromNodeID int64, targetIP string, targetPort int, description string, metadata map[string]interface{}, options diagnosisExecOptions) {
+func (h *Handler) appendPathDiagnosis(ctx context.Context, results *[]map[string]interface{}, nodeCache map[int64]*nodeRecord, fromNodeID int64, targetIP string, targetPort int, description string, metadata map[string]interface{}, options diagnosisExecOptions) {
 	item := newDiagnosisResultItem(fromNodeID, targetIP, targetPort, description, metadata)
 
 	fromNode, err := h.cachedNode(nodeCache, fromNodeID)
@@ -423,7 +464,7 @@ func (h *Handler) appendPathDiagnosis(results *[]map[string]interface{}, nodeCac
 	}
 	item["nodeName"] = fromNode.Name
 
-	pingData, pingErr := h.tcpPingViaNode(fromNodeID, targetIP, targetPort, options)
+	pingData, pingErr := h.tcpPingViaNode(ctx, fromNodeID, targetIP, targetPort, options)
 	if pingErr != nil {
 		item["success"] = false
 		item["message"] = pingErr.Error()
@@ -457,7 +498,7 @@ func (h *Handler) listChainNodesForTunnel(tunnelID int64) ([]chainNodeRecord, er
 	return h.repo.ListChainNodesForTunnel(tunnelID)
 }
 
-func (h *Handler) tcpPingViaNode(nodeID int64, ip string, port int, options diagnosisExecOptions) (map[string]interface{}, error) {
+func (h *Handler) tcpPingViaNode(ctx context.Context, nodeID int64, ip string, port int, options diagnosisExecOptions) (map[string]interface{}, error) {
 	if options.commandTimeout <= 0 {
 		options.commandTimeout = diagnosisCommandTimeout
 	}
@@ -468,7 +509,7 @@ func (h *Handler) tcpPingViaNode(nodeID int64, ip string, port int, options diag
 	if pingCount <= 0 {
 		pingCount = 4
 	}
-	res, err := h.sendNodeCommandWithTimeout(nodeID, "TcpPing", map[string]interface{}{
+	res, err := h.sendNodeCommandWithContext(ctx, nodeID, "TcpPing", map[string]interface{}{
 		"ip":      ip,
 		"port":    port,
 		"count":   pingCount,

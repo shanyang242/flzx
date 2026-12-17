@@ -3,6 +3,7 @@ import type {
   ForwardDiagnosisApiData,
   ForwardApiItem,
   NodeApiItem,
+  NodeBatchDeleteResult,
   StatisticsFlowApiItem,
   TunnelBatchDeletePreviewApiData,
   TunnelBatchDeleteWithForwardsApiData,
@@ -20,7 +21,15 @@ import type {
   UpdatePasswordPayload,
 } from "./types";
 
+import {
+  runNodeDeletes,
+  runOperations,
+  runTunnelDeletes,
+  runTunnelPreviews,
+} from "./batches";
 import Network from "./network";
+
+export type { NodeBatchDeleteResult } from "./types";
 
 // 登陆相关接口
 export interface LoginData {
@@ -49,14 +58,6 @@ export const updateNode = (data: NodeMutationPayload) =>
 export type NodeUninstallOutcome = "done" | "pending" | "unsupported";
 export interface NodeDeleteResult {
   uninstall?: NodeUninstallOutcome;
-  warnings?: string[];
-}
-export interface NodeBatchDeleteResult {
-  deleted: number;
-  failed: number;
-  uninstalled: number;
-  pending: number;
-  unsupported: number;
   warnings?: string[];
 }
 /** `uninstall` also removes the agent and what it installed on the server. */
@@ -91,7 +92,8 @@ export const previewTunnelDelete = (id: number) =>
   Network.post<TunnelDeletePreviewApiData>("/tunnel/delete-preview", { id });
 export const deleteTunnelWithForwards = (data: {
   id: number;
-  action: "replace" | "delete_forwards";
+  previewVersion: string;
+  action: "replace" | "delete_forwards" | "delete_empty";
   targetTunnelId?: number;
 }) =>
   Network.post<TunnelDeleteWithForwardsApiData | BatchOperationResult>(
@@ -99,20 +101,34 @@ export const deleteTunnelWithForwards = (data: {
     data,
   );
 export const previewBatchTunnelDelete = (ids: number[]) =>
-  Network.post<TunnelBatchDeletePreviewApiData>(
-    "/tunnel/batch-delete-preview",
-    {
-      ids,
-    },
+  runTunnelPreviews(ids, (batch) =>
+    Network.post<TunnelBatchDeletePreviewApiData>(
+      "/tunnel/batch-delete-preview",
+      {
+        ids: batch,
+      },
+    ),
   );
 export const batchDeleteTunnelsWithForwards = (data: {
   ids: number[];
-  action: "replace" | "delete_forwards";
+  previewVersions: Record<number, string>;
+  action: "replace" | "delete_forwards" | "delete_empty";
   targetTunnelId?: number;
 }) =>
-  Network.post<TunnelBatchDeleteWithForwardsApiData>(
-    "/tunnel/batch-delete-with-forwards",
-    data,
+  runTunnelDeletes(
+    data.ids,
+    data.action === "replace" ? data.targetTunnelId : undefined,
+    (ids) =>
+      Network.post<TunnelBatchDeleteWithForwardsApiData>(
+        "/tunnel/batch-delete-with-forwards",
+        {
+          ...data,
+          ids,
+          previewVersions: Object.fromEntries(
+            ids.map((id) => [id, data.previewVersions[id]]),
+          ),
+        },
+      ),
   );
 export const diagnoseTunnel = (tunnelId: number) =>
   Network.post<TunnelDiagnosisApiData>(
@@ -258,19 +274,35 @@ export const updateConfig = (name: string, value: string) =>
 export const checkCaptcha = () => Network.post("/captcha/check");
 
 // 批量操作接口
+const postOperations = (path: string, ids: number[]) =>
+  runOperations(ids, (batch) =>
+    Network.post<BatchOperationResult>(path, { ids: batch }),
+  );
+
 export const batchDeleteForwards = (ids: number[]) =>
-  Network.post<BatchOperationResult>("/forward/batch-delete", { ids });
+  postOperations("/forward/batch-delete", ids);
 export const batchPauseForwards = (ids: number[]) =>
-  Network.post<BatchOperationResult>("/forward/batch-pause", { ids });
+  postOperations("/forward/batch-pause", ids);
 export const batchResumeForwards = (ids: number[]) =>
-  Network.post<BatchOperationResult>("/forward/batch-resume", { ids });
+  postOperations("/forward/batch-resume", ids);
 export const batchDeleteNodes = (ids: number[], uninstall = false) =>
-  Network.post<NodeBatchDeleteResult>("/node/batch-delete", { ids, uninstall });
+  runNodeDeletes(ids, (batch) =>
+    Network.post<NodeBatchDeleteResult>("/node/batch-delete", {
+      ids: batch,
+      uninstall,
+    }),
+  );
 export const batchRedeployForwards = (ids: number[]) =>
-  Network.post<BatchOperationResult>("/forward/batch-redeploy", { ids });
+  postOperations("/forward/batch-redeploy", ids);
 export const batchRedeployTunnels = (ids: number[]) =>
-  Network.post<BatchOperationResult>("/tunnel/batch-redeploy", { ids });
+  postOperations("/tunnel/batch-redeploy", ids);
 export const batchChangeTunnel = (data: {
   forwardIds: number[];
   targetTunnelId: number;
-}) => Network.post<BatchOperationResult>("/forward/batch-change-tunnel", data);
+}) =>
+  runOperations(data.forwardIds, (forwardIds) =>
+    Network.post<BatchOperationResult>("/forward/batch-change-tunnel", {
+      ...data,
+      forwardIds,
+    }),
+  );

@@ -183,6 +183,11 @@ export default function ProfilePage() {
 
       return false;
     }
+    if (Array.from(passwordForm.newUsername.trim()).length > 100) {
+      toast.error(t("用户名长度不能超过100位"));
+
+      return false;
+    }
     if (!passwordForm.currentPassword) {
       toast.error(t("请输入当前密码"));
 

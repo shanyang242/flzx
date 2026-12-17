@@ -175,8 +175,12 @@ func TestDeletedAgentIsUninstalledWhenItReconnects(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer conn.Close()
+			crypto, err := security.NewAESCrypto(secret)
+			if err != nil {
+				t.Fatal(err)
+			}
 			// Like the agent, report metrics first; the server must skip them.
-			if err := conn.WriteJSON(map[string]interface{}{"type": "info", "data": map[string]interface{}{"uptime": 1}}); err != nil {
+			if err := writeEncryptedNodeJSON(conn, crypto, map[string]interface{}{"type": "info", "data": map[string]interface{}{"uptime": 1}}); err != nil {
 				t.Fatal(err)
 			}
 			_, payload, err := conn.ReadMessage()
@@ -190,10 +194,6 @@ func TestDeletedAgentIsUninstalledWhenItReconnects(t *testing.T) {
 			if err := json.Unmarshal(payload, &envelope); err != nil || !envelope.Encrypted {
 				t.Fatalf("command must be encrypted: %s", payload)
 			}
-			crypto, err := security.NewAESCrypto(secret)
-			if err != nil {
-				t.Fatal(err)
-			}
 			plain, err := crypto.Decrypt(envelope.Data)
 			if err != nil {
 				t.Fatal(err)
@@ -202,7 +202,7 @@ func TestDeletedAgentIsUninstalledWhenItReconnects(t *testing.T) {
 			if err := json.Unmarshal(plain, &cmd); err != nil || cmd.Type != "UninstallAgent" || cmd.RequestID == "" {
 				t.Fatalf("command %s", plain)
 			}
-			if err := conn.WriteJSON(map[string]interface{}{"type": "UninstallAgentResponse", "requestId": cmd.RequestID, "success": tc.success, "message": tc.message}); err != nil {
+			if err := writeEncryptedNodeJSON(conn, crypto, map[string]interface{}{"type": "UninstallAgentResponse", "requestId": cmd.RequestID, "success": tc.success, "message": tc.message}); err != nil {
 				t.Fatal(err)
 			}
 			select {

@@ -300,8 +300,8 @@ func TestMultiEntryPartialResumeAndTunnelUpdateRollback(t *testing.T) {
 			if json.Unmarshal(payload, &cmd) != nil {
 				return
 			}
-			_ = conn2.WriteJSON(map[string]any{
-				"type":      cmd.Type,
+			_ = writeEncryptedNodeJSON(conn2, crypto2, map[string]any{
+				"type":      cmd.Type + "Response",
 				"requestId": cmd.RequestID,
 				"success":   false,
 				"message":   "simulated node 2 failure",
@@ -937,8 +937,8 @@ func TestPartialEntryTimeoutCompensatesBothNodes(t *testing.T) {
 			if cmd.Type == "KernelApply" && node2Calls.Add(1) == 1 {
 				time.Sleep(kernelCommandTimeout + 120*time.Millisecond)
 			}
-			_ = conn2.WriteJSON(map[string]any{
-				"type":      cmd.Type,
+			_ = writeEncryptedNodeJSON(conn2, crypto2, map[string]any{
+				"type":      cmd.Type + "Response",
 				"requestId": cmd.RequestID,
 				"success":   true,
 				"data":      map[string]any{"type": "realm", "running": body.Enabled, "configHash": body.Hash, "version": kernel.RealmVersion},

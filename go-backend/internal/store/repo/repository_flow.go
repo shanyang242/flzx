@@ -37,6 +37,17 @@ func chunkFlowUploadForwardIDs(ids []int64) [][]int64 {
 }
 
 func (r *Repository) GetFlowUploadForwardMetas(forwardIDs []int64) (map[int64]FlowUploadForwardMeta, error) {
+	return r.getFlowUploadForwardMetas(0, forwardIDs)
+}
+
+func (r *Repository) GetFlowUploadForwardMetasForNode(nodeID int64, forwardIDs []int64) (map[int64]FlowUploadForwardMeta, error) {
+	if nodeID <= 0 {
+		return map[int64]FlowUploadForwardMeta{}, nil
+	}
+	return r.getFlowUploadForwardMetas(nodeID, forwardIDs)
+}
+
+func (r *Repository) getFlowUploadForwardMetas(nodeID int64, forwardIDs []int64) (map[int64]FlowUploadForwardMeta, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
 	}
@@ -72,12 +83,15 @@ func (r *Repository) GetFlowUploadForwardMetas(forwardIDs []int64) (map[int64]Fl
 	out := make(map[int64]FlowUploadForwardMeta, len(ids))
 	for _, chunk := range chunkFlowUploadForwardIDs(ids) {
 		var rows []row
-		err := r.db.Table("forward AS f").
+		query := r.db.Table("forward AS f").
 			Select("f.id AS forward_id, f.user_id AS user_id, COALESCE(ut.id, 0) AS user_tunnel_id, f.tunnel_id AS tunnel_id, COALESCE(t.traffic_ratio, 1) AS traffic_ratio, COALESCE(t.flow, 1) AS tunnel_flow").
 			Joins("LEFT JOIN tunnel t ON t.id = f.tunnel_id").
 			Joins("LEFT JOIN user_tunnel ut ON ut.user_id = f.user_id AND ut.tunnel_id = f.tunnel_id").
-			Where("f.id IN ?", chunk).
-			Scan(&rows).Error
+			Where("f.id IN ?", chunk)
+		if nodeID > 0 {
+			query = query.Where("EXISTS (SELECT 1 FROM forward_port fp WHERE fp.forward_id = f.id AND fp.node_id = ?)", nodeID)
+		}
+		err := query.Scan(&rows).Error
 		if err != nil {
 			return nil, err
 		}

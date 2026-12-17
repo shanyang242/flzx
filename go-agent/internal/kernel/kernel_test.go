@@ -100,9 +100,12 @@ func serveKernel(t *testing.T, payload []byte) (*httptest.Server, *int) {
 		}
 	}))
 	oldClient := fetchHTTPClient
+	oldAllowUntrusted := allowUntrustedKernelForTest
 	fetchHTTPClient = srv.Client()
+	allowUntrustedKernelForTest = true
 	t.Cleanup(func() {
 		fetchHTTPClient = oldClient
+		allowUntrustedKernelForTest = oldAllowUntrusted
 		srv.Close()
 	})
 	return srv, &downloads
@@ -411,9 +414,12 @@ func TestInstallIntegrityRules(t *testing.T) {
 		}
 	}))
 	oldClient := fetchHTTPClient
+	oldAllowUntrusted := allowUntrustedKernelForTest
 	fetchHTTPClient = srv.Client()
+	allowUntrustedKernelForTest = true
 	defer func() {
 		fetchHTTPClient = oldClient
+		allowUntrustedKernelForTest = oldAllowUntrusted
 		srv.Close()
 	}()
 	old := githubAPIBase

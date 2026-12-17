@@ -27,6 +27,8 @@ const (
 var (
 	kernelCommandTimeout      = 20 * time.Second
 	kernelStatusInterval      = 15 * time.Second
+	errUnconfirmedApply       = errors.New("节点未确认本次内核配置")
+	errSnapshotPending        = errors.New("切换快照尚未确认，保留原计费归属")
 	errKernelAlreadyConverged = errors.New("kernel already converged")
 )
 
@@ -49,7 +51,9 @@ type agentKernelState struct {
 	Error           string               `json:"error"`
 	Restarts        int                  `json:"restarts"`
 	StartedAt       int64                `json:"startedAt"`
-	Logs            string               `json:"logs,omitempty"`
+	Logs            []string             `json:"logs,omitempty"`
+	SnapshotStatus  string               `json:"snapshotStatus,omitempty"`
+	SnapshotCount   int                  `json:"snapshotCount,omitempty"`
 	FlushedCounters []agentKernelCounter `json:"flushedCounters,omitempty"`
 	FlushedEpoch    string               `json:"flushedEpoch,omitempty"`
 	NewCounters     []agentKernelCounter `json:"newCounters,omitempty"`
@@ -74,12 +78,31 @@ type agentKernelStatus struct {
 	NftSyncPending bool                 `json:"nftSyncPending,omitempty"`
 }
 
-func remarshal(in interface{}, out interface{}) error {
-	b, err := json.Marshal(in)
-	if err != nil {
-		return err
+// Switching billing ownership needs positive evidence. A missing slice alone
+// cannot distinguish a legitimate empty table from an incomplete receipt.
+func (s agentKernelState) confirmsSnapshot() bool {
+	if s.NftSyncPending || s.NftError != "" || s.SnapshotCount != len(s.FlushedCounters) {
+		return false
 	}
-	return json.Unmarshal(b, out)
+	if s.SnapshotStatus == "empty" {
+		return s.SnapshotCount == 0 && s.FlushedEpoch == ""
+	}
+	if s.SnapshotStatus != "complete" || s.SnapshotCount == 0 || strings.TrimSpace(s.FlushedEpoch) == "" {
+		return false
+	}
+	seen := make(map[nftCounterStateKey]bool, len(s.FlushedCounters))
+	for _, c := range s.FlushedCounters {
+		id, ok := kernel.RealmForwardID(c.InboundID)
+		if !ok || c.Bytes < 0 || (c.Proto != "tcp" && c.Proto != "udp") || (c.Dir != "in" && c.Dir != "out") {
+			return false
+		}
+		key := nftCounterKey(id, c.Proto, c.Dir)
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+	}
+	return true
 }
 
 func truncate(s string, n int) string {
@@ -186,8 +209,13 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 	}
 
 	var state agentKernelState
-	if err := remarshal(res.Data, &state); err != nil {
-		return fmt.Errorf("无法读取内核回执: %w", err)
+	enabled, hasEnabled := payload["enabled"].(bool)
+	if res.Type != "KernelApplyResponse" || json.Unmarshal(res.KernelData, &state) != nil ||
+		state.Type != k.KernelType || hash == "" || state.ConfigHash != hash || !hasEnabled || state.Running != enabled {
+		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
+			"status": kernelStatusPending, "last_error": errUnconfirmedApply.Error(), "updated_time": now,
+		})
+		return errUnconfirmedApply
 	}
 	if k.Enabled == 0 {
 		activeForwardIDs = nil
@@ -195,7 +223,12 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 	// Realm may already be serving the new configuration even when accounting
 	// is delayed. Preserve this distinction instead of rolling back the service.
 	accountingErr := state.NftError
-	if state.NftSyncPending {
+	missingSnapshot := throughID > 0 && !state.confirmsSnapshot()
+	if missingSnapshot {
+		if accountingErr == "" {
+			accountingErr = errSnapshotPending.Error()
+		}
+	} else if state.NftSyncPending || accountingErr != "" {
 		if accountingErr == "" {
 			accountingErr = "计量规则等待重新同步"
 		}
@@ -220,7 +253,13 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 	if state.Version != "" {
 		fields["installed_version"] = truncate(state.Version, 100)
 	}
-	return h.repo.UpdateNodeKernelFields(k.ID, fields)
+	if err := h.repo.UpdateNodeKernelFields(k.ID, fields); err != nil {
+		return err
+	}
+	if throughID > 0 && accountingErr != "" {
+		return errSnapshotPending
+	}
+	return nil
 }
 
 // reconcileNodeKernels re-applies realm on a reconnecting node.
@@ -297,13 +336,28 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 		return // offline, or an agent without kernel support
 	}
 	var status agentKernelStatus
-	if err := remarshal(res.Data, &status); err != nil {
+	if res.Type != "KernelStatusResponse" {
+		return
+	}
+	if err := json.Unmarshal(res.KernelData, &status); err != nil {
 		log.Printf("kernel status decode failed node_id=%d err=%v", nodeID, err)
 		return
 	}
 	nftErr := strings.TrimSpace(status.NftError)
 	if status.NftAvailable && !status.NftSyncPending {
 		nftErr = ""
+	}
+	// A healthy status reports live counters, not the migration boundary.
+	// Only a confirmed Apply can clear the pending accounting warning.
+	if nftErr == "" {
+		bound, err := h.repo.PendingMigrationBound(nodeID)
+		if err != nil {
+			log.Printf("read pending migration node_id=%d err=%v", nodeID, err)
+			return
+		}
+		if bound > 0 {
+			nftErr = errSnapshotPending.Error()
+		}
 	}
 	if _, err := h.repo.SetNodeNftError(nodeID, truncate(nftErr, 500)); err != nil {
 		log.Printf("nft status save failed node_id=%d err=%v", nodeID, err)

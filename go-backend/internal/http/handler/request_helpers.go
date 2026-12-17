@@ -188,6 +188,53 @@ func asInt64FromBodyKey(r *http.Request, w http.ResponseWriter, key string) int6
 	return id
 }
 
+const (
+	maxBatchIDs   = 100
+	maxOrderItems = 2000
+)
+
+func dedupeBoundedIDs(raw []int64, limit int) ([]int64, error) {
+	if limit <= 0 {
+		limit = maxBatchIDs
+	}
+	if len(raw) > limit {
+		return nil, fmt.Errorf("单次批量操作最多支持 %d 项", limit)
+	}
+	seen := make(map[int64]struct{}, len(raw))
+	ids := make([]int64, 0, len(raw))
+	for _, id := range raw {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+func validateBatchIDs(raw []int64) ([]int64, error) {
+	ids, err := dedupeBoundedIDs(raw, maxBatchIDs)
+	if err == nil && len(ids) == 0 {
+		return nil, fmt.Errorf("ids不能为空")
+	}
+	return ids, err
+}
+
+func batchIDsFromValues(values any) ([]int64, error) {
+	items := asAnySlice(values)
+	if len(items) > maxBatchIDs {
+		return nil, fmt.Errorf("单次批量操作最多支持 %d 项", maxBatchIDs)
+	}
+	raw := make([]int64, len(items))
+	for i, value := range items {
+		raw[i] = asInt64(value, 0)
+	}
+	return validateBatchIDs(raw)
+}
+
 func idsFromBody(r *http.Request, w http.ResponseWriter) []int64 {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
@@ -198,17 +245,10 @@ func idsFromBody(r *http.Request, w http.ResponseWriter) []int64 {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return nil
 	}
-	arr := asAnySlice(req["ids"])
-	if len(arr) == 0 {
-		response.WriteJSON(w, response.ErrDefault("ids不能为空"))
+	ids, err := batchIDsFromValues(req["ids"])
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return nil
-	}
-	ids := make([]int64, 0, len(arr))
-	for _, x := range arr {
-		id := asInt64(x, 0)
-		if id > 0 {
-			ids = append(ids, id)
-		}
 	}
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	return ids

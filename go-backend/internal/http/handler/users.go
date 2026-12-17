@@ -111,6 +111,27 @@ func (h *Handler) checkUserForwardQuotaForResume(userID int64, roleID int, tunne
 	return h.checkUserTunnelQuotaForAction(userID, roleID, tunnelID, false, "恢复")
 }
 
+func (h *Handler) checkUserForwardActionAllowed(userID int64, roleID int, tunnelID int64, actionVerb string) error {
+	if roleID == 0 {
+		return nil
+	}
+	u, err := h.repo.GetUserByID(userID)
+	if err != nil {
+		return err
+	}
+	if u == nil || u.Status != 1 {
+		return errors.New("账号已停用，无法" + actionVerb + "转发")
+	}
+	nowMs := time.Now().UnixMilli()
+	if isUserForwardExpired(u, nowMs) {
+		return errors.New("账号中转已到期，无法" + actionVerb + "转发")
+	}
+	if isUserForwardFlowExceeded(u) {
+		return errors.New("中转流量已用完，无法" + actionVerb + "转发")
+	}
+	return h.checkUserTunnelQuotaForAction(userID, roleID, tunnelID, false, actionVerb)
+}
+
 func (h *Handler) pauseUserActiveForwardsWithReason(userID int64, reason string) {
 	h.pauseUserForwardsOnTunnelWithReason(userID, 0, reason)
 }
@@ -558,7 +579,7 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := strings.TrimSpace(req.User)
-	if username == "" || len([]rune(username)) > 100 {
+	if !security.ValidUsername(username) {
 		response.WriteJSON(w, response.ErrDefault("用户名不能为空且不超过 100 个字符"))
 		return
 	}
@@ -663,7 +684,7 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	username := strings.TrimSpace(req.User)
-	if username == "" || len([]rune(username)) > 100 {
+	if !security.ValidUsername(username) {
 		response.WriteJSON(w, response.ErrDefault("用户名不能为空且不超过 100 个字符"))
 		return
 	}

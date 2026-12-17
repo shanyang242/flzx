@@ -53,10 +53,11 @@ func (r *logRing) tail(n int) []string {
 // process supervises one kernel binary, restarting it with exponential
 // backoff until stop is called.
 type process struct {
-	bin  string
-	args []string
-	dir  string
-	logs *logRing
+	bin    string
+	args   []string
+	dir    string
+	logs   *logRing
+	verify func(string) error
 
 	mu        sync.Mutex
 	cmd       *exec.Cmd
@@ -128,8 +129,15 @@ func (p *process) runOnce() error {
 	default:
 	}
 
+	// The supervisor may restart long after the original apply.
+	if p.verify != nil {
+		if err := p.verify(p.bin); err != nil {
+			return err
+		}
+	}
 	cmd := exec.Command(p.bin, p.args...)
 	cmd.Dir = p.dir
+	cmd.Env = childProcessEnv()
 	cmd.SysProcAttr = sysProcAttr()
 	pr, pw := io.Pipe()
 	cmd.Stdout = pw

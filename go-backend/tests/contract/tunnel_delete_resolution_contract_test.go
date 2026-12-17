@@ -1,12 +1,57 @@
 package contract_test
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
 	"go-backend/internal/http/response"
 	storeRepo "go-backend/internal/store/repo"
 )
+
+func confirmedTunnelVersion(t *testing.T, router http.Handler, token string, id int64) string {
+	t.Helper()
+	out := requestContractEnvelope(t, router, token, "/api/v1/tunnel/delete-preview", map[string]any{"id": id})
+	if out.Code != 0 {
+		t.Fatal(out.Msg)
+	}
+	v, _ := out.Data.(map[string]any)["previewVersion"].(string)
+	if len(v) != 64 {
+		t.Fatalf("missing preview version: %v", out)
+	}
+	return v
+}
+
+func TestTunnelDeletionRequiresUnchangedDependencies(t *testing.T) {
+	const secret = "contract-jwt-secret"
+	router, r := setupContractRouter(t, secret)
+	token := mustAdminToken(t, secret)
+	now := time.Now().UnixMilli()
+	id, node := seedTunnelDeleteTunnelWithNode(t, r, now, "guarded", "source", "22000-22010")
+	empty := confirmedTunnelVersion(t, router, token, id)
+	first := seedTunnelDeleteForward(t, r, now, id, node, "first", 22001)
+	version := confirmedTunnelVersion(t, router, token, id)
+	for _, path := range []string{"/api/v1/tunnel/delete", "/api/v1/tunnel/delete-with-forwards"} {
+		for _, action := range []string{"delete_empty", "delete_forwards"} {
+			out := requestContractEnvelope(t, router, token, path, map[string]any{"id": id, "action": action, "previewVersion": empty})
+			if out.Code == 0 {
+				t.Fatal("deleted a rule added after preview")
+			}
+		}
+	}
+	if err := r.DB().Exec("UPDATE forward SET id=? WHERE id=?", first+100, first).Error; err != nil {
+		t.Fatal(err)
+	}
+	out := requestContractEnvelope(t, router, token, "/api/v1/tunnel/batch-delete-with-forwards", map[string]any{
+		"ids": []int64{id}, "action": "delete_forwards", "previewVersions": map[int64]string{id: version},
+	})
+	if out.Code != 0 || contractValueAsInt64(out.Data.(map[string]any)["failCount"]) != 1 {
+		t.Fatalf("stale preview accepted: %+v", out)
+	}
+	if mustQueryInt(t, r, "SELECT COUNT(1) FROM forward WHERE tunnel_id=?", id) != 1 {
+		t.Fatal("same count but different rule removed")
+	}
+}
 
 func TestTunnelDeletePreviewIncludesDependentRulesContract(t *testing.T) {
 	secret := "contract-jwt-secret"
@@ -59,8 +104,9 @@ func TestTunnelDeleteWithForwardsDeleteActionRemovesTunnelAndRulesContract(t *te
 	forwardID := seedTunnelDeleteForward(t, repo, now, sourceTunnelID, sourceNodeID, "delete-forward", 22001)
 
 	out := requestContractEnvelope(t, router, adminToken, "/api/v1/tunnel/delete-with-forwards", map[string]interface{}{
-		"id":     sourceTunnelID,
-		"action": "delete_forwards",
+		"id":             sourceTunnelID,
+		"previewVersion": confirmedTunnelVersion(t, router, adminToken, sourceTunnelID),
+		"action":         "delete_forwards",
 	})
 	if out.Code != 0 {
 		t.Fatalf("expected success, got code=%d msg=%q", out.Code, out.Msg)
@@ -90,6 +136,7 @@ func TestTunnelDeleteWithForwardsReplaceReturnsFailureDetailsContract(t *testing
 
 	out := requestContractEnvelope(t, router, adminToken, "/api/v1/tunnel/delete-with-forwards", map[string]interface{}{
 		"id":             sourceTunnelID,
+		"previewVersion": confirmedTunnelVersion(t, router, adminToken, sourceTunnelID),
 		"action":         "replace",
 		"targetTunnelId": targetTunnelID,
 	})
@@ -153,9 +200,10 @@ func TestTunnelBatchDeleteWithForwardsReturnsTunnelLevelFailuresContract(t *test
 	seedTunnelDeleteForward(t, repo, now, targetTunnelID, targetNodeID, "batch-replace-occupied", 25002)
 
 	out := requestContractEnvelope(t, router, adminToken, "/api/v1/tunnel/batch-delete-with-forwards", map[string]interface{}{
-		"ids":            []int64{sourceTunnelA, sourceTunnelB},
-		"action":         "replace",
-		"targetTunnelId": targetTunnelID,
+		"ids":             []int64{sourceTunnelA, sourceTunnelB},
+		"previewVersions": map[int64]string{sourceTunnelA: confirmedTunnelVersion(t, router, adminToken, sourceTunnelA), sourceTunnelB: confirmedTunnelVersion(t, router, adminToken, sourceTunnelB)},
+		"action":          "replace",
+		"targetTunnelId":  targetTunnelID,
 	})
 	if out.Code != 0 {
 		t.Fatalf("expected success envelope, got code=%d msg=%q", out.Code, out.Msg)

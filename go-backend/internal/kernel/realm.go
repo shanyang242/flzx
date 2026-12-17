@@ -213,6 +213,9 @@ func RenderRealm(endpoints []RealmEndpoint) (Rendered, error) {
 		if e.Listen == "" || len(e.Remotes) == 0 {
 			return Rendered{}, fmt.Errorf("转发 %d 缺少监听或目标地址", e.ForwardID)
 		}
+		if e.SendProxy < 0 || e.SendProxy > 2 {
+			return Rendered{}, fmt.Errorf("转发 %d 的 PROXY Protocol 发送版本无效: %d", e.ForwardID, e.SendProxy)
+		}
 		fmt.Fprintf(&b, "\n[[endpoints]]\n# forward %d\nlisten = %s\nremote = %s\n", e.ForwardID, tomlString(e.Listen), tomlString(e.Remotes[0]))
 		if len(e.Remotes) > 1 {
 			extra := make([]string, len(e.Remotes)-1)

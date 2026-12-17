@@ -151,6 +151,15 @@ export interface ForwardDiagnosisApiData {
   results: TunnelDiagnosisApiItem[];
 }
 
+export interface NodeBatchDeleteResult {
+  deleted: number;
+  failed: number;
+  uninstalled: number;
+  pending: number;
+  unsupported: number;
+  warnings?: string[];
+}
+
 export interface BatchOperationResult {
   successCount: number;
   failCount: number;
@@ -177,6 +186,7 @@ export interface TunnelDeletePreviewForwardApiItem {
 }
 
 export interface TunnelDeletePreviewApiData {
+  previewVersion: string;
   tunnelId: number;
   tunnelName: string;
   forwardCount: number;

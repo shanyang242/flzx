@@ -10,6 +10,7 @@ const (
 	// command's trip here and the reply's trip back.
 	tcpPingReplyMargin = 500 * time.Millisecond
 	minTCPPingBudget   = 500 * time.Millisecond
+	maxTCPPingBudget   = 60 * time.Second
 )
 
 type queuedTCPPing struct {
@@ -42,6 +43,9 @@ func (w *WebSocketReporter) enqueueTCPPing(cmd CommandMessage) {
 		timeout = time.Duration(cmd.TimeoutMS)*time.Millisecond - tcpPingReplyMargin
 		if timeout < minTCPPingBudget {
 			timeout = minTCPPingBudget
+		}
+		if timeout > maxTCPPingBudget {
+			timeout = maxTCPPingBudget
 		}
 	}
 	ctx, cancel := context.WithTimeout(w.ctx, timeout)
