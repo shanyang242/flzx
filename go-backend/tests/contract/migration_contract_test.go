@@ -14,6 +14,7 @@ import (
 	"go-backend/internal/auth"
 	httpserver "go-backend/internal/http"
 	"go-backend/internal/http/handler"
+	"go-backend/internal/http/middleware"
 	"go-backend/internal/security"
 	"go-backend/internal/store/repo"
 
@@ -246,7 +247,7 @@ func setupContractRouter(t *testing.T, jwtSecret string) (http.Handler, *repo.Re
 	}
 
 	h := handler.New(r, jwtSecret)
-	return httpserver.NewRouter(h, jwtSecret), r
+	return httpserver.NewRouter(h, jwtSecret, middleware.OriginPolicy{}), r
 }
 
 func assertConfigValue(t *testing.T, r *repo.Repository, name, want string) {

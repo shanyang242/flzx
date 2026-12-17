@@ -15,6 +15,7 @@ type Config struct {
 	JWTSecret      string
 	LogDir         string
 	TrustedProxies string
+	AllowedOrigins string
 }
 
 func FromEnv() Config {
@@ -26,6 +27,7 @@ func FromEnv() Config {
 		JWTSecret:      getEnv("JWT_SECRET", ""),
 		LogDir:         getEnv("LOG_DIR", "/app/logs"),
 		TrustedProxies: os.Getenv("FLZX_TRUSTED_PROXIES"),
+		AllowedOrigins: os.Getenv("FLZX_ALLOWED_ORIGINS"),
 	}
 }
 

@@ -278,6 +278,9 @@ test-results/
 __pycache__/
 *.py[cod]
 
+# Local production readiness review
+/生产上线评审.md
+
 # Keep build ignore rules in version control.
 !/.gitignore
 !/go-agent/.gitignore

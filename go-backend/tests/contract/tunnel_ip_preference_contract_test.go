@@ -2,6 +2,7 @@ package contract_test
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 
 	"go-backend/internal/auth"
 	"go-backend/internal/http/response"
+	"go-backend/internal/store/model"
 )
 
 func TestTunnelCreateWithIPPreferenceContract(t *testing.T) {
@@ -190,18 +192,28 @@ func TestIPPreferenceColumnMigrationContract(t *testing.T) {
 
 func TestIPPreferenceCoalesceNullSafety(t *testing.T) {
 	_, repo := setupContractRouter(t, "contract-jwt-secret")
-	now := time.Now().UnixMilli()
 
-	if err := repo.DB().Exec(`
-		INSERT INTO tunnel(name, traffic_ratio, type, flow, created_time, updated_time, status, in_ip, inx, ip_preference)
-		VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
-	`, "null-pref-tunnel", 1.0, 1, 1, now, now, 1, nil, 0).Error; err != nil {
-		t.Skipf("DB does not allow NULL ip_preference (NOT NULL constraint): %v", err)
+	// ip_preference is NOT NULL. ListForwards sees a NULL from its LEFT
+	// JOIN when the referenced tunnel no longer exists.
+	for _, row := range []any{
+		&model.Node{
+			ID: 1, Name: "entry", ServerIP: "entry.example", Port: "31000",
+			ServerIPV4: sql.NullString{String: "192.0.2.1", Valid: true},
+			ServerIPV6: sql.NullString{String: "2001:db8::1", Valid: true},
+		},
+		&model.Forward{ID: 1, UserID: 1, Name: "orphan", TunnelID: 99, RemoteAddr: "192.0.2.2:443"},
+		&model.ForwardPort{ForwardID: 1, NodeID: 1, Port: 31000},
+	} {
+		if err := repo.DB().Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
 	}
-
-	stored := mustQueryString(t, repo, `SELECT COALESCE(ip_preference, '') FROM tunnel WHERE name = ?`, "null-pref-tunnel")
-	if stored != "" {
-		t.Fatalf("COALESCE should convert NULL to empty string, got %q", stored)
+	items, err := repo.ListForwards(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0]["inIp"] != "entry.example:31000" {
+		t.Fatalf("expected default ingress without a tunnel preference, got %v", items)
 	}
 }
 

@@ -7,14 +7,13 @@ import (
 	"go-backend/internal/http/middleware"
 )
 
-func NewRouter(h *handler.Handler, jwtSecret string) http.Handler {
-	mux := http.NewServeMux()
-	h.Register(mux)
-	mux.Handle("/system-info", h.WebSocketHandler())
+func NewRouter(h *handler.Handler, jwtSecret string, origins middleware.OriginPolicy) http.Handler {
+	api := http.NewServeMux()
+	h.Register(api)
+	auth := middleware.JWT(middleware.AuthOptions{JWTSecret: jwtSecret, GetUserAuthState: h.GetUserAuthState})
 
-	wrapped := middleware.Recover(mux)
-	wrapped = middleware.JWT(middleware.AuthOptions{JWTSecret: jwtSecret, GetUserAuthState: h.GetUserAuthState})(wrapped)
-	wrapped = middleware.RequestLog(wrapped)
-	wrapped = middleware.CORS(wrapped)
-	return wrapped
+	mux := http.NewServeMux()
+	mux.Handle("/", origins.CORS(auth(api)))
+	mux.Handle("/system-info", h.WebSocketHandler(origins.Allows))
+	return middleware.RequestLog(middleware.Recover(mux))
 }

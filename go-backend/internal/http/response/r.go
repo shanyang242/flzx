@@ -49,6 +49,11 @@ func ErrDefault(msg string) R {
 }
 
 func WriteJSON(w http.ResponseWriter, payload R) {
+	WriteJSONStatus(w, http.StatusOK, payload)
+}
+
+func WriteJSONStatus(w http.ResponseWriter, status int, payload R) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
 }

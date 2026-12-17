@@ -142,7 +142,8 @@ func (h *Handler) storeNodeHostFacts(nodeID int64, f *ws.HostFacts) {
 	}
 }
 
-func (h *Handler) WebSocketHandler() http.Handler {
+func (h *Handler) WebSocketHandler(checkOrigin func(*http.Request) bool) http.Handler {
+	h.wsServer.SetOriginCheck(checkOrigin)
 	return h.wsServer
 }
 

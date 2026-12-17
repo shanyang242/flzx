@@ -297,7 +297,7 @@ def build_servers(args) -> list[ServerProcess]:
         )
 
         frontend_env = {
-            "VITE_API_BASE": f"http://localhost:{args.backend_port}",
+            "FLZX_DEV_BACKEND": f"http://127.0.0.1:{args.backend_port}",
         }
 
         servers.append(

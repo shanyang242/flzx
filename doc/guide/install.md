@@ -36,7 +36,8 @@ cd flzx
 >
 > - **不要将后端原始端口（容器内 `6365`）直接对公网开放**。Docker 默认向 `0.0.0.0` 发布端口，可能绕过 UFW 等宿主机防火墙规则；建议像上面一样在 `.env` 中写为 `BACKEND_PORT=127.0.0.1:6365`（仅限本机健康检查或本机反代使用）。
 > - 前端端口同样建议绑定 `127.0.0.1:8080`，由前置 HTTPS 反向代理统一对外暴露；若反向代理部署在另一台主机，也只应绑定内网地址或在防火墙/安全组中仅放行反代来源 IP。
-> - 请妥善保管 `.env` 中的 `JWT_SECRET` 和数据卷名称。重启和恢复时沿用同一份配置。
+> - Compose 未设置端口变量时也使用上述两个回环地址。升级时检查原有 `.env`，单独填写端口号（如 `BACKEND_PORT=6365`）会覆盖这个默认值。启动后用 `docker compose -f docker-compose-v4.yml ps` 核对实际绑定。公网面板流量只走反代的 HTTPS/WSS 入口。
+> - 每个环境首次部署时独立生成 `JWT_SECRET`。在 Linux 上用 `stat -c '%a %n' .env` 确认权限为 `600`，保留受控的离线备份。重启和恢复时沿用原密钥和对应数据卷。不要把完整的 Compose 展开结果贴进工单。
 
 启动前先确认 Compose 实际解析出的镜像版本与 `.env` 中 `FLZX_VERSION` 一致：
 
@@ -74,7 +75,7 @@ docker compose -f docker-compose-v4.yml logs --tail=100 backend frontend
 1. **配置 HTTPS 反向代理（推荐）**：为面板域名配置有效 TLS 证书，将请求反代至前端容器 `127.0.0.1:8080`。前端容器内 Nginx 已自动转发 `/api/v1/`、`/flow/test` 与 `/system-info` 到 `backend:6365`；请确保外层反代：
    - 正确转发 WebSocket 升级头（`Upgrade`、`Connection`）以支持 `/system-info`；
    - 对流式诊断接口（`/api/v1/tunnel/diagnose/stream`、`/api/v1/forward/diagnose/stream`）关闭响应缓冲（如 `proxy_buffering off;`）；
-   - 转发 `Host` 和 `X-Forwarded-Proto`。直接接收客户端请求的代理应使用连接来源重写 `X-Real-IP` 与 `X-Forwarded-For`，后续代理逐跳追加来源地址。
+   - 保留浏览器访问的 `Host`（含非标准端口）和 `Origin`。直接接收客户端请求的代理应按实际协议重写 `X-Forwarded-Proto`，用连接来源重写 `X-Real-IP` 与 `X-Forwarded-For`。后续代理逐跳追加来源地址。后端只从[可信代理](#配置登录限流使用的可信代理)接受 `X-Forwarded-Proto: https`。
 2. **临时受限入口（未配置域名时）**：在本地电脑建立 SSH 隧道后访问 `http://127.0.0.1:8080`：
 
 ```bash
@@ -83,18 +84,28 @@ ssh -N -L 8080:127.0.0.1:8080 root@你的服务器地址
 
 ### 跨域前端与 WebView
 
-同源部署无需额外配置。分离部署时，在源码根目录构建前端镜像，按需指定以下参数。示例中的域名请换成自己的地址。
+同源部署无需额外配置。HTTP 和 WebSocket 共用来源规则。若页面位于 `https://panel.example.com`，API 位于 `https://api.example.com`，需要同时配置两个方向。
+
+**后端允许哪些页面访问**　将页面来源写入后端部署目录的 `.env`，然后重建后端容器。填写浏览器地址栏的 HTTPS 来源，多个来源用英文逗号分隔。非标准端口必须写明，禁止路径、凭据和通配符。
+
+```dotenv
+FLZX_ALLOWED_ORIGINS=https://panel.example.com,https://panel2.example.com:8443
+```
+
+**浏览器可以连接哪些服务**　在源码根目录构建前端镜像，指定 API 地址及 WebView 使用的额外目标。示例域名请换成实际地址。
 
 ```bash
 docker build \
   --build-arg VITE_API_BASE=https://api.example.com \
-  --build-arg FLZX_TRUSTED_PANEL_ORIGINS=https://panel.example.com,https://panel2.example.com:8443 \
+  --build-arg FLZX_TRUSTED_PANEL_ORIGINS=https://api2.example.com:8443 \
   -t flzx-frontend:local ./vite-frontend
 ```
 
 `VITE_API_BASE` 设置浏览器使用的 API 基址，末尾无需附加 `/api/v1/`。WebView 可切换的额外地址通过 `FLZX_TRUSTED_PANEL_ORIGINS` 指定，使用英文逗号分隔 HTTPS 来源。请用域名或 IPv4 地址，可带端口，不要包含路径、凭据或通配符。
 
-构建时会为每个地址生成对应的 HTTPS 与 WSS 连接许可。变更清单后需重新构建并部署该前端镜像。若外层代理也设置了内容安全策略，请确保它允许这些来源。跨域 API 仍需正确处理跨域请求和 WebSocket 升级。
+构建时会为每个地址生成对应的 HTTPS 与 WSS 连接许可。变更清单后需重新构建并部署该前端镜像。若外层代理也设置了内容安全策略，请确保它允许这些来源。每个目标后端都要允许对应的页面来源。
+
+未获准的浏览器来源（含 `Origin: null`）会收到 HTTP 403。没有 `Origin` 的 Agent 和命令行客户端仍按原协议鉴权。开发时默认由 Vite 同源代理 API 和 WebSocket，可在启动 Vite 前用 `FLZX_DEV_BACKEND` 指定本地后端地址。
 
 ### 配置登录限流使用的可信代理
 

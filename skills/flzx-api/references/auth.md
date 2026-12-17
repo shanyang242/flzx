@@ -1,5 +1,11 @@
 # 认证与错误处理
 
+## 浏览器来源
+
+默认允许同源请求。跨域部署时在后端 `FLZX_ALLOWED_ORIGINS` 列出额外的 HTTPS 页面来源，按协议、主机和端口匹配。HTTP 预检和实际请求均校验 `Origin`，未获准时返回 HTTP 403，JSON 的 `code` 为 `403`。WebSocket 在升级时使用相同规则。命令行客户端和 Agent 无需补发 `Origin`，仍需按接口提供凭据。
+
+HTTP 继续使用原始 JWT 作为 `Authorization` 值。改密后，旧令牌访问受保护接口返回业务码 `401`。管理员 WebSocket 使用旧令牌在请求头鉴权时握手返回 HTTP 403，在首帧鉴权时以 `4401` 关闭。已有连接在下次心跳复核时断开，周期为 15 秒。
+
 ## 登录
 
 连接参数由调用方提供：`FLZX_BASE_URL`、`FLZX_TOKEN`，或 `FLZX_USERNAME` / `FLZX_PASSWORD`。这些是技能的输入约定，不是后端容器要求的环境变量。

@@ -174,17 +174,19 @@ func (s *Server) SetNodeMetricHook(fn func(nodeID int64, info SystemInfo)) {
 
 func NewServer(repo *repo.Repository, jwtSecret string) *Server {
 	return &Server{
-		repo:      repo,
-		jwtSecret: jwtSecret,
-		upgrader: websocket.Upgrader{
-			CheckOrigin: func(r *http.Request) bool { return true },
-		},
+		repo:             repo,
+		jwtSecret:        jwtSecret,
 		admins:           make(map[*adminSession]struct{}),
 		nodes:            make(map[int64]*nodeSession),
 		pending:          make(map[string]pendingRequest),
 		lastMetric:       make(map[int64]string),
 		pendingAdminAuth: make(chan struct{}, wsMaxPendingAdminAuth),
 	}
+}
+
+// SetOriginCheck configures the upgrader before the router starts serving.
+func (s *Server) SetOriginCheck(check func(*http.Request) bool) {
+	s.upgrader.CheckOrigin = check
 }
 
 func (s *Server) SetUserAuthStateLookup(fn func(userID int64) (*auth.UserAuthState, error)) {

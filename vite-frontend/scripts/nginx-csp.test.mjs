@@ -9,6 +9,15 @@ const template = readFileSync(
   "utf8",
 );
 
+test("API and WebSocket proxies preserve the port in the browser Host", () => {
+  const proxies = template.match(/location [^{]+\{[^}]*proxy_pass[^}]*\}/g);
+
+  assert.ok(proxies?.length);
+  for (const location of proxies) {
+    assert.match(location, /proxy_set_header Host \$http_host;/);
+  }
+});
+
 test("same-origin default does not allow arbitrary WebSocket destinations", () => {
   for (const api of ["", "/gateway"]) {
     const output = renderNginx(template, { VITE_API_BASE: api });

@@ -10,6 +10,7 @@ import (
 	"go-backend/internal/config"
 	httpserver "go-backend/internal/http"
 	"go-backend/internal/http/handler"
+	"go-backend/internal/http/middleware"
 	"go-backend/internal/store/repo"
 )
 
@@ -45,13 +46,17 @@ func New(cfg config.Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	origins, err := middleware.NewOriginPolicy(cfg.AllowedOrigins, trusted)
+	if err != nil {
+		return nil, err
+	}
 	r, err := OpenRepository(cfg)
 	if err != nil {
 		return nil, err
 	}
 
 	h := handler.New(r, cfg.JWTSecret, trusted...)
-	router := httpserver.NewRouter(h, cfg.JWTSecret)
+	router := httpserver.NewRouter(h, cfg.JWTSecret, origins)
 
 	s := &http.Server{
 		Addr:              cfg.Addr,
