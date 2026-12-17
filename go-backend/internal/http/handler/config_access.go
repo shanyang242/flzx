@@ -31,7 +31,7 @@ func (h *Handler) getPublicConfigByName(w http.ResponseWriter, r *http.Request) 
 	}
 	cfg, err := h.repo.GetConfigByName(configName)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "public/config/get", err)
 		return
 	}
 	if cfg == nil {

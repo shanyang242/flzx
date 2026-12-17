@@ -29,7 +29,7 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req map[string]interface{}
-	if err := decodeJSON(r.Body, &req); err != nil {
+	if err := decodeJSONNumbers(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
@@ -48,6 +48,11 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("端口格式错误，应为 1-65535 范围内的端口或区间"))
 		return
 	}
+	expiryTime, err := parseOptionalExpiryTime(req, sql.NullInt64{})
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
 
 	now := time.Now().UnixMilli()
 	inx := h.repo.NextIndex("node")
@@ -62,7 +67,7 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		nullableText(asString(req["interfaceName"])),
 		nullableText(""),
 		nullableText(strings.TrimSpace(asString(req["remark"]))),
-		nullableUnixMilli(asInt64(req["expiryTime"], 0)),
+		expiryTime,
 		nullableText(normalizeNodeRenewalCycle(asString(req["renewalCycle"]))),
 		now,
 		status,
@@ -83,7 +88,7 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req map[string]interface{}
-	if err := decodeJSON(r.Body, &req); err != nil {
+	if err := decodeJSONNumbers(r.Body, &req); err != nil {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
@@ -113,6 +118,11 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 	portSpec := defaultString(asString(req["port"]), "1000-65535")
 	if len(portrange.Parse(portSpec)) == 0 {
 		response.WriteJSON(w, response.ErrDefault("端口格式错误，应为 1-65535 范围内的端口或区间"))
+		return
+	}
+	expiryTime, err := parseOptionalExpiryTime(req, oldNode.ExpiryTime)
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	tcpListenAddr := defaultString(asString(req["tcpListenAddr"]), "[::]")
@@ -150,7 +160,7 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		nullableText(interfaceName),
 		nullableText(asString(req["extraIPs"])),
 		nullableText(strings.TrimSpace(asString(req["remark"]))),
-		nullableUnixMilli(asInt64(req["expiryTime"], 0)),
+		expiryTime,
 		nullableText(normalizeNodeRenewalCycle(asString(req["renewalCycle"]))),
 		tcpListenAddr,
 		udpListenAddr,

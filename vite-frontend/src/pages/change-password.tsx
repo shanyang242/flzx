@@ -8,6 +8,7 @@ import { updatePassword } from "@/api";
 import { useI18n } from "@/i18n";
 import DefaultLayout from "@/layouts/default";
 import { safeLogout } from "@/utils/logout";
+import { validateNewPassword } from "@/utils/password";
 
 interface PasswordForm {
   newUsername: string;
@@ -44,10 +45,12 @@ export default function ChangePasswordPage() {
 
     if (!form.newPassword.trim()) {
       newErrors.newPassword = t("请输入新密码");
-    } else if (form.newPassword.length < 6) {
-      newErrors.newPassword = t("新密码长度不能少于6位");
-    } else if (form.newPassword.length > 20) {
-      newErrors.newPassword = t("新密码长度不能超过20位");
+    } else {
+      const pwdError = validateNewPassword(form.newPassword, "新密码");
+
+      if (pwdError) {
+        newErrors.newPassword = t(pwdError);
+      }
     }
 
     if (!form.confirmPassword.trim()) {
@@ -172,7 +175,7 @@ export default function ChangePasswordPage() {
                   isDisabled={loading}
                   isInvalid={!!errors.newPassword}
                   label={t("新密码")}
-                  placeholder={t("请输入新密码（至少6位）")}
+                  placeholder={t("请输入新密码（至少 6 个字符，最多 72 字节）")}
                   type="password"
                   value={form.newPassword}
                   variant="bordered"

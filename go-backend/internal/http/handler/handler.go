@@ -255,7 +255,7 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 	}
 	captchaEnabled, err := h.captchaEnabled()
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/login:captcha", err)
 		return
 	}
 	if captchaEnabled {
@@ -284,7 +284,7 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 
 	user, err := h.repo.GetUserByUsername(req.Username)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/login:query", err)
 		return
 	}
 	if user == nil {
@@ -337,7 +337,7 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 
 	token, err := auth.GenerateSessionToken(user.ID, tokenName, user.RoleID, h.jwtSecret, user.PasswordChangedAt)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/login:token", err)
 		return
 	}
 	response.WriteJSON(w, response.OK(map[string]interface{}{
@@ -386,7 +386,7 @@ func (h *Handler) getConfigByName(w http.ResponseWriter, r *http.Request) {
 
 	cfg, err := h.repo.GetConfigByName(configName)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "config/get", err)
 		return
 	}
 	if cfg == nil {
@@ -405,7 +405,7 @@ func (h *Handler) getConfigs(w http.ResponseWriter, r *http.Request) {
 
 	cfgMap, err := h.repo.ListConfigs()
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "config/list", err)
 		return
 	}
 	admin := isAdminRequest(r)
@@ -533,7 +533,7 @@ func (h *Handler) checkCaptcha(w http.ResponseWriter, r *http.Request) {
 
 	enabled, err := h.captchaEnabled()
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "captcha/check", err)
 		return
 	}
 	if enabled {
@@ -588,7 +588,7 @@ func (h *Handler) updateConfigs(w http.ResponseWriter, r *http.Request) {
 		values[key] = value
 	}
 	if err := h.repo.UpsertConfigs(values, time.Now().UnixMilli()); err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "config/update", err)
 		return
 	}
 
@@ -628,7 +628,7 @@ func (h *Handler) updateSingleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.repo.UpsertConfig(name, value, time.Now().UnixMilli()); err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "config/update-single", err)
 		return
 	}
 
@@ -724,8 +724,8 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("新密码不能为空"))
 		return
 	}
-	if len(req.NewPassword) < 6 {
-		response.WriteJSON(w, response.ErrDefault("新密码长度不能少于6位"))
+	if err := security.ValidateNewPassword(req.NewPassword); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	if strings.TrimSpace(req.ConfirmPassword) == "" {
@@ -739,7 +739,7 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 
 	user, err := h.repo.GetUserByID(userID)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/updatePassword:get", err)
 		return
 	}
 	if user == nil {
@@ -769,7 +769,7 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 
 	exists, err := h.repo.UsernameExistsExceptID(req.NewUsername, userID)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/updatePassword:exists", err)
 		return
 	}
 	if exists {
@@ -779,7 +779,7 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 
 	hashedPassword, err := security.HashPassword(req.NewPassword)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/updatePassword:hash", err)
 		return
 	}
 	if err := h.repo.UpdateUserNameAndPassword(userID, req.NewUsername, hashedPassword, time.Now().UnixMilli(), user.PasswordChangedAt); err != nil {
@@ -787,7 +787,7 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.Err(409, err.Error()))
 			return
 		}
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/updatePassword:save", err)
 		return
 	}
 
@@ -823,10 +823,18 @@ func (h *Handler) captchaEnabled() (bool, error) {
 }
 
 func decodeJSON(body io.ReadCloser, out interface{}) error {
-	return decodeJSONWithLimit(body, out, defaultMaxJSONBodyBytes)
+	return decodeJSONWithOptions(body, out, defaultMaxJSONBodyBytes, false)
+}
+
+func decodeJSONNumbers(body io.ReadCloser, out interface{}) error {
+	return decodeJSONWithOptions(body, out, defaultMaxJSONBodyBytes, true)
 }
 
 func decodeJSONWithLimit(body io.ReadCloser, out interface{}, maxBytes int64) error {
+	return decodeJSONWithOptions(body, out, maxBytes, false)
+}
+
+func decodeJSONWithOptions(body io.ReadCloser, out interface{}, maxBytes int64, useNumber bool) error {
 	if body == nil {
 		return io.EOF
 	}
@@ -843,6 +851,9 @@ func decodeJSONWithLimit(body io.ReadCloser, out interface{}, maxBytes int64) er
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
+	if useNumber {
+		decoder.UseNumber()
+	}
 	return decoder.Decode(out)
 }
 

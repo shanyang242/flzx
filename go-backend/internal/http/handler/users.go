@@ -583,8 +583,8 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("用户名不能为空且不超过 100 个字符"))
 		return
 	}
-	if len(req.Pwd) < 6 {
-		response.WriteJSON(w, response.ErrDefault("密码长度至少为 6 位"))
+	if err := security.ValidateNewPassword(req.Pwd); err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
 	if req.FlowResetTime < 0 || req.FlowResetTime > 28 {
@@ -599,7 +599,7 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := h.repo.GetUserByUsername(username)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/create:query", err)
 		return
 	}
 	if existing != nil {
@@ -608,7 +608,7 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	pwdHash, err := security.HashPassword(req.Pwd)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/create:hash", err)
 		return
 	}
 	status := 1
@@ -650,7 +650,7 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.ErrDefault(businessErr.Error()))
 			return
 		}
-		response.WriteJSON(w, response.Err(-2, txErr.Error()))
+		writeInternalError(w, "user/create:tx", txErr)
 		return
 	}
 	response.WriteJSON(w, response.OK(map[string]interface{}{"id": userID}))
@@ -672,7 +672,7 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := h.repo.GetUserByID(req.ID)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/update:get", err)
 		return
 	}
 	if existing == nil {
@@ -690,7 +690,7 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	taken, err := h.repo.UsernameExistsExceptID(username, existing.ID)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/update:exists", err)
 		return
 	}
 	if taken {
@@ -699,13 +699,13 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	var pwdHash string
 	if req.Pwd != "" {
-		if len(req.Pwd) < 6 {
-			response.WriteJSON(w, response.ErrDefault("密码长度至少为 6 位"))
+		if err := security.ValidateNewPassword(req.Pwd); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
 			return
 		}
 		pwdHash, err = security.HashPassword(req.Pwd)
 		if err != nil {
-			response.WriteJSON(w, response.Err(-2, err.Error()))
+			writeInternalError(w, "user/update:hash", err)
 			return
 		}
 	}
@@ -795,7 +795,7 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.ErrDefault(businessErr.Error()))
 			return
 		}
-		response.WriteJSON(w, response.Err(-2, txErr.Error()))
+		writeInternalError(w, "user/update:tx", txErr)
 		return
 	}
 
@@ -884,7 +884,7 @@ func (h *Handler) userResetFlow(w http.ResponseWriter, r *http.Request) {
 	}
 	existing, err := h.repo.GetUserByID(req.ID)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, "user/reset:get", err)
 		return
 	}
 	if existing == nil {

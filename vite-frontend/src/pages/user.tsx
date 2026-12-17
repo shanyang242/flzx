@@ -45,6 +45,7 @@ import {
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
 import { useI18n } from "@/i18n";
+import { validateNewPassword } from "@/utils/password";
 import {
   formatTraffic,
   parseTrafficInput,
@@ -268,15 +269,23 @@ export default function UserPage() {
 
       return;
     }
-    if (!form.id && form.pwd.length < 6) {
-      toast.error(t("密码长度至少为 6 位"));
+    if (!form.id) {
+      const pwdError = validateNewPassword(form.pwd, "密码");
 
-      return;
+      if (pwdError) {
+        toast.error(t(pwdError));
+
+        return;
+      }
     }
-    if (form.id && form.pwd && form.pwd.length < 6) {
-      toast.error(t("新密码长度至少为 6 位"));
+    if (form.id && form.pwd) {
+      const pwdError = validateNewPassword(form.pwd, "新密码");
 
-      return;
+      if (pwdError) {
+        toast.error(t(pwdError));
+
+        return;
+      }
     }
     const resetDay = Math.max(0, Math.min(28, Number(form.flowResetTime) || 0));
     const num = Math.max(0, Math.floor(Number(form.num) || 0));
@@ -755,7 +764,11 @@ export default function UserPage() {
               <Input
                 isRequired={!form.id}
                 label={form.id ? t("新密码（留空不改）") : t("密码")}
-                placeholder={form.id ? t("留空保持原密码") : t("至少 6 位")}
+                placeholder={
+                  form.id
+                    ? t("留空保持原密码")
+                    : t("至少 6 个字符，最多 72 字节")
+                }
                 type="password"
                 value={form.pwd}
                 onChange={(e) => setForm({ ...form, pwd: e.target.value })}

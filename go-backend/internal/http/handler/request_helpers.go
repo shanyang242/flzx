@@ -2,9 +2,12 @@ package handler
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strconv"
@@ -76,6 +79,13 @@ func errString(err error) string {
 	return err.Error()
 }
 
+func writeInternalError(w http.ResponseWriter, op string, err error) {
+	if err != nil {
+		log.Printf("internal error (%s): %v", op, err)
+	}
+	response.WriteJSON(w, response.ErrInternal())
+}
+
 func normalizeBatchFailureReason(reason string) string {
 	trimmed := strings.TrimSpace(reason)
 	if trimmed == "" {
@@ -117,6 +127,8 @@ func asString(v interface{}) string {
 		return ""
 	case string:
 		return strings.TrimSpace(t)
+	case json.Number:
+		return strings.TrimSpace(t.String())
 	case float64:
 		if t == float64(int64(t)) {
 			return strconv.FormatInt(int64(t), 10)
@@ -261,11 +273,34 @@ func nullableText(s string) interface{} {
 	return s
 }
 
-func nullableUnixMilli(v int64) interface{} {
-	if v <= 0 {
-		return nil
+// End of 9999-12-31 UTC, matching the last date supported by the node form.
+const maxNodeExpiryMillis int64 = 253_402_300_799_999
+
+var errInvalidNodeExpiryTime = errors.New("到期时间格式错误或超出范围")
+
+func parseOptionalExpiryTime(req map[string]interface{}, fallback sql.NullInt64) (sql.NullInt64, error) {
+	raw, exists := req["expiryTime"]
+	if !exists {
+		return fallback, nil
 	}
-	return v
+
+	var value string
+	switch t := raw.(type) {
+	case nil:
+		return sql.NullInt64{}, nil
+	case json.Number:
+		value = t.String()
+	case string:
+		value = strings.TrimSpace(t)
+	default:
+		return sql.NullInt64{}, errInvalidNodeExpiryTime
+	}
+
+	ms, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || ms < 0 || ms > maxNodeExpiryMillis {
+		return sql.NullInt64{}, errInvalidNodeExpiryTime
+	}
+	return sql.NullInt64{Int64: ms, Valid: ms != 0}, nil
 }
 
 func defaultString(v, def string) string {

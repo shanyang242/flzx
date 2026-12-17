@@ -2,9 +2,11 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"go-backend/internal/auth"
@@ -329,4 +331,98 @@ func assertHandlerConfigValue(t *testing.T, rec *httptest.ResponseRecorder, expe
 	if out.Data.Name != expectedName || out.Data.Value != expectedValue {
 		t.Fatalf("expected config (%q,%q), got (%q,%q)", expectedName, expectedValue, out.Data.Name, out.Data.Value)
 	}
+}
+
+func TestPublicAndAuthEndpointsSanitizeInternalErrors(t *testing.T) {
+	router, r := setupConfigAccessTestRouter(t)
+	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	seedConfigValue(t, r, "app_name", "FLZX")
+
+	if err := r.Close(); err != nil {
+		t.Fatalf("close repo: %v", err)
+	}
+
+	assertNoDriverLeak := func(t *testing.T, label string, out response.R) {
+		t.Helper()
+		lower := strings.ToLower(out.Msg)
+		for _, leaked := range []string{"sql:", "sqlite", "database is closed", "bcrypt"} {
+			if strings.Contains(lower, leaked) {
+				t.Fatalf("%s leaked internal error detail %q in msg=%q", label, leaked, out.Msg)
+			}
+		}
+		if strings.TrimSpace(out.Msg) == "" || out.TS <= 0 {
+			t.Fatalf("%s violated R envelope contract: %+v", label, out)
+		}
+	}
+
+	unauthCases := []struct {
+		name string
+		path string
+		body string
+	}{
+		{"public_config_get", "/api/v1/public/config/get", `{"name":"app_name"}`},
+		{"optional_auth_config_get", "/api/v1/config/get", `{"name":"app_name"}`},
+		{"captcha_check", "/api/v1/captcha/check", `{}`},
+		{"user_login", "/api/v1/user/login", `{"username":"admin_user","password":"password123"}`},
+	}
+
+	for _, tc := range unauthCases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := postRawJSON(t, router, "", tc.path, tc.body)
+			if out.Code != -2 || out.Msg != response.InternalErrorMessage {
+				t.Fatalf("%s: expected (-2,%q), got (%d,%q)", tc.name, response.InternalErrorMessage, out.Code, out.Msg)
+			}
+			assertNoDriverLeak(t, tc.name, out)
+		})
+	}
+
+	// Full router updatePassword hits JWT middleware GetUserAuthState first and returns 401 without leaking SQL text.
+	t.Run("update_password_via_router_closed_db", func(t *testing.T) {
+		out := postRawJSON(t, router, adminToken, "/api/v1/user/updatePassword",
+			`{"newUsername":"admin_next","currentPassword":"oldPassword1","newPassword":"newPassword1","confirmPassword":"newPassword1"}`)
+		if out.Code != 401 && out.Code != -2 {
+			t.Fatalf("expected code 401 or -2, got code=%d msg=%q", out.Code, out.Msg)
+		}
+		assertNoDriverLeak(t, "update_password_via_router_closed_db", out)
+	})
+
+	// Direct handler invocation after auth context injection hits handler storage error (-2) and must also sanitize msg.
+	t.Run("update_password_handler_after_auth_closed_db", func(t *testing.T) {
+		h := New(r, "unit-test-secret")
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/updatePassword",
+			bytes.NewBufferString(`{"newUsername":"admin_next","currentPassword":"oldPassword1","newPassword":"newPassword1","confirmPassword":"newPassword1"}`))
+		req.Header.Set("Content-Type", "application/json")
+		ctx := context.WithValue(req.Context(), middleware.ClaimsContextKey, auth.Claims{
+			Sub:    "1",
+			User:   "admin_user",
+			RoleID: 0,
+		})
+		rec := httptest.NewRecorder()
+		h.updatePassword(rec, req.WithContext(ctx))
+		var out response.R
+		if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+			t.Fatalf("decode response: %v", err)
+		}
+		if out.Code != -2 || out.Msg != response.InternalErrorMessage {
+			t.Fatalf("expected (-2,%q), got (%d,%q)", response.InternalErrorMessage, out.Code, out.Msg)
+		}
+		assertNoDriverLeak(t, "update_password_handler_after_auth_closed_db", out)
+	})
+
+	// Panic recovery middleware must not echo raw panic text to the client.
+	t.Run("recover_middleware_sanitizes_panic", func(t *testing.T) {
+		panicHandler := middleware.Recover(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			panic("sql: internal driver panic detail")
+		}))
+		rec := httptest.NewRecorder()
+		panicHandler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/public/config/get", nil))
+		var out response.R
+		if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+			t.Fatalf("decode panic response: %v", err)
+		}
+		if out.Code != -2 || out.Msg != response.InternalErrorMessage {
+			t.Fatalf("expected (-2,%q), got (%d,%q)", response.InternalErrorMessage, out.Code, out.Msg)
+		}
+		assertNoDriverLeak(t, "recover_middleware_sanitizes_panic", out)
+	})
 }

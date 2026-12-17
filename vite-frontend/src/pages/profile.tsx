@@ -27,6 +27,7 @@ import { siteConfig } from "@/config/site";
 import { VersionFooter } from "@/components/version-footer";
 import { updatePassword } from "@/api";
 import { safeLogout } from "@/utils/logout";
+import { validateNewPassword } from "@/utils/password";
 import { getSessionName } from "@/utils/session";
 import { PageHeader } from "@/components/page-kit";
 import { useH5Mode } from "@/hooks/useH5Mode";
@@ -193,13 +194,15 @@ export default function ProfilePage() {
 
       return false;
     }
-    if (!passwordForm.newPassword) {
+    if (!passwordForm.newPassword.trim()) {
       toast.error(t("请输入新密码"));
 
       return false;
     }
-    if (passwordForm.newPassword.length < 6) {
-      toast.error(t("新密码长度不能少于6位"));
+    const pwdError = validateNewPassword(passwordForm.newPassword, "新密码");
+
+    if (pwdError) {
+      toast.error(t(pwdError));
 
       return false;
     }
@@ -372,7 +375,9 @@ export default function ProfilePage() {
                   />
                   <Input
                     label={t("新密码")}
-                    placeholder={t("请输入新密码（至少6位）")}
+                    placeholder={t(
+                      "请输入新密码（至少 6 个字符，最多 72 字节）",
+                    )}
                     type="password"
                     value={passwordForm.newPassword}
                     variant="bordered"

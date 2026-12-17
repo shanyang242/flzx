@@ -46,8 +46,6 @@ export default function IndexPage() {
 
     if (!form.password.trim()) {
       newErrors.password = t("请输入密码");
-    } else if (form.password.length < 6) {
-      newErrors.password = t("密码长度至少6位");
     }
 
     setErrors(newErrors);

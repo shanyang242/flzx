@@ -30,12 +30,18 @@ func OKEmpty() R {
 	}
 }
 
+const InternalErrorMessage = "服务暂时不可用，请稍后重试"
+
 func Err(code int, msg string) R {
 	return R{
 		Code: code,
 		Msg:  msg,
 		TS:   time.Now().UnixMilli(),
 	}
+}
+
+func ErrInternal() R {
+	return Err(-2, InternalErrorMessage)
 }
 
 func ErrDefault(msg string) R {
