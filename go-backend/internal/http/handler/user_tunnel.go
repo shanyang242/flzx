@@ -394,15 +394,6 @@ func (h *Handler) userTunnelUpdate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("隧道权限 ID 不能为空"))
 		return
 	}
-	existing, err := h.repo.GetUserTunnelByID(req.ID)
-	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	if existing == nil {
-		response.WriteJSON(w, response.ErrDefault("隧道权限不存在"))
-		return
-	}
 	if req.FlowResetTime < 0 || req.FlowResetTime > 28 {
 		response.WriteJSON(w, response.ErrDefault("每月重置日只能是 0–28（0 表示不重置）"))
 		return
@@ -413,34 +404,52 @@ func (h *Handler) userTunnelUpdate(w http.ResponseWriter, r *http.Request) {
 	if req.ExpTime < 0 {
 		req.ExpTime = 0
 	}
-	status := existing.Status
-	if req.Status != nil {
-		if *req.Status == 0 {
-			status = 0
-		} else {
-			status = 1
-		}
-	}
-	flow, flowMiB := normalizeUserFlowQuota(req.Flow, req.FlowMiB)
-	if err := h.repo.UpdateUserTunnel(existing.ID, flow, flowMiB, req.FlowResetTime, req.ExpTime, req.Num, status); err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+	grant, err := h.updateUserTunnelLimits(req)
+	if err != nil {
+		writeInternalError(w, "tunnel/user/update:tx", err)
 		return
 	}
-
-	updated, err := h.repo.GetUserTunnelByID(existing.ID)
-	if err != nil || updated == nil {
-		response.WriteJSON(w, response.OKEmpty())
+	if grant == nil {
+		response.WriteJSON(w, response.ErrDefault("隧道权限不存在"))
 		return
 	}
-	now := time.Now().UnixMilli()
-
-	if reason := userTunnelPauseReason(updated, now); reason != model.ForwardPauseReasonNone {
-		h.quotaControlMu.Lock()
-		h.pauseUserForwardsOnTunnelWithReason(updated.UserID, updated.TunnelID, reason)
-		h.quotaControlMu.Unlock()
-	}
-
 	response.WriteJSON(w, response.OKEmpty())
+}
+
+func (h *Handler) updateUserTunnelLimits(req userTunnelUpdateRequest) (*model.UserTunnel, error) {
+	h.quotaControlMu.Lock()
+	defer h.quotaControlMu.Unlock()
+
+	now := time.Now().UnixMilli()
+	var grant *model.UserTunnel
+	var renewed []forwardRecord
+	err := h.repo.Transaction(func(tx *repo.Repository) error {
+		var err error
+		grant, err = tx.GetUserTunnelByID(req.ID)
+		if err != nil || grant == nil {
+			return err
+		}
+		expired := isUserTunnelExpired(grant, now)
+		grant.Status = updatedLimitStatus(grant.Status, req.Status)
+		grant.Flow, grant.FlowMiB = normalizeUserFlowQuota(req.Flow, req.FlowMiB)
+		grant.ExpTime, grant.FlowResetTime, grant.Num = req.ExpTime, req.FlowResetTime, req.Num
+		if err := tx.UpdateUserTunnel(grant); err != nil {
+			return err
+		}
+		if expired && !isUserTunnelExpired(grant, now) {
+			renewed, err = tx.QueueExpiredForwardResumes(grant.UserID, grant.TunnelID, now)
+		}
+		return err
+	})
+	if err != nil || grant == nil {
+		return nil, err
+	}
+	if reason := userTunnelPauseReason(grant, now); reason != model.ForwardPauseReasonNone {
+		h.pauseUserForwardsOnTunnelWithReason(grant.UserID, grant.TunnelID, reason)
+	} else {
+		h.reconcileAutoForwardsLocked(renewed, nil, true, false)
+	}
+	return grant, nil
 }
 
 func (h *Handler) userTunnelRemove(w http.ResponseWriter, r *http.Request) {

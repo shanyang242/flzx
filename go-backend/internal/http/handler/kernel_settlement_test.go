@@ -127,6 +127,11 @@ func TestMissingSnapshotSurvivesStatusAndSettlesOnceOnRetry(t *testing.T) {
 	checkPending(true)
 	ready.Store(true)
 	a.h.retryForwardCleanups()
+	node, err := r.GetNodeByID(1)
+	mustWriteFixture(t, err)
+	if node.NftError != "" {
+		t.Fatalf("confirmed settlement left a warning until the next poll: %q", node.NftError)
+	}
 	checkPending(false)
 	// A repeated apply and an identical sample must not bill the final delta twice.
 	if _, err := a.h.syncRealmNodes([]int64{1}, realmRenderOptions{}); err != nil {
@@ -140,6 +145,29 @@ func TestMissingSnapshotSurvivesStatusAndSettlesOnceOnRetry(t *testing.T) {
 	mustWriteFixture(t, db.First(&next, 52).Error)
 	if old.InFlow != 1000 || next.InFlow != 300 {
 		t.Fatalf("billed old=%d new=%d", old.InFlow, next.InFlow)
+	}
+}
+
+func TestSettlementPreservesNewerMigrationAndAgentError(t *testing.T) {
+	a, _, _ := setupForwardReconciliation(t, nil)
+	r := a.h.repo
+	first := model.PendingForwardCleanup{NodeID: 1, ForwardID: 31, PreviousUserID: 2}
+	second := model.PendingForwardCleanup{NodeID: 1, ForwardID: 32, PreviousUserID: 2}
+	mustWriteFixture(t, r.DB().Create(&first).Error)
+	mustWriteFixture(t, r.DB().Create(&second).Error)
+	for _, tc := range []struct {
+		through int64
+		message string
+	}{{first.ID, errSnapshotPending.Error()}, {second.ID, "nft unavailable"}} {
+		_, err := r.SetNodeNftError(1, tc.message)
+		mustWriteFixture(t, err)
+		receipt := kernelSettlement{ThroughID: tc.through}
+		mustWriteFixture(t, a.h.commitKernelApplyCounters(1, receipt, time.Now().UnixMilli()))
+		node, err := r.GetNodeByID(1)
+		mustWriteFixture(t, err)
+		if node.NftError != tc.message {
+			t.Fatalf("settling through %d cleared %q", tc.through, tc.message)
+		}
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 
 	"go-backend/internal/auth"
 	"go-backend/internal/http/middleware"
+	"go-backend/internal/http/response"
 	"go-backend/internal/kernel"
 	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
@@ -50,6 +51,137 @@ func setupForwardReconciliation(t *testing.T, reply func(cleanupAgentCommand) ws
 		t.Fatal(err)
 	}
 	return a, middleware.JWT(middleware.AuthOptions{JWTSecret: key, GetUserAuthState: h.GetUserAuthState})(mux), token
+}
+
+func TestForwardRenewalRechecksAccountAndGrant(t *testing.T) {
+	for _, first := range []string{"user", "tunnel/user"} {
+		t.Run(first, func(t *testing.T) {
+			a, router, token := setupForwardReconciliation(t, nil)
+			update := func(resource string, expiry int64) {
+				t.Helper()
+				req := map[string]any{"id": 51, "expTime": expiry}
+				if resource == "user" {
+					req["id"], req["user"] = 2, "review"
+				}
+				if res := postJSON(t, router, token, "/api/v1/"+resource+"/update", req); res.Code != 0 {
+					t.Fatalf("update %s: %+v", resource, res)
+				}
+			}
+			check := func(status int, reason string) {
+				t.Helper()
+				f, err := a.h.getForwardRecord(31)
+				if err != nil || f.Status != status || f.PauseReason != reason || f.PausePending != 0 || f.ResumePending != 0 {
+					t.Fatalf("want status=%d reason=%q, got %+v err=%v", status, reason, f, err)
+				}
+				cmds := a.commandsOfType("KernelApply")
+				if len(cmds) == 0 || strings.Contains(string(cmds[len(cmds)-1].Data), ":30001") != (status == 1) {
+					t.Fatalf("listener does not match status %d: %+v", status, cmds)
+				}
+			}
+
+			second := "user"
+			if first == "user" {
+				second = "tunnel/user"
+			}
+			past := time.Now().Add(-time.Hour).UnixMilli()
+			update(first, past)
+			update(second, past)
+			check(0, model.ForwardPauseReasonExpired)
+			update(first, time.Now().Add(time.Hour).UnixMilli())
+			check(0, model.ForwardPauseReasonExpired)
+			update(second, 0)
+			check(1, model.ForwardPauseReasonNone)
+
+			if res := postJSON(t, router, token, "/api/v1/forward/pause", map[string]any{"id": 31}); res.Code != 0 {
+				t.Fatalf("manual pause: %+v", res)
+			}
+			update(first, past)
+			update(first, 0)
+			check(0, model.ForwardPauseReasonManual)
+		})
+	}
+}
+
+func TestForwardRenewalWhileOverQuota(t *testing.T) {
+	a, router, token := setupForwardReconciliation(t, nil)
+	if err := a.h.repo.DB().Model(&model.User{}).Where("id = 2").Update("in_flow", mibBytes).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, expiry := range []int64{time.Now().Add(-time.Hour).UnixMilli(), 0} {
+		res := postJSON(t, router, token, "/api/v1/user/update", map[string]any{
+			"id": 2, "user": "review", "expTime": expiry, "flowMiB": 1,
+		})
+		if res.Code != 0 {
+			t.Fatalf("update: %+v", res)
+		}
+	}
+	f, err := a.h.getForwardRecord(31)
+	if err != nil || f.Status != 0 || f.PauseReason != model.ForwardPauseReasonQuota || f.ResumePending != 0 {
+		t.Fatalf("quota must still block renewal: %+v err=%v", f, err)
+	}
+	for _, cmd := range a.commandsOfType("KernelApply") {
+		if strings.Contains(string(cmd.Data), ":30001") {
+			t.Fatal("renewal enabled an over-quota listener")
+		}
+	}
+	if res := postJSON(t, router, token, "/api/v1/user/reset", map[string]any{"id": 2}); res.Code != 0 {
+		t.Fatalf("reset: %+v", res)
+	}
+	f, err = a.h.getForwardRecord(31)
+	if err != nil || f.Status != 1 || f.PauseReason != model.ForwardPauseReasonNone {
+		t.Fatalf("reset must resume the renewed rule: %+v err=%v", f, err)
+	}
+}
+
+func TestForwardRenewalRollsBackOnQueueFailure(t *testing.T) {
+	a, router, token := setupForwardReconciliation(t, nil)
+	r := a.h.repo
+	const path = "/api/v1/tunnel/user/update"
+	past := time.Now().Add(-time.Hour).UnixMilli()
+	if res := postJSON(t, router, token, path, map[string]any{"id": 51, "expTime": past}); res.Code != 0 {
+		t.Fatalf("expire grant: %+v", res)
+	}
+	mustWriteFixture(t, r.DB().Exec(`CREATE TRIGGER fail_renewal BEFORE UPDATE OF resume_pending ON forward
+		WHEN NEW.resume_pending = 1 BEGIN SELECT RAISE(FAIL, 'internal queue failure'); END`).Error)
+
+	res := postJSON(t, router, token, path, map[string]any{"id": 51, "expTime": 0})
+	grant, err := r.GetUserTunnelByID(51)
+	if err != nil || grant.ExpTime != past {
+		t.Fatalf("renewal must roll back with queue: %+v err=%v", grant, err)
+	}
+	if res.Code != -2 || res.Msg != response.InternalErrorMessage {
+		t.Fatalf("expected generic storage error, got %+v", res)
+	}
+}
+
+func TestForwardRenewalRetriesFailedApply(t *testing.T) {
+	var fail atomic.Bool
+	a, router, token := setupForwardReconciliation(t, func(cmd cleanupAgentCommand) ws.CommandResult {
+		if cmd.Type == "KernelApply" && fail.Load() {
+			return ws.CommandResult{Message: "realm apply failed"}
+		}
+		return ws.CommandResult{Success: true}
+	})
+	update := func(expiry int64) {
+		t.Helper()
+		res := postJSON(t, router, token, "/api/v1/user/update", map[string]any{"id": 2, "user": "review", "expTime": expiry})
+		if res.Code != 0 {
+			t.Fatalf("update: %+v", res)
+		}
+	}
+	update(time.Now().Add(-time.Hour).UnixMilli())
+	fail.Store(true)
+	update(time.Now().Add(time.Hour).UnixMilli())
+	f, err := a.h.getForwardRecord(31)
+	if err != nil || f.Status != 0 || f.ResumePending != 1 || f.PauseReason != model.ForwardPauseReasonExpired {
+		t.Fatalf("renewal must remain pending after failed apply: %+v err=%v", f, err)
+	}
+	fail.Store(false)
+	a.h.onNodeOnline(1)
+	f, err = a.h.getForwardRecord(31)
+	if err != nil || f.Status != 1 || f.ResumePending != 0 || f.PauseReason != model.ForwardPauseReasonNone {
+		t.Fatalf("renewal must complete on reconnect: %+v err=%v", f, err)
+	}
 }
 
 func TestForwardRegressionFailedUpdate(t *testing.T) {

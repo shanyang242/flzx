@@ -1,7 +1,7 @@
 # Built from the repository root: docker build -f go-backend/Dockerfile .
 # Files sent to the build are listed in Dockerfile.dockerignore.
 
-FROM --platform=$BUILDPLATFORM golang:1.25-bookworm AS builder
+FROM --platform=$BUILDPLATFORM golang:1.27.5-bookworm AS builder
 WORKDIR /src
 
 COPY go-backend/go.mod go-backend/go.sum ./

@@ -44,7 +44,7 @@ FLZX — traffic forwarding panel: Go admin API + SQLite + Vite/React UI + Go ag
 - **GORM models**: always define `TableName()` (GORM pluralizes by default).
 - **GORM tags**: no `type:jsonb` or `type:serial` (SQLite incompatible).
 - **Commits**: commit under the git identity of the person you are working for — whoever makes the change is the author. Never set `user.name` / `user.email` to someone else (e.g. the repo owner) and never impersonate another contributor. Don't add AI `Co-Authored-By` trailers (e.g. `Co-Authored-By: Claude …`), and don't use an AI tool's identity as the commit author.
-- **Go versions**: `go.mod` says 1.25.0 for both Go modules (`go-backend`, `go-agent`); CI and the Docker images build with Go 1.25.
+- **Go versions**: `go.mod` says 1.26.0 for both Go modules (`go-backend`, `go-agent`); CI and the Docker images build with pinned Go 1.27.5.
 
 ## Releases
 

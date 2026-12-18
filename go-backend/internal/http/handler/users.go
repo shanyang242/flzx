@@ -656,6 +656,16 @@ func (h *Handler) userCreate(w http.ResponseWriter, r *http.Request) {
 	response.WriteJSON(w, response.OK(map[string]interface{}{"id": userID}))
 }
 
+func updatedLimitStatus(current int, requested *int) int {
+	if requested == nil {
+		return current
+	}
+	if *requested == 0 {
+		return 0
+	}
+	return 1
+}
+
 func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
@@ -720,10 +730,9 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 		req.ExpTime = 0
 	}
 	flow, flowMiB := normalizeUserFlowQuota(req.Flow, req.FlowMiB)
-	now := time.Now().UnixMilli()
 
 	var (
-		updated     *model.User
+		renewed     []forwardRecord
 		pauseReason string
 		businessErr error
 		txErr       error
@@ -732,7 +741,7 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 		h.quotaControlMu.Lock()
 		defer h.quotaControlMu.Unlock()
 		h.forwardPortMu.Lock()
-		defer h.forwardPortMu.Unlock()
+		now := time.Now().UnixMilli()
 
 		txErr = h.repo.Transaction(func(tx *repo.Repository) error {
 			cur, err := tx.GetUserByID(req.ID)
@@ -755,14 +764,7 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 				businessErr = errors.New("用户名已存在")
 				return businessErr
 			}
-			nextStatus := cur.Status
-			if req.Status != nil {
-				if *req.Status == 0 {
-					nextStatus = 0
-				} else {
-					nextStatus = 1
-				}
-			}
+			nextStatus := updatedLimitStatus(cur.Status, req.Status)
 			if err := tx.UpdateUser(cur.ID, username, pwdHash, req.ExpTime, flow, flowMiB, req.FlowResetTime, req.Num, nextStatus, now); err != nil {
 				return err
 			}
@@ -778,17 +780,27 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return err
 			}
-			updated = saved
-			if updated != nil {
-				if reason := userPauseReason(updated, now); reason != model.ForwardPauseReasonNone {
-					pauseReason = reason
-					if err := tx.MarkUserActiveForwardsPausePending(updated.ID, reason, now); err != nil {
-						return err
-					}
+			if isUserForwardExpired(cur, now) && !isUserForwardExpired(saved, now) {
+				renewed, err = tx.QueueExpiredForwardResumes(cur.ID, 0, now)
+				if err != nil {
+					return err
 				}
+			}
+			pauseReason = userPauseReason(saved, now)
+			if pauseReason != model.ForwardPauseReasonNone {
+				return tx.MarkUserActiveForwardsPausePending(cur.ID, pauseReason, now)
 			}
 			return nil
 		})
+		h.forwardPortMu.Unlock()
+		if txErr != nil {
+			return
+		}
+		if pauseReason != model.ForwardPauseReasonNone {
+			h.pauseUserActiveForwardsWithReason(req.ID, pauseReason)
+		} else {
+			h.reconcileAutoForwardsLocked(renewed, nil, true, false)
+		}
 	}()
 	if txErr != nil {
 		if businessErr != nil {
@@ -801,11 +813,6 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 
 	if req.TunnelIDs != nil {
 		h.retryForwardCleanups()
-	}
-	if updated != nil && pauseReason != model.ForwardPauseReasonNone {
-		h.quotaControlMu.Lock()
-		h.pauseUserActiveForwardsWithReason(updated.ID, pauseReason)
-		h.quotaControlMu.Unlock()
 	}
 	response.WriteJSON(w, response.OKEmpty())
 }

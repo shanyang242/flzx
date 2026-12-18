@@ -347,19 +347,22 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 	if status.NftAvailable && !status.NftSyncPending {
 		nftErr = ""
 	}
-	// A healthy status reports live counters, not the migration boundary.
-	// Only a confirmed Apply can clear the pending accounting warning.
-	if nftErr == "" {
-		bound, err := h.repo.PendingMigrationBound(nodeID)
-		if err != nil {
-			log.Printf("read pending migration node_id=%d err=%v", nodeID, err)
-			return
+	// Read the migration boundary and publish its warning atomically so a
+	// concurrent settlement cannot be overwritten by a stale poll.
+	err = h.repo.Transaction(func(tx *repo.Repository) error {
+		if nftErr == "" {
+			bound, err := tx.PendingMigrationBound(nodeID)
+			if err != nil {
+				return err
+			}
+			if bound > 0 {
+				nftErr = errSnapshotPending.Error()
+			}
 		}
-		if bound > 0 {
-			nftErr = errSnapshotPending.Error()
-		}
-	}
-	if _, err := h.repo.SetNodeNftError(nodeID, truncate(nftErr, 500)); err != nil {
+		_, err := tx.SetNodeNftError(nodeID, truncate(nftErr, 500))
+		return err
+	})
+	if err != nil {
 		log.Printf("nft status save failed node_id=%d err=%v", nodeID, err)
 	}
 

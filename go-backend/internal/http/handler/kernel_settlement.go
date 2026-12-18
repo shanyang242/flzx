@@ -71,7 +71,7 @@ func (h *Handler) retryKernelSettlements(nodeID int64) error {
 				if err := accounting.seedNewCounters(nodeID, receipt, now); err != nil {
 					return err
 				}
-				return ledger.SettleMigrations(nodeID, receipt.ThroughID)
+				return ledger.SettleMigrations(nodeID, receipt.ThroughID, errSnapshotPending.Error())
 			})
 			if err != nil {
 				return err

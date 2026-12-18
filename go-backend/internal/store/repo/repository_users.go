@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"go-backend/internal/store/model"
 )
@@ -179,18 +180,10 @@ func (r *Repository) CreateUserTunnel(ut *model.UserTunnel) (int64, error) {
 	return ut.ID, nil
 }
 
-func (r *Repository) UpdateUserTunnel(id int64, flow, flowMiB, flowResetTime, expTime int64, num, status int) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
-	}
-	return r.db.Model(&model.UserTunnel{}).Where("id = ?", id).Updates(map[string]interface{}{
-		"flow":            flow,
-		"flow_mib":        flowMiB,
-		"flow_reset_time": flowResetTime,
-		"exp_time":        expTime,
-		"num":             num,
-		"status":          status,
-	}).Error
+func (r *Repository) UpdateUserTunnel(grant *model.UserTunnel) error {
+	return r.db.Model(grant).
+		Select("flow", "flow_mib", "flow_reset_time", "exp_time", "num", "status").
+		Updates(grant).Error
 }
 
 func (r *Repository) DeleteUserTunnel(id int64) error {
@@ -269,6 +262,23 @@ func (r *Repository) ListQuotaPausedForwardsByUserTunnel(userID, tunnelID int64)
 	return forwardRecordsFromModels(rows), nil
 }
 
+// QueueExpiredForwardResumes runs in the renewal transaction. The caller
+// rechecks both account and grant limits before applying changes to nodes.
+func (r *Repository) QueueExpiredForwardResumes(userID, tunnelID, now int64) ([]model.ForwardRecord, error) {
+	var rows []model.Forward
+	query := r.db.Model(&rows).Clauses(clause.Returning{}).
+		Where("user_id = ? AND pause_reason = ? AND (status = 0 OR pause_pending = 1)", userID, model.ForwardPauseReasonExpired)
+	if tunnelID != 0 {
+		query = query.Where("tunnel_id = ?", tunnelID)
+	}
+	if err := query.Updates(map[string]any{
+		"status": 0, "pause_pending": 0, "resume_pending": 1, "updated_time": now,
+	}).Error; err != nil {
+		return nil, err
+	}
+	return forwardRecordsFromModels(rows), nil
+}
+
 func (r *Repository) ListPendingPauseForwards() ([]model.ForwardRecord, error) {
 	if r == nil || r.db == nil {
 		return nil, errors.New("repository not initialized")
@@ -285,7 +295,8 @@ func (r *Repository) ListPendingResumeForwards() ([]model.ForwardRecord, error) 
 		return nil, errors.New("repository not initialized")
 	}
 	var rows []model.Forward
-	if err := r.db.Where("status = 0 AND resume_pending = 1 AND pause_reason = ?", model.ForwardPauseReasonQuota).Order("id ASC").Find(&rows).Error; err != nil {
+	reasons := []string{model.ForwardPauseReasonQuota, model.ForwardPauseReasonExpired}
+	if err := r.db.Where("status = 0 AND resume_pending = 1 AND pause_reason IN ?", reasons).Order("id ASC").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	return forwardRecordsFromModels(rows), nil

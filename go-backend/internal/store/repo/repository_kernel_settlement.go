@@ -39,11 +39,19 @@ func (r *Repository) PendingMigrationBound(nodeID int64) (int64, error) {
 	return id, err
 }
 
-func (r *Repository) SettleMigrations(nodeID, throughID int64) error {
+func (r *Repository) SettleMigrations(nodeID, throughID int64, snapshotWarning string) error {
 	if throughID == 0 {
 		return nil
 	}
-	return r.db.Model(&model.PendingForwardCleanup{}).Where("node_id = ? AND id <= ? AND previous_user_id > 0", nodeID, throughID).Update("previous_user_id", 0).Error
+	if err := r.db.Model(&model.PendingForwardCleanup{}).
+		Where("node_id = ? AND id <= ? AND previous_user_id > 0", nodeID, throughID).
+		Update("previous_user_id", 0).Error; err != nil {
+		return err
+	}
+	// A newer migration or an unrelated agent error must survive this receipt.
+	pending := r.db.Model(&model.PendingForwardCleanup{}).Select("1").Where("node_id = ? AND previous_user_id > 0", nodeID)
+	return r.db.Model(&model.Node{}).Where("id = ? AND nft_error = ?", nodeID, snapshotWarning).
+		Where("NOT EXISTS (?)", pending).Update("nft_error", "").Error
 }
 
 func (r *Repository) QueueKernelSettlement(row *model.PendingKernelSettlement) error {
