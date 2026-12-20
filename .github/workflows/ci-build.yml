@@ -86,10 +86,9 @@ jobs:
       - name: Vulnerability scan (govulncheck)
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
-  # Build the backend Docker image (amd64 only, not pushed) and verify the
-  # container starts and responds on its health endpoint.
+  # Local AMD64 smoke test. Release builds verify both platform digests.
   backend-image:
-    name: Backend Docker Image
+    name: Panel Docker Images
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -111,7 +110,8 @@ jobs:
 
       - name: Check backend health endpoint
         run: |
-          docker run -d --name flzx-backend-ci -p 6365:6365 -e JWT_SECRET=ci-secret flzx-backend-ci
+          docker network create flzx-ci
+          docker run -d --network flzx-ci --network-alias backend --name flzx-backend-ci -p 127.0.0.1:6365:6365 -e JWT_SECRET=ci-secret flzx-backend-ci
           ready=0
           for i in $(seq 1 30); do
             if [ "$(curl -fsS http://127.0.0.1:6365/flow/test 2>/dev/null || true)" = "test" ]; then
@@ -124,9 +124,25 @@ jobs:
             echo "backend did not become ready on /flow/test"; exit 1
           fi
           echo "ok: /flow/test responded with test"
+          docker exec flzx-backend-ci sh -c 'wget --no-verbose --tries=1 --spider http://localhost:6365/flow/test'
+
+      - name: Build and check Nginx with the panel
+        id: panel-frontend
+        run: |
+          docker buildx build --pull --platform linux/amd64 --load -t flzx-frontend-ci ./vite-frontend
+          docker run --rm --network flzx-ci flzx-frontend-ci nginx -t
+          docker run -d --network flzx-ci --name flzx-frontend-ci -p 127.0.0.1:8080:80 flzx-frontend-ci
+          curl --retry 5 --retry-connrefused -fsS -D headers.txt http://127.0.0.1:8080/ -o index.html
+          grep -qi '^content-security-policy:' headers.txt
+          grep -q 'id="root"' index.html
+          test "$(curl -fsS http://127.0.0.1:8080/flow/test)" = test
 
       - name: Scan backend runtime image
         run: bash .github/scripts/scan-image.sh docker:flzx-backend-ci linux/amd64
+
+      - name: Scan frontend runtime image
+        if: ${{ !cancelled() && steps.panel-frontend.outcome == 'success' }}
+        run: bash .github/scripts/scan-image.sh docker:flzx-frontend-ci linux/amd64
 
       - name: Panel log
         if: always()
@@ -164,3 +180,16 @@ jobs:
 
       - name: Vulnerability scan (govulncheck)
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Verify and scan the Agent runtime image
+        run: |
+          CGO_ENABLED=0 go build -o docker/flzx-agent-amd64 .
+          docker build --pull -t flzx-agent-ci ./docker
+          docker run --rm --network none --entrypoint /bin/sh flzx-agent-ci -ec '
+            /sbin/tini --version
+            nft --version
+            /usr/local/share/flzx-agent/realm -v
+            test -x /usr/local/bin/flzx-agent
+            sh -n /usr/local/bin/flzx-agent-entrypoint
+          '
+          bash ../.github/scripts/scan-image.sh docker:flzx-agent-ci linux/amd64

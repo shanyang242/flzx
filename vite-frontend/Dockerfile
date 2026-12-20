@@ -12,9 +12,13 @@ ARG FLZX_TRUSTED_PANEL_ORIGINS
 RUN node scripts/nginx-csp.mjs nginx.production.conf && pnpm run build
 
 # 生产阶段
-FROM nginx:stable-alpine AS production-stage
+FROM alpine:3.25 AS production-stage
 
-RUN apk upgrade --no-cache
+RUN apk upgrade --no-cache \
+  && apk add --no-cache nginx ca-certificates \
+  && mkdir -p /run/nginx /var/log/nginx \
+  && ln -sf /dev/stdout /var/log/nginx/access.log \
+  && ln -sf /dev/stderr /var/log/nginx/error.log
 
 COPY --from=builder /app/nginx.production.conf /etc/nginx/nginx.conf
 
@@ -22,4 +26,5 @@ COPY --from=builder /app/dist /usr/share/nginx/html
 
 EXPOSE 80
 
+STOPSIGNAL SIGQUIT
 CMD ["nginx", "-g", "daemon off;"]

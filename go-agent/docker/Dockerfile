@@ -1,14 +1,14 @@
 # Node agent image (pure FLZX agent + pre-installed realm).
 # Run with --network host (and --cap-add NET_ADMIN for nftables traffic counters).
-FROM debian:trixie-slim
+FROM alpine:3.25
 
 ARG TARGETARCH
 ARG VERSION=dev
 ARG REALM_VERSION=2.9.6
 
-RUN apt-get update \
-  && apt-get upgrade -y --no-install-recommends \
-  && apt-get install -y --no-install-recommends ca-certificates curl tzdata nftables tini \
+RUN apk upgrade --no-cache \
+  && apk add --no-cache ca-certificates tzdata nftables tini \
+  && apk add --no-cache --virtual .fetch-deps curl \
   && case "${TARGETARCH}" in \
        amd64) REALM_ARCH="x86_64-unknown-linux-musl"; REALM_SHA256="b1cc335547bea8bb2a88178bef12ec7f2363e36200e7ea1d4e1e67627929bf65" ;; \
        arm64) REALM_ARCH="aarch64-unknown-linux-musl"; REALM_SHA256="f4c0318dd86854da483dcb7645b4f39cae2cc3f91c688fef969d53220b949488" ;; \
@@ -21,8 +21,7 @@ RUN apt-get update \
   && chmod 755 /usr/local/share/flzx-agent/realm \
   && echo "${REALM_VERSION}" > /usr/local/share/flzx-agent/realm.version \
   && rm -f /tmp/realm.tar.gz \
-  && apt-get purge -y --auto-remove curl \
-  && rm -rf /var/lib/apt/lists/*
+  && apk del .fetch-deps
 
 # Artifacts lose the exec bit on upload.
 COPY --chmod=755 flzx-agent-${TARGETARCH} /usr/local/bin/flzx-agent
@@ -33,4 +32,4 @@ ENV FLZX_AGENT_CONTAINER=1 \
 
 VOLUME /etc/flzx-agent
 WORKDIR /etc/flzx-agent
-ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/flzx-agent-entrypoint"]
+ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/flzx-agent-entrypoint"]
