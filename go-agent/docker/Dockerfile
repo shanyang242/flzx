@@ -7,6 +7,7 @@ ARG VERSION=dev
 ARG REALM_VERSION=2.9.6
 
 RUN apt-get update \
+  && apt-get upgrade -y --no-install-recommends \
   && apt-get install -y --no-install-recommends ca-certificates curl tzdata nftables tini \
   && case "${TARGETARCH}" in \
        amd64) REALM_ARCH="x86_64-unknown-linux-musl"; REALM_SHA256="b1cc335547bea8bb2a88178bef12ec7f2363e36200e7ea1d4e1e67627929bf65" ;; \

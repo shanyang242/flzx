@@ -46,6 +46,17 @@ jobs:
           echo "🏷️ Release version: $VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+
+      - name: Audit frontend dependencies before release
+        working-directory: vite-frontend
+        run: |
+          npm install -g pnpm@10.28.1
+          pnpm audit --prod --audit-level=high
+          pnpm audit --dev --audit-level=high
+
   build-agent:
     name: Build FLZX Agent Binary
     needs: check-version
@@ -144,7 +155,9 @@ jobs:
           retention-days: 1
 
   build-agent-image:
-    name: Build & Push Node Agent Image
+    name: Build and scan node agent image
+    outputs:
+      digest: ${{ steps.candidate.outputs.digest }}
     needs: [check-version, build-agent]
     # Only releases: the panel's Docker install command pulls the image
     # tagged with the release version.
@@ -177,22 +190,21 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push node agent images
+      - name: Build by digest and scan both platforms
+        id: candidate
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.image_owner }}/flzx-agent
+          VERSION: ${{ needs.check-version.outputs.version }}
         run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-          OWNER="${{ needs.check-version.outputs.image_owner }}"
-
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
+          bash .github/scripts/build-candidate.sh "$IMAGE" \
             --build-arg VERSION=${VERSION} \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
-            --push \
-            -t ${{ env.REGISTRY }}/${OWNER}/flzx-agent:latest \
-            -t ${{ env.REGISTRY }}/${OWNER}/flzx-agent:${VERSION} \
             ./go-agent/docker
 
   build-vite:
-    name: Build & Push Vite Frontend
+    name: Build and scan frontend image
+    outputs:
+      digest: ${{ steps.candidate.outputs.digest }}
     needs: check-version
     runs-on: ubuntu-latest
     permissions:
@@ -200,6 +212,9 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@v5
+
+      - name: Set up QEMU for the ARM64 runtime stage
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -219,20 +234,18 @@ jobs:
             echo "VITE_APP_VERSION=$VERSION"
           } > ./vite-frontend/.env.production
 
-      - name: Build and push Vite Docker images
+      - name: Build by digest and scan both platforms
+        id: candidate
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.image_owner }}/flzx-panel-frontend
         run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-          OWNER="${{ needs.check-version.outputs.image_owner }}"
-
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
-            --push \
-            -t ${{ env.REGISTRY }}/${OWNER}/flzx-panel-frontend:latest \
-            -t ${{ env.REGISTRY }}/${OWNER}/flzx-panel-frontend:${VERSION} \
+          bash .github/scripts/build-candidate.sh "$IMAGE" \
             ./vite-frontend
 
   build-go-backend:
-    name: Build & Push Go Backend
+    name: Build and scan backend image
+    outputs:
+      digest: ${{ steps.candidate.outputs.digest }}
     needs: [check-version, build-agent]
     runs-on: ubuntu-latest
     permissions:
@@ -272,25 +285,55 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push Go backend Docker images
+      - name: Build by digest and scan both platforms
+        id: candidate
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.image_owner }}/flzx-panel-backend
+          VERSION: ${{ needs.check-version.outputs.version }}
         run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-          OWNER="${{ needs.check-version.outputs.image_owner }}"
-
-          docker buildx build \
-            --platform linux/amd64,linux/arm64 \
+          bash .github/scripts/build-candidate.sh "$IMAGE" \
             --build-arg GITHUB_REPO=${{ github.repository }} \
             --build-arg RELEASE_VERSION=${VERSION} \
             --build-arg INSTALL_SCRIPT_SHA256=${{ needs.build-agent.outputs.install_script_sha256 }} \
-            --push \
-            -t ${{ env.REGISTRY }}/${OWNER}/flzx-panel-backend:latest \
-            -t ${{ env.REGISTRY }}/${OWNER}/flzx-panel-backend:${VERSION} \
             -f go-backend/Dockerfile \
             .
 
+  publish-images:
+    name: Tag verified image indexes
+    needs: [check-version, build-agent-image, build-vite, build-go-backend]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Promote the exact scanned digests
+        env:
+          REPO: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.image_owner }}
+          VERSION: ${{ needs.check-version.outputs.version }}
+          BACKEND: ${{ needs.build-go-backend.outputs.digest }}
+          FRONTEND: ${{ needs.build-vite.outputs.digest }}
+          AGENT: ${{ needs.build-agent-image.outputs.digest }}
+        run: |
+          for digest in "$BACKEND" "$FRONTEND" "$AGENT"; do
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          done
+          promote() {
+            local image="$REPO/$1"
+            docker buildx imagetools create -t "$image:$VERSION" -t "$image:latest" "$image@$2"
+          }
+          promote flzx-panel-backend "$BACKEND"
+          promote flzx-panel-frontend "$FRONTEND"
+          promote flzx-agent "$AGENT"
+
   create-release:
     name: Create Release
-    needs: [check-version, build-agent, build-agent-image, build-vite, build-go-backend]
+    needs: [check-version, build-agent, publish-images]
     runs-on: ubuntu-latest
     permissions:
       contents: write

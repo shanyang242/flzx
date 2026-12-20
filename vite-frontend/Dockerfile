@@ -14,6 +14,8 @@ RUN node scripts/nginx-csp.mjs nginx.production.conf && pnpm run build
 # 生产阶段
 FROM nginx:stable-alpine AS production-stage
 
+RUN apk upgrade --no-cache
+
 COPY --from=builder /app/nginx.production.conf /etc/nginx/nginx.conf
 
 COPY --from=builder /app/dist /usr/share/nginx/html

@@ -31,7 +31,10 @@ jobs:
         run: pnpm exec eslint .
 
       - name: Dependency audit (production, high+)
-        run: pnpm audit --prod --audit-level=critical
+        run: pnpm audit --prod --audit-level=high
+
+      - name: Dependency audit (development, high+)
+        run: pnpm audit --dev --audit-level=high
 
       - name: Test
         run: |
@@ -97,6 +100,7 @@ jobs:
       - name: Build backend image
         run: |
           docker buildx build \
+            --pull \
             --platform linux/amd64 \
             --cache-from type=gha,scope=backend-image \
             --cache-to type=gha,mode=max,scope=backend-image \
@@ -120,6 +124,9 @@ jobs:
             echo "backend did not become ready on /flow/test"; exit 1
           fi
           echo "ok: /flow/test responded with test"
+
+      - name: Scan backend runtime image
+        run: bash .github/scripts/scan-image.sh docker:flzx-backend-ci linux/amd64
 
       - name: Panel log
         if: always()
@@ -153,7 +160,7 @@ jobs:
         run: go vet ./...
 
       - name: Test agent
-        run: go test -count=1 ./...
+        run: go test -v -count=1 ./...
 
       - name: Vulnerability scan (govulncheck)
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
