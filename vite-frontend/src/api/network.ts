@@ -46,10 +46,12 @@ interface ApiResponse<T = unknown> {
   code: number;
   msg: string;
   data: T;
+  transportError?: boolean;
 }
 
 interface RequestOptions {
   timeout?: number;
+  idempotencyKey?: string;
 }
 
 // 处理token失效的逻辑
@@ -104,6 +106,9 @@ const Network = {
         headers: {
           Authorization: getToken(),
           "Content-Type": "application/json",
+          ...(options.idempotencyKey && {
+            "Idempotency-Key": options.idempotencyKey,
+          }),
         },
       });
 
@@ -121,7 +126,12 @@ const Network = {
         return { code: 401, msg: "未登录或token已过期", data: null as T };
       }
 
-      return { code: -1, msg: extractApiErrorMessage(error), data: null as T };
+      return {
+        code: -1,
+        msg: extractApiErrorMessage(error),
+        data: null as T,
+        transportError: true,
+      };
     }
   },
 };

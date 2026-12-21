@@ -96,6 +96,7 @@ import {
 import {
   FORWARD_CREATE_DROP_NOTICE,
   FORWARD_UPDATE_DROP_NOTICE,
+  confirmForwardRemoval,
   forwardSavedDespiteDrop,
 } from "@/pages/forward/save-recovery";
 import {
@@ -311,6 +312,7 @@ export default function ForwardPage({
   const [isEdit, setIsEdit] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const submittingRef = useRef(false);
+  const deletingRef = useRef(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
   const [resetFlowLoading, setResetFlowLoading] = useState(false);
   const [diagnosisLoading, setDiagnosisLoading] = useState(false);
@@ -957,73 +959,74 @@ export default function ForwardPage({
 
   // 确认删除规则
   const confirmDelete = async () => {
-    if (!forwardToDelete) return;
+    if (!forwardToDelete || deletingRef.current) return;
 
+    const { id } = forwardToDelete;
+
+    deletingRef.current = true;
     setDeleteLoading(true);
     try {
-      const res = await deleteForward(forwardToDelete.id);
+      const res = await deleteForward(id);
+      let message = "删除成功";
 
-      if (res.code === 0) {
-        invalidatePageCache("admin-overview");
-        toast.success("删除成功");
-        setDeleteModalOpen(false);
-        setForwardToDelete(null);
-        setForwards((prev) =>
-          prev.filter((forward) => forward.id !== forwardToDelete.id),
-        );
-        setForwardOrder((prev) => {
-          const next = prev.filter((id) => id !== forwardToDelete.id);
+      if (res.code !== 0) {
+        if (
+          res.transportError ||
+          res.msg === "该转发正在保存，请稍后重试" ||
+          res.msg === "转发不存在"
+        ) {
+          const removed = await confirmForwardRemoval(id);
 
-          saveOrder(FORWARD_ORDER_KEY, next);
+          if (!removed) {
+            toast.error("暂时无法确认删除结果，请刷新列表后再操作");
 
-          return next;
-        });
-        setSelectedIds((prev) => {
-          const next = new Set(prev);
-
-          next.delete(forwardToDelete.id);
-
-          return next;
-        });
-      } else {
-        // 删除失败，询问是否强制删除
-        const confirmed = window.confirm(
-          `常规删除失败：${res.msg || "删除失败"}\n\n是否需要强制删除？\n\n⚠️ 注意：强制删除不会去验证节点端是否已经删除对应的规则服务。`,
-        );
-
-        if (confirmed) {
-          const forceRes = await forceDeleteForward(forwardToDelete.id);
-
-          if (forceRes.code === 0) {
-            invalidatePageCache("admin-overview");
-            toast.success("强制删除成功");
-            setDeleteModalOpen(false);
-            setForwardToDelete(null);
-            setForwards((prev) =>
-              prev.filter((forward) => forward.id !== forwardToDelete.id),
-            );
-            setForwardOrder((prev) => {
-              const next = prev.filter((id) => id !== forwardToDelete.id);
-
-              saveOrder(FORWARD_ORDER_KEY, next);
-
-              return next;
-            });
-            setSelectedIds((prev) => {
-              const next = new Set(prev);
-
-              next.delete(forwardToDelete.id);
-
-              return next;
-            });
-          } else {
-            toast.error(forceRes.msg || "强制删除失败");
+            return;
           }
+          message = "已核对列表，转发已移除";
+        } else {
+          if (res.code === 401 || res.code === 403) {
+            toast.error(res.msg || "删除失败");
+
+            return;
+          }
+          const confirmed = window.confirm(
+            `常规删除失败：${res.msg || "删除失败"}\n\n是否需要强制删除？\n\n⚠️ 注意：强制删除不会去验证节点端是否已经删除对应的规则服务。`,
+          );
+
+          if (!confirmed) return;
+          const forceRes = await forceDeleteForward(id);
+
+          if (forceRes.code !== 0) {
+            toast.error(forceRes.msg || "强制删除失败");
+
+            return;
+          }
+          message = "强制删除成功";
         }
       }
+      invalidatePageCache("admin-overview");
+      toast.success(message);
+      setDeleteModalOpen(false);
+      setForwardToDelete(null);
+      setForwards((prev) => prev.filter((forward) => forward.id !== id));
+      setForwardOrder((prev) => {
+        const next = prev.filter((entry) => entry !== id);
+
+        saveOrder(FORWARD_ORDER_KEY, next);
+
+        return next;
+      });
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+
+        next.delete(id);
+
+        return next;
+      });
     } catch {
       toast.error("删除失败");
     } finally {
+      deletingRef.current = false;
       setDeleteLoading(false);
     }
   };

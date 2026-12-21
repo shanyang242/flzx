@@ -151,17 +151,25 @@ export const removeUserTunnel = (id: number) =>
 export const userTunnel = () =>
   Network.post<UserTunnelApiItem[]>("/tunnel/user/tunnel");
 
-// 转发CRUD操作 - 全部使用POST请求
+// Each user action gets its own key. A proxy replay keeps that key, even
+// when an automatic port was requested and no port is present in the body.
+const forwardWriteOptions = (timeout = 120_000) => ({
+  timeout,
+  idempotencyKey: Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+    n.toString(16).padStart(2, "0"),
+  ).join(""),
+});
+
 export const createForward = (data: ForwardMutationPayload) =>
-  Network.post("/forward/create", data, { timeout: 300 * 1000 });
+  Network.post("/forward/create", data, forwardWriteOptions(300_000));
 export const getForwardList = () =>
   Network.post<ForwardApiItem[]>("/forward/list");
 export const updateForward = (data: ForwardMutationPayload) =>
-  Network.post("/forward/update", data, { timeout: 120 * 1000 });
+  Network.post("/forward/update", data, forwardWriteOptions());
 export const deleteForward = (id: number) =>
-  Network.post("/forward/delete", { id }, { timeout: 120 * 1000 });
+  Network.post("/forward/delete", { id }, forwardWriteOptions());
 export const forceDeleteForward = (id: number) =>
-  Network.post("/forward/force-delete", { id }, { timeout: 120 * 1000 });
+  Network.post("/forward/force-delete", { id }, forwardWriteOptions());
 
 // 转发服务控制操作
 export const pauseForwardService = (forwardId: number) =>

@@ -125,6 +125,11 @@ jobs:
           fi
           echo "ok: /flow/test responded with test"
           docker exec flzx-backend-ci sh -c 'wget --no-verbose --tries=1 --spider http://localhost:6365/flow/test'
+          docker exec flzx-backend-ci wget -q --spider http://127.0.0.1:6365/flow/test
+          if docker exec flzx-backend-ci wget --no-verbose --tries=1 --spider http://127.0.0.1:1/flow/test; then
+            echo "health probe returned success for a closed port"
+            exit 1
+          fi
 
       - name: Build and check Nginx with the panel
         id: panel-frontend

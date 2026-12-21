@@ -79,7 +79,7 @@ func TestBrowserOrigins(t *testing.T) {
 				}
 				if method == http.MethodOptions {
 					r.Header.Set("Access-Control-Request-Method", "POST")
-					r.Header.Set("Access-Control-Request-Headers", "authorization, content-type")
+					r.Header.Set("Access-Control-Request-Headers", "authorization, content-type, idempotency-key")
 				}
 				rec := httptest.NewRecorder()
 				router.ServeHTTP(rec, r)
@@ -98,7 +98,8 @@ func TestBrowserOrigins(t *testing.T) {
 					t.Errorf("%s: allow=%q vary=%q", method, got, rec.Header().Get("Vary"))
 				}
 				if method == http.MethodOptions {
-					if rec.Code != http.StatusNoContent || tc.origin != "" && !strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "Authorization") {
+					allowed := rec.Header().Get("Access-Control-Allow-Headers")
+					if rec.Code != http.StatusNoContent || tc.origin != "" && (!strings.Contains(allowed, "Authorization") || !strings.Contains(allowed, "Idempotency-Key")) {
 						t.Errorf("preflight: %d %v", rec.Code, rec.Header())
 					}
 				} else if rec.Code != http.StatusOK {

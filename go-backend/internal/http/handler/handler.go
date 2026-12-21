@@ -47,6 +47,7 @@ type Handler struct {
 	wsServer  *ws.Server
 
 	quotaControlMu        sync.Mutex
+	forwardReplays        forwardReplayCache
 	forwardUpdates        sync.Map // forward ID -> struct{} while runtime changes can still roll back
 	forwardSaveVersion    atomic.Uint64
 	forwardPortMu         sync.Mutex
@@ -189,10 +190,10 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/tunnel/batch-delete", h.tunnelBatchDelete)
 	mux.HandleFunc("/api/v1/tunnel/batch-redeploy", h.tunnelBatchRedeploy)
 	mux.HandleFunc("/api/v1/forward/list", h.forwardList)
-	mux.HandleFunc("/api/v1/forward/create", h.forwardCreate)
-	mux.HandleFunc("/api/v1/forward/update", h.forwardUpdate)
-	mux.HandleFunc("/api/v1/forward/delete", h.forwardDelete)
-	mux.HandleFunc("/api/v1/forward/force-delete", h.forwardForceDelete)
+	mux.HandleFunc("/api/v1/forward/create", h.replayableForward(h.forwardCreate))
+	mux.HandleFunc("/api/v1/forward/update", h.replayableForward(h.forwardUpdate))
+	mux.HandleFunc("/api/v1/forward/delete", h.replayableForward(h.forwardDelete))
+	mux.HandleFunc("/api/v1/forward/force-delete", h.replayableForward(h.forwardForceDelete))
 	mux.HandleFunc("/api/v1/forward/pause", h.forwardPause)
 	mux.HandleFunc("/api/v1/forward/resume", h.forwardResume)
 	mux.HandleFunc("/api/v1/forward/reset-flow", h.forwardResetFlow)

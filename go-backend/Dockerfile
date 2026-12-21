@@ -18,8 +18,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} env ${TARGETARCH:+GOARCH=${TARGETARCH}
 
 FROM alpine:3.25
 WORKDIR /app
-# Preserve the GNU wget flags used by existing Compose health checks.
-RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata wget
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata
+COPY --chmod=755 go-backend/health-wget.sh /usr/local/bin/wget
 COPY --from=builder /out/paneld /app/paneld
 
 ENV SERVER_ADDR=:6365

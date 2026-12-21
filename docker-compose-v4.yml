@@ -29,7 +29,7 @@ services:
     stop_grace_period: 30s
     stop_signal: SIGTERM
     healthcheck:
-      test: ["CMD", "sh", "-c", "wget --no-verbose --tries=1 --spider http://localhost:6365/flow/test || exit 1"]
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:6365/flow/test"]
       interval: 30s
       timeout: 10s
       retries: 5

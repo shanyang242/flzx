@@ -22,6 +22,25 @@ export function isLostOrTimedOut(res: { code: number; msg: string }): boolean {
   );
 }
 
+// An interrupted delete can still be applying. Never turn a lost response
+// into a force-delete request or infer success from a failed list query.
+export async function confirmForwardRemoval(id: number): Promise<boolean> {
+  for (const wait of RETRY_DELAYS_MS) {
+    await sleep(wait);
+    const list = await getForwardList();
+
+    if (
+      list.code === 0 &&
+      Array.isArray(list.data) &&
+      !list.data.some((item) => item.id === id)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 // A timestamp also changes on rollback, sorting and pause. Confirm the actual
 // submitted values after node synchronization has finished.
 export async function forwardSavedDespiteDrop(
