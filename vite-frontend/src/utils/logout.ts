@@ -1,9 +1,13 @@
+import toast from "react-hot-toast";
+
+import Network from "@/api/network";
 import { clearSession } from "@/utils/session";
 
-/**
- * 安全退出登录函数
- * 清除登录相关数据
- */
-export const safeLogout = () => {
-  clearSession();
-};
+export async function safeLogout(all = false) {
+  const result = await Network.post(
+    all ? "/session/logout-all" : "/session/logout",
+  );
+
+  if (result.code === 0 || result.code === 401) clearSession(true);
+  else toast.error(result.msg || "退出失败，请重试");
+}

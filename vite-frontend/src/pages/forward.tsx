@@ -105,7 +105,7 @@ import {
   tunnelPortRanges,
 } from "@/pages/forward/port-ranges";
 import { saveOrder } from "@/utils/order-storage";
-import { JwtUtil } from "@/utils/jwt";
+import { getRoleId, getUserId } from "@/utils/session";
 import { ForwardFormModal } from "@/pages/forward/forward-form-modal";
 import {
   AddressListModal,
@@ -177,8 +177,8 @@ export default function ForwardPage({
   embedded?: boolean;
 } = {}) {
   const { t: tr } = useI18n();
-  const tokenUserId = JwtUtil.getUserIdFromToken();
-  const tokenRoleId = JwtUtil.getRoleIdFromToken();
+  const tokenUserId = getUserId();
+  const tokenRoleId = getRoleId();
   const isAdmin = tokenRoleId === 0;
   const [userQuota, setUserQuota] = useState<
     UserPackageApiData["userInfo"] | null
@@ -737,7 +737,7 @@ export default function ForwardPage({
   const applyForwardList = useCallback((items: Forward[]) => {
     setForwards(items);
 
-    const currentUserId = JwtUtil.getUserIdFromToken();
+    const currentUserId = getUserId();
     const { order, fromDatabase } = buildForwardOrder(items, currentUserId);
 
     setForwardOrder(order);

@@ -11,7 +11,13 @@ import { siteConfig } from "@/config/site";
 import { VersionFooter } from "@/components/version-footer";
 import { BrandLogo } from "@/components/brand-logo";
 import { useI18n } from "@/i18n";
-import { login, LoginData, checkCaptcha, getPublicConfigByName } from "@/api";
+import {
+  finishFactorLogin,
+  login,
+  LoginData,
+  checkCaptcha,
+  getPublicConfigByName,
+} from "@/api";
 import { writeLoginSession } from "@/utils/session";
 import { useWebViewMode } from "@/hooks/useWebViewMode";
 
@@ -28,6 +34,8 @@ export default function IndexPage() {
     password: "",
     captchaId: "",
   });
+  const [challenge, setChallenge] = useState("");
+  const [factor, setFactor] = useState("");
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [errors, setErrors] = useState<Partial<LoginForm>>({});
@@ -76,7 +84,15 @@ export default function IndexPage() {
         captchaId: finalCaptchaId,
       };
 
-      const response = await login(loginData);
+      const response = challenge
+        ? await finishFactorLogin(challenge, factor.trim())
+        : await login(loginData);
+
+      setShowCaptcha(false);
+      if (response.code === 410) {
+        setChallenge("");
+        setFactor("");
+      }
 
       if (response.code !== 0) {
         toast.error(response.msg || t("登录失败"));
@@ -87,6 +103,13 @@ export default function IndexPage() {
         return;
       }
 
+      if ("requireTotp" in response.data) {
+        setChallenge(response.data.challenge);
+        setForm((prev) => ({ ...prev, password: "", captchaId: "" }));
+        setFactor("");
+
+        return;
+      }
       // 检查是否需要强制修改密码
       if (response.data.requirePasswordChange) {
         writeLoginSession(response.data);
@@ -110,6 +133,17 @@ export default function IndexPage() {
   };
 
   const handleLogin = async () => {
+    if (challenge) {
+      if (!factor.trim()) {
+        toast.error("请输入动态验证码或恢复码");
+
+        return;
+      }
+      setLoading(true);
+      await performLogin();
+
+      return;
+    }
     if (!validateForm()) return;
 
     setLoading(true);
@@ -171,62 +205,85 @@ export default function IndexPage() {
             </CardHeader>
             <CardBody className="px-6 py-6">
               <div className="flex flex-col gap-4">
-                <Input
-                  autoComplete="username"
-                  classNames={{
-                    inputWrapper:
-                      "bg-background border border-input h-10 rounded-lg",
-                    input: "text-sm font-medium",
-                  }}
-                  errorMessage={errors.username}
-                  isDisabled={loading}
-                  isInvalid={!!errors.username}
-                  label={t("用户名")}
-                  placeholder={t("请输入用户名")}
-                  value={form.username}
-                  variant="bordered"
-                  onChange={(e) =>
-                    handleInputChange("username", e.target.value)
-                  }
-                  onKeyDown={handleKeyPress}
-                />
+                {challenge ? (
+                  <>
+                    <p className="text-sm text-default-500">
+                      输入验证器中的 6
+                      位动态验证码，或使用一个未用过的恢复码。请在 3
+                      分钟内完成。
+                    </p>
+                    <Input
+                      autoComplete="one-time-code"
+                      isDisabled={loading}
+                      label="动态验证码或恢复码"
+                      maxLength={40}
+                      value={factor}
+                      variant="bordered"
+                      onChange={(e) => setFactor(e.target.value)}
+                      onKeyDown={handleKeyPress}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Input
+                      autoComplete="username"
+                      classNames={{
+                        inputWrapper:
+                          "bg-background border border-input h-10 rounded-lg",
+                        input: "text-sm font-medium",
+                      }}
+                      errorMessage={errors.username}
+                      isDisabled={loading}
+                      isInvalid={!!errors.username}
+                      label={t("用户名")}
+                      placeholder={t("请输入用户名")}
+                      value={form.username}
+                      variant="bordered"
+                      onChange={(e) =>
+                        handleInputChange("username", e.target.value)
+                      }
+                      onKeyDown={handleKeyPress}
+                    />
 
-                <Input
-                  autoComplete="current-password"
-                  classNames={{
-                    inputWrapper:
-                      "bg-background border border-input h-10 rounded-lg",
-                    input: "text-sm font-medium",
-                  }}
-                  endContent={
-                    <button
-                      aria-label={showPassword ? t("隐藏密码") : t("显示密码")}
-                      className="text-default-400 transition-colors hover:text-foreground"
-                      tabIndex={-1}
-                      type="button"
-                      onClick={() => setShowPassword((v) => !v)}
-                    >
-                      {showPassword ? (
-                        <EyeOff className="h-4 w-4" />
-                      ) : (
-                        <Eye className="h-4 w-4" />
-                      )}
-                    </button>
-                  }
-                  errorMessage={errors.password}
-                  isDisabled={loading}
-                  isInvalid={!!errors.password}
-                  label={t("密码")}
-                  placeholder={t("请输入密码")}
-                  type={showPassword ? "text" : "password"}
-                  value={form.password}
-                  variant="bordered"
-                  onChange={(e) =>
-                    handleInputChange("password", e.target.value)
-                  }
-                  onKeyDown={handleKeyPress}
-                />
-
+                    <Input
+                      autoComplete="current-password"
+                      classNames={{
+                        inputWrapper:
+                          "bg-background border border-input h-10 rounded-lg",
+                        input: "text-sm font-medium",
+                      }}
+                      endContent={
+                        <button
+                          aria-label={
+                            showPassword ? t("隐藏密码") : t("显示密码")
+                          }
+                          className="text-default-400 transition-colors hover:text-foreground"
+                          tabIndex={-1}
+                          type="button"
+                          onClick={() => setShowPassword((v) => !v)}
+                        >
+                          {showPassword ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      }
+                      errorMessage={errors.password}
+                      isDisabled={loading}
+                      isInvalid={!!errors.password}
+                      label={t("密码")}
+                      placeholder={t("请输入密码")}
+                      type={showPassword ? "text" : "password"}
+                      value={form.password}
+                      variant="bordered"
+                      onChange={(e) =>
+                        handleInputChange("password", e.target.value)
+                      }
+                      onKeyDown={handleKeyPress}
+                    />
+                  </>
+                )}
                 <Button
                   className="mt-1 h-10 rounded-lg bg-primary text-primary-foreground font-medium"
                   disabled={loading}
@@ -237,8 +294,22 @@ export default function IndexPage() {
                     ? showCaptcha
                       ? t("验证中...")
                       : t("登录中...")
-                    : t("登录")}
+                    : challenge
+                      ? "验证并登录"
+                      : t("登录")}
                 </Button>
+                {challenge && (
+                  <Button
+                    isDisabled={loading}
+                    variant="light"
+                    onPress={() => {
+                      setChallenge("");
+                      setFactor("");
+                    }}
+                  >
+                    返回密码登录
+                  </Button>
+                )}
               </div>
             </CardBody>
           </Card>

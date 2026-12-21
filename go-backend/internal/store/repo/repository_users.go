@@ -80,6 +80,9 @@ func (r *Repository) UpdateUserNameAndPassword(userID int64, username, passwordH
 		if res.RowsAffected != 1 {
 			return ErrCredentialsChanged
 		}
+		if err := tx.Where("user_id = ?", userID).Delete(&model.BrowserSession{}).Error; err != nil {
+			return err
+		}
 		return tx.Model(&model.Forward{}).Where("user_id = ? AND user_name <> ?", userID, username).Update("user_name", username).Error
 	}); err != nil {
 		return err
@@ -347,6 +350,9 @@ func (r *Repository) UpdateUser(id int64, username, pwdHash string, expTime, flo
 		"status":          status,
 		"updated_time":    now,
 	}
+	if status != 1 {
+		updates["password_changed_at"] = nextCredentialVersion(now)
+	}
 	if pwdHash != "" {
 		updates["pwd"] = pwdHash
 		updates["password_changed_at"] = nextCredentialVersion(now)
@@ -354,6 +360,11 @@ func (r *Repository) UpdateUser(id int64, username, pwdHash string, expTime, flo
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Model(&model.User{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 			return err
+		}
+		if pwdHash != "" || status != 1 {
+			if err := tx.Where("user_id = ?", id).Delete(&model.BrowserSession{}).Error; err != nil {
+				return err
+			}
 		}
 		return tx.Model(&model.Forward{}).Where("user_id = ? AND user_name <> ?", id, username).Update("user_name", username).Error
 	})
@@ -398,6 +409,12 @@ func (r *Repository) DeleteUserCascade(id int64) ([]int64, error) {
 			return err
 		}
 		if err := tx.Where("user_id = ?", id).Delete(&model.StatisticsFlow{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", id).Delete(&model.BrowserSession{}).Error; err != nil {
+			return err
+		}
+		if err := deleteFactor(tx, id); err != nil {
 			return err
 		}
 		result := tx.Where("id = ? AND role_id <> 0", id).Delete(&model.User{})

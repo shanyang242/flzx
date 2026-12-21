@@ -5,7 +5,7 @@ import {
   isUnauthorizedError,
 } from "@/api/error-message";
 import { getPanelAddresses, isWebViewFunc } from "@/utils/panel";
-import { clearSession, getToken } from "@/utils/session";
+import { clearSession } from "@/utils/session";
 
 interface PanelAddress {
   name: string;
@@ -84,7 +84,6 @@ function isPasswordChangeRequired(response: ApiResponse<unknown>) {
 }
 
 function handlePasswordChangeRequired() {
-  localStorage.setItem("require_password_change", "true");
   if (window.location.pathname !== "/change-password") {
     window.location.href = "/change-password";
   }
@@ -103,8 +102,9 @@ const Network = {
     try {
       const response = await axios.post<ApiResponse<T>>(path, data, {
         timeout: options.timeout ?? 30000,
+        withCredentials: true,
         headers: {
-          Authorization: getToken(),
+          "X-FLZX-Browser": "1",
           "Content-Type": "application/json",
           ...(options.idempotencyKey && {
             "Idempotency-Key": options.idempotencyKey,
@@ -112,7 +112,7 @@ const Network = {
         },
       });
 
-      if (isTokenExpired(response.data)) {
+      if (path !== "/session/current" && isTokenExpired(response.data)) {
         handleTokenExpired();
       } else if (isPasswordChangeRequired(response.data)) {
         handlePasswordChangeRequired();

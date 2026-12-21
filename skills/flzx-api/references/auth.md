@@ -18,7 +18,9 @@ HTTP 继续使用原始 JWT 作为 `Authorization` 值。改密后，旧令牌�
 {"username":"用户提供的账号","password":"用户提供的密码","captchaId":"仅在需要时填写"}
 ```
 
-成功的 `data` 包含 `token`、`name`、`role_id`、`requirePasswordChange`。不要输出 `token`。如果 `requirePasswordChange` 为 `true`，后端会拦截除 `/api/v1/user/updatePassword` 之外的所有受保护接口（返回 `code: 403`），需先由用户提供新的非默认用户名与密码完成修改并重新登录。
+如果 `data.requireTotp` 为 `true`，当前只通过了密码校验。使用刚收到的 `challenge` 和用户本次提供的 6 位动态码或未使用的恢复码，在 180 秒内提交 `POST /api/v1/user/login/totp`，请求体为 `{"challenge":"本次验证标识","code":"本次验证码"}`。每次请求最多尝试 5 次。失效返回 `410`，请重新开始登录。需要验证码时等待用户输入，勿收集设置密钥、复制二维码或留存验证码。不要将第一步的成功响应当作已登录。
+
+脚本登录完成后的 `data` 包含 `token`、`name`、`role_id`、`requirePasswordChange`。不要输出 `token`。如果 `requirePasswordChange` 为 `true`，后端会拦截除 `/api/v1/user/updatePassword` 之外的所有受保护接口（返回 `code: 403`），需先由用户提供新的非默认用户名与密码完成修改并重新登录。
 
 `POST /api/v1/user/updatePassword` 要求全部填写：
 
@@ -31,6 +33,26 @@ HTTP 继续使用原始 JWT 作为 `Authorization` 值。改密后，旧令牌�
 `newPassword` 至少包含 6 个 Unicode 字符，UTF-8 编码不超过 72 字节，不能全是空白字符。原样提交密码，包括首尾空格。密码变更后重新登录，不继续沿用旧会话。
 
 新签发的令牌绑定登录时校验的凭据版本。改密后重新登录，旧令牌在 HTTP 和管理端 WebSocket 校验时失效。改密期间若另一请求先修改了凭据，可能返回业务码 `401` 或 `409`，不要自动重放改密请求。
+
+## 网页会话与个人设置
+
+- 脚本沿用原始 JWT，请勿添加网页专用请求头、Origin 或 Sec-Fetch-Site。升级后旧版 JWT 失效，新脚本令牌有效期为 7 天。登录保护适用于两种方式。
+- Web 端发送 `X-FLZX-Browser: 1`、浏览器生成的允许来源和 Cookie，使用 POST 请求。网页登录完成后只返回账号摘要及到期时间，服务端设置 `__Host-flzx` Cookie。会话最长 24 小时，管理员连续 30 分钟无交互即失效。网页 WebSocket 使用 `/system-info?type=0&session=1`。
+- 以下路径均在 `/api/v1/` 下，仅接受本人网页会话。强制改密期间仅开放会话摘要、活动、退出和改密。所有时间戳均为毫秒，`expiresIn` 为秒。
+
+| 路径 | 请求及用途 |
+|---|---|
+| `session/current`、`session/list` | `{}` 获取身份及设备。设备标识不能用来登录 |
+| `session/activity` | `{}` 仅用户交互时更新活动时间 |
+| `session/logout`、`session/logout-all` | `{}` 退出本机或全部网页设备 |
+| `session/revoke` | `{"deviceId":"列表中的设备标识"}`，仅限自己的设备 |
+| `totp/status` | `{}` 查询是否启用 |
+| `totp/begin` | `password` 必填，换机时还需 `code`。返回 5 分钟有效的 `challenge` 和供前端本地绘制二维码的 `uri` |
+| `totp/cancel` | `challenge`，作废本次绑定 |
+| `totp/confirm` | `challenge` 和新验证器的 `code`，成功后仅此一次返回 `recoveryCodes` |
+| `totp/disable` | `password` 和原动态码或恢复码 `code` |
+
+绑定、换机或关闭验证器会轮换本机 Cookie 并撤销其他设备和旧 JWT。Agent 的独立鉴权不变。
 
 ## 权限
 
@@ -88,6 +110,9 @@ if (!token) {
     username: process.env.FLZX_USERNAME,
     password: process.env.FLZX_PASSWORD,
   }, false);
+  if (session.requireTotp)
+    throw new Error("账号已启用动态验证码，请完成第二步登录并使用本次获取的 FLZX_TOKEN");
+  if (!session.token) throw new Error("登录未返回令牌");
   token = session.token;
 }
 

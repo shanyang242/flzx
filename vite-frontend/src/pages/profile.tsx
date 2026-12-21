@@ -4,12 +4,18 @@ import { useNavigate } from "react-router-dom";
 import {
   ChevronRight,
   KeyRound,
+  MonitorSmartphone,
+  ShieldCheck,
   LogOut,
   Settings,
   Users,
   type LucideIcon,
 } from "lucide-react";
 
+import LoginDevices from "./login-devices";
+import TotpSettings from "./totp-settings";
+
+import Network from "@/api/network";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import {
   Modal,
@@ -132,6 +138,19 @@ export default function ProfilePage() {
   const { t } = useI18n();
   const { isOpen, onOpen, onOpenChange } = useDisclosure();
   const [username, setUsername] = useState("");
+  const [showTotp, setShowTotp] = useState(false);
+  const [totp, setTotp] = useState<boolean | null>(null);
+
+  async function refreshFactor() {
+    const result = await Network.post<{ enabled: boolean }>("/totp/status");
+
+    if (result.code === 0) setTotp(result.data.enabled);
+    else toast.error(result.msg);
+  }
+  useEffect(() => {
+    void refreshFactor();
+  }, []);
+  const [showDevices, setShowDevices] = useState(false);
   const [passwordLoading, setPasswordLoading] = useState(false);
   const [passwordForm, setPasswordForm] = useState<PasswordForm>({
     newUsername: "",
@@ -249,6 +268,23 @@ export default function ProfilePage() {
 
   const securityItems: SecurityItem[] = [
     {
+      key: "totp",
+      label: t("动态验证码 (TOTP)"),
+      description: t("使用手机验证器保护登录"),
+      status: totp === null ? "刷新" : totp ? "已启用" : "未启用",
+      active: !!totp,
+      icon: ShieldCheck,
+      onPress: () => (totp === null ? void refreshFactor() : setShowTotp(true)),
+    },
+    {
+      key: "devices",
+      label: t("登录设备"),
+      description: t("查看最近活动，退出其他设备"),
+      status: "",
+      icon: MonitorSmartphone,
+      onPress: () => setShowDevices(true),
+    },
+    {
       key: "password",
       label: t("用户名与密码"),
       description: t("修改登录用的用户名和密码，改完需要重新登录"),
@@ -325,6 +361,15 @@ export default function ProfilePage() {
           versionClassName="mt-1 text-xs text-default-400"
         />
       )}
+
+      {showTotp && (
+        <TotpSettings
+          enabled={!!totp}
+          onChange={setTotp}
+          onClose={() => setShowTotp(false)}
+        />
+      )}
+      {showDevices && <LoginDevices onClose={() => setShowDevices(false)} />}
 
       {/* 修改密码弹窗 */}
       <Modal

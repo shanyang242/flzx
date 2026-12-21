@@ -3,7 +3,7 @@ import type { TunnelDiagnosisApiItem } from "@/api/types";
 import axios from "axios";
 
 import { IS_DEMO } from "@/demo";
-import { clearSession, getToken } from "@/utils/session";
+import { clearSession } from "@/utils/session";
 
 const DIAGNOSIS_STREAM_TIMEOUT_MS = 2 * 60 * 1000;
 
@@ -172,10 +172,11 @@ const runDiagnosisStream = async ({
   try {
     const response = await fetch(resolveApiPath(path), {
       method: "POST",
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         Accept: "application/x-ndjson, application/json",
-        Authorization: getToken() || "",
+        "X-FLZX-Browser": "1",
       },
       body: JSON.stringify(body),
       signal: mergedSignal,

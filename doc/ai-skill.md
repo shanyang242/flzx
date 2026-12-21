@@ -84,6 +84,10 @@ $env:FLZX_PASSWORD = 'your-password'
 
 ## API 约定
 
+脚本使用面板已有的接口和账号权限。网页登录使用服务端会话，不能从浏览器存储中复制令牌。脚本登录时不要附加浏览器的 Origin 或 Sec-Fetch-Site 请求头。升级后请重新获取 API 令牌。
+
+账号启用动态验证码后，密码校验通过时会返回 `requireTotp` 和 `challenge`。在 3 分钟内向 `/api/v1/user/login/totp` 提交本次 `challenge` 和用户提供的动态码或一次性恢复码 `code`，验证通过才会签发 JWT。请勿将二维码、设置密钥或恢复码保存在脚本中。
+
 管理接口使用 JSON POST，`Authorization` 直接放 JWT，不加 `Bearer`。响应 `code: 0` 才表示成功；批量操作还需要检查失败明细和节点警告。超时后先核对状态，避免重复创建或删除。
 
 用户权限和配额说明见 [用户与配额](./guide/users.md)；具体请求字段以技能包中的对应 API 参考为准。

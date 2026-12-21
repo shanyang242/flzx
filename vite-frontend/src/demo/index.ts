@@ -8,6 +8,7 @@ import axios from "axios";
 import toast from "react-hot-toast";
 
 import { t } from "@/i18n";
+import { writeLoginSession } from "@/utils/session";
 
 /**
  * The online demo (VITE_DEMO=true builds, published with the docs): the
@@ -28,34 +29,11 @@ type Fixtures = {
   admin: Record<string, Entry[]>;
 };
 
-// The panel reads the role and expiry from the JWT payload; the demo's
-// tokens carry them unsigned (nothing checks a signature here).
-const demoToken = (sub: number, roleId: number, user: string) =>
-  `demo.${btoa(JSON.stringify({ sub: String(sub), role_id: roleId, user, exp: 4102444800, iat: 1760000000 }))}.demo`;
-
-const SESSIONS: Record<DemoRole, Record<string, string>> = {
-  admin: {
-    token: demoToken(1, 0, "admin_user"),
-    role_id: "0",
-    name: "admin_user",
-    admin: "true",
-  },
-  user: {
-    token: demoToken(2, 1, "xiaoming"),
-    role_id: "1",
-    name: "xiaoming",
-    admin: "false",
-  },
-};
-
 export function getDemoRole(): DemoRole {
-  return localStorage.getItem("role_id") === "1" ? "user" : "admin";
+  return localStorage.getItem("flzx-demo-role") === "user" ? "user" : "admin";
 }
-
 export function switchDemoRole(role: DemoRole) {
-  for (const [k, v] of Object.entries(SESSIONS[role])) {
-    localStorage.setItem(k, v);
-  }
+  localStorage.setItem("flzx-demo-role", role);
   // Demo uses HashRouter: move to the role's home route and reload to reset caches.
   window.location.hash = "#/dashboard";
   window.location.reload();
@@ -180,6 +158,33 @@ async function answer(config: InternalAxiosRequestConfig) {
   const delta = Math.max(0, Date.now() - fixtures.recordedAt);
   const role = getDemoRole();
 
+  if (bare === "totp/status")
+    return {
+      code: 0,
+      msg: "操作成功",
+      data: { enabled: false },
+      ts: Date.now(),
+    };
+  if (bare.startsWith("totp/"))
+    return { code: -1, msg: "演示环境不绑定验证器", ts: Date.now() };
+  if (bare === "session/list")
+    return {
+      code: 0,
+      msg: "操作成功",
+      data: [
+        {
+          deviceId: "demo",
+          current: true,
+          agent: "Chrome Windows",
+          createdAt: Date.now(),
+          lastActive: Date.now(),
+          expiresAt: Date.now() + 86400000,
+        },
+      ],
+      ts: Date.now(),
+    };
+  if (bare.startsWith("session/"))
+    return { code: -1, msg: "演示环境不修改登录设备", ts: Date.now() };
   if (bare === "flow/statistics") {
     return {
       code: 0,
@@ -337,11 +342,17 @@ const demoAdapter: AxiosAdapter = async (config) => {
 /** Answers the API in the browser and signs in as the demo admin. */
 export function installDemo() {
   axios.defaults.adapter = demoAdapter;
-  if (!localStorage.getItem("token")?.startsWith("demo")) {
-    for (const [k, v] of Object.entries(SESSIONS.admin)) {
-      localStorage.setItem(k, v);
-    }
-  }
+  const admin = getDemoRole() === "admin";
+
+  writeLoginSession(
+    {
+      userId: admin ? 1 : 2,
+      role_id: admin ? 0 : 1,
+      name: admin ? "admin_user" : "xiaoming",
+      expiresAt: 4102444800000,
+    },
+    false,
+  );
 }
 
 /**

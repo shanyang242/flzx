@@ -1,94 +1,58 @@
 import { purgePrivateConfigCache } from "@/config/public-cache";
 import { clearPageCache } from "@/hooks/use-cached-state";
 
-export const SESSION_STORAGE_KEYS = {
-  token: "token",
-  roleId: "role_id",
-  name: "name",
-  admin: "admin",
-  requirePasswordChange: "require_password_change",
-} as const;
-
 export interface LoginSessionPayload {
-  token: string;
+  userId: number;
   role_id: number;
   name: string;
+  expiresAt: number;
   requirePasswordChange?: boolean;
 }
 
-const SESSION_EVENT_NAME = "sessionUpdated";
+export const SESSION_UPDATED_EVENT = "sessionUpdated";
+let current: LoginSessionPayload | null = null;
+const changes =
+  typeof BroadcastChannel === "undefined" ||
+  import.meta.env.VITE_DEMO === "true"
+    ? null
+    : new BroadcastChannel("flzx-session");
 
-const parseRoleId = (value: string | null): number | null => {
-  if (value === null) {
-    return null;
+if (changes) changes.onmessage = () => window.location.reload();
+
+export const getRoleId = () => current?.role_id ?? null;
+export const getUserId = () => current?.userId ?? null;
+export const getSessionName = () => current?.name ?? null;
+export const getAdminFlag = () => getRoleId() === 0;
+export const getRequirePasswordChange = () =>
+  Boolean(current?.requirePasswordChange);
+export const hasSession = () => current !== null;
+
+export function removeLegacySession() {
+  for (const key of [
+    "token",
+    "role_id",
+    "name",
+    "admin",
+    "require_password_change",
+  ]) {
+    localStorage.removeItem(key);
+    sessionStorage.removeItem(key);
   }
-
-  const roleId = Number.parseInt(value, 10);
-
-  return Number.isNaN(roleId) ? null : roleId;
-};
-
-export const getToken = (): string | null => {
-  return localStorage.getItem(SESSION_STORAGE_KEYS.token);
-};
-
-export const getRoleId = (): number | null => {
-  return parseRoleId(localStorage.getItem(SESSION_STORAGE_KEYS.roleId));
-};
-
-export const getSessionName = (): string | null => {
-  return localStorage.getItem(SESSION_STORAGE_KEYS.name);
-};
-
-export const getAdminFlag = (): boolean => {
-  const adminValue = localStorage.getItem(SESSION_STORAGE_KEYS.admin);
-
-  if (adminValue !== null) {
-    return adminValue === "true";
-  }
-
-  const roleId = getRoleId();
-  const isAdmin = roleId === 0;
-
-  if (roleId !== null) {
-    localStorage.setItem(SESSION_STORAGE_KEYS.admin, String(isAdmin));
-  }
-
-  return isAdmin;
-};
-
-export const getRequirePasswordChange = (): boolean => {
-  return (
-    localStorage.getItem(SESSION_STORAGE_KEYS.requirePasswordChange) === "true"
-  );
-};
-
-export const writeLoginSession = (payload: LoginSessionPayload): void => {
-  clearPageCache();
-  localStorage.setItem(SESSION_STORAGE_KEYS.token, payload.token);
-  localStorage.setItem(SESSION_STORAGE_KEYS.roleId, String(payload.role_id));
-  localStorage.setItem(SESSION_STORAGE_KEYS.name, payload.name);
-  localStorage.setItem(
-    SESSION_STORAGE_KEYS.admin,
-    String(payload.role_id === 0),
-  );
-  if (payload.requirePasswordChange) {
-    localStorage.setItem(SESSION_STORAGE_KEYS.requirePasswordChange, "true");
-  } else {
-    localStorage.removeItem(SESSION_STORAGE_KEYS.requirePasswordChange);
-  }
-  window.dispatchEvent(new Event(SESSION_EVENT_NAME));
-};
-
-export const clearSession = (): void => {
+}
+export function writeLoginSession(payload: LoginSessionPayload, notify = true) {
+  if (!payload.userId || !payload.expiresAt)
+    throw new Error("请升级主控后再登录");
   clearPageCache();
   purgePrivateConfigCache();
-  localStorage.removeItem(SESSION_STORAGE_KEYS.token);
-  localStorage.removeItem(SESSION_STORAGE_KEYS.roleId);
-  localStorage.removeItem(SESSION_STORAGE_KEYS.name);
-  localStorage.removeItem(SESSION_STORAGE_KEYS.admin);
-  localStorage.removeItem(SESSION_STORAGE_KEYS.requirePasswordChange);
-  window.dispatchEvent(new Event(SESSION_EVENT_NAME));
-};
+  current = payload;
+  window.dispatchEvent(new Event(SESSION_UPDATED_EVENT));
+  if (notify) changes?.postMessage("login");
+}
 
-export const SESSION_UPDATED_EVENT = SESSION_EVENT_NAME;
+export function clearSession(notify = false) {
+  clearPageCache();
+  purgePrivateConfigCache();
+  current = null;
+  window.dispatchEvent(new Event(SESSION_UPDATED_EVENT));
+  if (notify) changes?.postMessage("logout");
+}

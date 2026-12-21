@@ -8,8 +8,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// Only fresh installations and restarts of this schema are supported.
-const currentSchemaVersion = 11
+// Version 11 is the released 1.0.1 schema. Only additive auth tables are
+// migrated. An older binary must refuse the upgraded database.
+const currentSchemaVersion = 12
 
 var ErrIncompatibleSchema = errors.New("数据库版本不兼容，请指定新的空数据卷或使用本版备份，原数据已保留")
 
@@ -20,7 +21,17 @@ func initializeSchema(db *gorm.DB) error {
 			if err := tx.Take(&schema).Error; err != nil {
 				return err
 			}
-			if schema.Version != currentSchemaVersion {
+			if schema.Version == 11 {
+				m := tx.Migrator()
+				if !m.HasColumn(&model.User{}, "PasswordChangedAt") || !m.HasTable(&model.Forward{}) || m.HasTable(&model.BrowserSession{}) || m.HasTable(&model.TOTPFactor{}) || m.HasTable(&model.RecoveryCode{}) {
+					return ErrIncompatibleSchema
+				}
+				if err := tx.AutoMigrate(&model.BrowserSession{}, &model.TOTPFactor{}, &model.RecoveryCode{}); err != nil {
+					return err
+				}
+				return tx.Model(&model.SchemaVersion{}).Where("version = ?", 11).Update("version", currentSchemaVersion).Error
+			}
+			if schema.Version != currentSchemaVersion || !tx.Migrator().HasTable(&model.BrowserSession{}) || !tx.Migrator().HasTable(&model.TOTPFactor{}) || !tx.Migrator().HasTable(&model.RecoveryCode{}) {
 				return ErrIncompatibleSchema
 			}
 			return nil
@@ -35,6 +46,7 @@ func initializeSchema(db *gorm.DB) error {
 		}
 
 		if err := tx.AutoMigrate(
+			&model.BrowserSession{}, &model.TOTPFactor{}, &model.RecoveryCode{},
 			&model.User{},
 			&model.Forward{},
 			&model.ForwardPort{},

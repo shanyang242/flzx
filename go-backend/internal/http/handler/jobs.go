@@ -76,6 +76,10 @@ func (h *Handler) runResetAndExpiryJob(now time.Time) {
 		return
 	}
 
+	h.challenges.prune(now)
+	if err := h.repo.PruneBrowserSessions(now.UnixMilli()); err != nil {
+		log.Printf("session cleanup: %v", err)
+	}
 	h.resetMonthlyFlow(now)
 	h.pauseExpiredUsersForwards(now.UnixMilli())
 	h.retryPendingPauseForwards()

@@ -22,6 +22,7 @@ import (
 	"go-backend/internal/http/middleware"
 	"go-backend/internal/http/response"
 	"go-backend/internal/security"
+	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 	"go-backend/internal/ws"
 )
@@ -70,6 +71,8 @@ type Handler struct {
 	nodeOnlineRedeploying    map[int64]struct{}
 
 	loginLimiter       *loginRateLimiter
+	factorLimiter      *loginRateLimiter
+	challenges         factorChallenges
 	trustedProxies     []netip.Prefix
 	diagnosisLimiterMu sync.Mutex
 	diagnosisInFlight  map[int64]int
@@ -119,6 +122,7 @@ func New(repo *repo.Repository, jwtSecret string, trusted ...netip.Prefix) *Hand
 		nodeOnlineRedeployQueued: make(map[int64]struct{}),
 		nodeOnlineRedeploying:    make(map[int64]struct{}),
 		loginLimiter:             newLoginRateLimiter(),
+		factorLimiter:            newLoginRateLimiter(),
 		trustedProxies:           trusted,
 		diagnosisInFlight:        make(map[int64]int),
 	}
@@ -154,6 +158,13 @@ func (h *Handler) GetUserAuthState(userID int64) (*auth.UserAuthState, error) {
 
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/user/login", h.login)
+	mux.HandleFunc("/api/v1/user/login/totp", h.finishFactorLogin)
+	for _, action := range []string{"status", "begin", "confirm", "cancel", "disable"} {
+		mux.HandleFunc("/api/v1/totp/"+action, h.manageFactor)
+	}
+	for _, action := range []string{"current", "list", "activity", "logout", "logout-all", "revoke"} {
+		mux.HandleFunc("/api/v1/session/"+action, h.browserSession)
+	}
 	mux.HandleFunc("/api/v1/public/config/get", h.getPublicConfigByName)
 	mux.HandleFunc("/api/v1/config/get", h.getConfigByName)
 	mux.HandleFunc("/api/v1/config/list", h.getConfigs)
@@ -318,13 +329,7 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 		return
 	}
 	outcome = loginSucceeded
-	// Older profiles could store names too large for a JWT. Authenticate
-	// those accounts by ID and restrict the session to changing credentials.
-	tokenName := user.User
 	mustRename := !security.ValidUsername(user.User)
-	if mustRename {
-		tokenName = ""
-	}
 	requirePasswordChange := mustRename || user.MustChangePassword != 0 || (user.RoleID == 0 && (user.User == "admin_user" || req.Password == "admin_user"))
 	if requirePasswordChange && user.MustChangePassword == 0 {
 		if err := h.repo.RequirePasswordChangeAtVersion(user.ID, user.PasswordChangedAt); err != nil {
@@ -337,6 +342,40 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 		}
 	}
 
+	w.Header().Set("Cache-Control", "no-store")
+	factor, err := h.repo.GetTOTP(user.ID)
+	if err != nil {
+		writeInternalError(w, "user/login:factor", err)
+		return
+	}
+	if factor != nil {
+		// A successful password check alone never creates a session.
+		challenge := h.challenges.issue(factorChallenge{uid: user.ID, version: user.PasswordChangedAt, browser: isBrowser(r), expires: time.Now().Add(3 * time.Minute)})
+		if challenge == "" {
+			response.WriteJSON(w, response.Err(429, "验证请求过多，请稍后重试"))
+			return
+		}
+		response.WriteJSON(w, response.OK(map[string]any{"requireTotp": true, "challenge": challenge, "expiresIn": 180}))
+		return
+	}
+	h.issueLogin(w, r, user, requirePasswordChange)
+}
+
+func (h *Handler) issueLogin(w http.ResponseWriter, r *http.Request, user *model.User, requirePasswordChange bool) {
+	tokenName := user.User
+	if !security.ValidUsername(tokenName) {
+		tokenName = ""
+	}
+	if isBrowser(r) {
+		h.loginBrowser(w, r, user.ID, user.RoleID, user.User, user.PasswordChangedAt, requirePasswordChange)
+		return
+	}
+	// Native fetch clients also send Sec-Fetch-Mode. Only browser-origin
+	// requests must use the cookie login route instead of receiving an API JWT.
+	if r.Header.Get("Sec-Fetch-Site") != "" || r.Header.Get("Origin") != "" {
+		response.WriteJSON(w, response.Err(403, "请刷新页面后重新登录"))
+		return
+	}
 	token, err := auth.GenerateSessionToken(user.ID, tokenName, user.RoleID, h.jwtSecret, user.PasswordChangedAt)
 	if err != nil {
 		writeInternalError(w, "user/login:token", err)
@@ -793,6 +832,10 @@ func (h *Handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.wsServer.CloseRevoked(userID)
+	if claims.SessionHash != "" {
+		setBrowserCookie(w, "", -1)
+	}
 	response.WriteJSON(w, response.OKEmpty())
 }
 

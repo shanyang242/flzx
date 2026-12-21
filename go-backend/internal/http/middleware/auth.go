@@ -16,12 +16,22 @@ const ClaimsContextKey contextKey = "claims"
 
 type AuthOptions struct {
 	JWTSecret        string
+	BrowserClaims    func(string) (auth.Claims, bool)
 	GetUserAuthState func(userID int64) (*auth.UserAuthState, error)
 }
 
 func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			browser := r.Header.Get(auth.BrowserHeader) == "1"
+			if browser {
+				// CORS validates the actual origin before this middleware.
+				if r.Method != http.MethodPost || r.Header.Get("Origin") == "" || r.Header.Get("Authorization") != "" {
+					response.WriteJSONStatus(w, http.StatusForbidden, response.Err(403, "请从面板页面发起请求"))
+					return
+				}
+				w.Header().Set("Cache-Control", "no-store")
+			}
 			if shouldSkip(r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
@@ -33,7 +43,7 @@ func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 			}
 
 			token := strings.TrimSpace(r.Header.Get("Authorization"))
-			if token == "" {
+			if token == "" && !browser {
 				if allowsOptionalAuth(r.URL.Path) {
 					next.ServeHTTP(w, r)
 					return
@@ -42,7 +52,13 @@ func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 				return
 			}
 
-			claims, ok := auth.ValidateToken(token, opts.JWTSecret)
+			var claims auth.Claims
+			var ok bool
+			if browser && opts.BrowserClaims != nil {
+				claims, ok = opts.BrowserClaims(auth.CookieDigest(r, opts.JWTSecret))
+			} else if !browser {
+				claims, ok = auth.ValidateToken(token, opts.JWTSecret)
+			}
 			if !ok {
 				if allowsOptionalAuth(r.URL.Path) {
 					next.ServeHTTP(w, r)
@@ -90,7 +106,9 @@ func JWT(opts AuthOptions) func(http.Handler) http.Handler {
 
 func allowsNonAdmin(path string) bool {
 	switch path {
-	case "/api/v1/config/get",
+	case "/api/v1/totp/status", "/api/v1/totp/begin", "/api/v1/totp/confirm", "/api/v1/totp/cancel", "/api/v1/totp/disable",
+		"/api/v1/session/current", "/api/v1/session/list", "/api/v1/session/activity", "/api/v1/session/revoke", "/api/v1/session/logout", "/api/v1/session/logout-all",
+		"/api/v1/config/get",
 		"/api/v1/user/updatePassword",
 		"/api/v1/user/package",
 		"/api/v1/tunnel/user/tunnel",
@@ -116,7 +134,7 @@ func allowsNonAdmin(path string) bool {
 }
 
 func allowsDuringPasswordChange(path string) bool {
-	return path == "/api/v1/user/updatePassword"
+	return path == "/api/v1/user/updatePassword" || path == "/api/v1/session/current" || path == "/api/v1/session/logout" || path == "/api/v1/session/activity"
 }
 
 func allowsOptionalAuth(path string) bool {
@@ -131,7 +149,7 @@ func shouldSkip(path string) bool {
 		return true
 	case path == "/api/v1/config/get":
 		return false
-	case path == "/api/v1/user/login":
+	case path == "/api/v1/user/login" || path == "/api/v1/user/login/totp":
 		return true
 	case path == "/api/v1/public/config/get":
 		return true

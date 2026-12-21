@@ -18,6 +18,9 @@ const (
 )
 
 type Claims struct {
+	// SessionHash is populated only by server-side browser authentication.
+	SessionHash       string `json:"-"`
+	Audience          string `json:"aud"`
 	Sub               string `json:"sub"`
 	Iat               int64  `json:"iat"`
 	IatMs             int64  `json:"iat_ms"`
@@ -56,6 +59,7 @@ func GenerateSessionToken(userID int64, username string, roleID int, secret stri
 func generateTokenAt(userID int64, username string, roleID int, secret string, now time.Time, version *int64) (string, error) {
 	header := tokenHeader{Alg: algorithm, Typ: "JWT"}
 	claims := Claims{
+		Audience:          "flzx-api-v2",
 		Sub:               strconv.FormatInt(userID, 10),
 		Iat:               now.Unix(),
 		IatMs:             now.UnixMilli(),
@@ -116,7 +120,7 @@ func ParseClaims(token, secret string) (Claims, error) {
 		return Claims{}, err
 	}
 
-	if claims.Exp <= time.Now().Unix() {
+	if claims.Audience != "flzx-api-v2" || claims.Exp <= time.Now().Unix() {
 		return Claims{}, errors.New("token expired")
 	}
 

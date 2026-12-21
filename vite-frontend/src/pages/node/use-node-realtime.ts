@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import axios from "axios";
 
 import { IS_DEMO, startDemoRealtime } from "@/demo";
-import { getToken, SESSION_UPDATED_EVENT } from "@/utils/session";
+import { hasSession, SESSION_UPDATED_EVENT } from "@/utils/session";
 
 export interface NodeRealtimeMessage {
   id?: string | number;
@@ -44,7 +44,7 @@ const getRealtimeWsUrl = (): string => {
 
   return (
     baseUrl.replace(/^http/, "ws").replace(/\/api\/v1\/$/, "") +
-    "/system-info?type=0"
+    "/system-info?type=0&session=1"
   );
 };
 
@@ -70,7 +70,7 @@ const handlers = new Set<(messages: NodeRealtimeMessage[]) => void>();
 
 let socket: WebSocket | null = null;
 let socketUrl = "";
-let socketToken = "";
+
 let attempts = 0;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let lingerTimer: ReturnType<typeof setTimeout> | null = null;
@@ -119,7 +119,7 @@ function closeSocket() {
   queue = [];
   attempts = 0;
   socketUrl = "";
-  socketToken = "";
+
   if (socket) {
     socket.onopen = null;
     socket.onmessage = null;
@@ -142,19 +142,8 @@ function closeSocket() {
 }
 
 function handleSessionUpdated() {
-  const token = getToken() || "";
-
-  if (!token) {
-    closeSocket();
-
-    return;
-  }
-  if (socket && socketToken !== token) {
-    closeSocket();
-    if (handlers.size > 0) {
-      openSocket();
-    }
-  }
+  closeSocket();
+  if (hasSession() && handlers.size > 0) openSocket();
 }
 
 if (typeof window !== "undefined") {
@@ -163,16 +152,14 @@ if (typeof window !== "undefined") {
 
 function openSocket() {
   const url = getRealtimeWsUrl();
-  const token = getToken() || "";
 
-  if (!token) {
+  if (!hasSession()) {
     closeSocket();
 
     return;
   }
 
-  // Another login (a new token) must not keep the old stream.
-  if (socket && (socketUrl !== url || socketToken !== token)) closeSocket();
+  if (socket && socketUrl !== url) closeSocket();
   if (
     socket &&
     (socket.readyState === WebSocket.OPEN ||
@@ -203,16 +190,8 @@ function openSocket() {
   }
   socket = ws;
   socketUrl = url;
-  socketToken = token;
 
   ws.onopen = () => {
-    try {
-      ws.send(JSON.stringify({ type: "auth", token }));
-    } catch {
-      ws.close();
-
-      return;
-    }
     attempts = 0;
     quietTimer = clearTimer(quietTimer);
     setState({

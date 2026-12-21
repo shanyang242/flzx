@@ -110,12 +110,10 @@ for (const r of ADMIN_PAGES) await visit("admin", r);
 
 // Switch to normal user demo session (xiaoming) and verify user portal pages.
 await evaluate(`(() => {
-  const payload = btoa(JSON.stringify({ sub: "2", role_id: 1, user: "xiaoming", exp: 4102444800, iat: 1760000000 }));
-  localStorage.setItem("token", "demo." + payload + ".demo");
-  localStorage.setItem("role_id", "1");
-  localStorage.setItem("name", "xiaoming");
-  localStorage.setItem("admin", "false");
+  localStorage.setItem("flzx-demo-role","user");
 })()`);
+await page("Page.reload");
+await sleep(SETTLE_MS);
 for (const r of USER_PAGES) await visit("user", r);
 
 for (const n of notes) console.log(`note  ${n}`);

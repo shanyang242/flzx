@@ -237,6 +237,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handleAdmin(w, r, userID, claims)
 			return
 		}
+		if query.Get("session") == "1" || len(r.CookiesNamed(auth.BrowserCookie)) > 0 {
+			if r.Header.Get("Origin") != "" && s.repo != nil {
+				claims, ok := s.repo.BrowserClaims(auth.CookieDigest(r, s.jwtSecret))
+				id, err := strconv.ParseInt(claims.Sub, 10, 64)
+				if ok && err == nil && claims.RoleID == 0 && s.validateAdminSession(id, claims) {
+					s.handleAdmin(w, r, id, claims)
+					return
+				}
+			}
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
 		s.handleAdminWithMessageAuth(w, r)
 		return
 	}
@@ -721,6 +733,10 @@ func (s *Server) broadcastToRealtime(message string) {
 		if c == nil || c.conn == nil || c.conn.conn == nil {
 			continue
 		}
+		if c.claims.SessionHash != "" && !s.validateAdminSession(c.userID, c.claims) {
+			_ = c.conn.conn.Close()
+			continue
+		}
 		err := writeWSMessage(c.conn, websocket.TextMessage, []byte(message))
 		if err != nil {
 			log.Printf("websocket broadcast failed: %v", err)
@@ -747,12 +763,42 @@ func decryptNodePayload(payload []byte, crypto *security.AESCrypto, secret strin
 	return string(plain), true
 }
 
+// CloseRevoked checks just this account, without holding the connection lock
+// across database access. A revoked device must not wait for the next ping.
+func (s *Server) CloseRevoked(id int64) {
+	if s == nil {
+		return
+	}
+	s.mu.RLock()
+	var sessions []*adminSession
+	for c := range s.admins {
+		if c.userID == id {
+			sessions = append(sessions, c)
+		}
+	}
+	s.mu.RUnlock()
+	for _, c := range sessions {
+		if !s.validateAdminSession(id, c.claims) {
+			_ = c.conn.conn.Close()
+		}
+	}
+}
+
 func (s *Server) validateAdminSession(userID int64, claims auth.Claims) bool {
 	if s == nil {
 		return false
 	}
 	if claims.Exp <= time.Now().Unix() {
 		return false
+	}
+	if claims.SessionHash != "" {
+		if s.repo == nil {
+			return false
+		}
+		current, ok := s.repo.BrowserClaims(claims.SessionHash)
+		if !ok || current.Sub != claims.Sub || current.RoleID != 0 {
+			return false
+		}
 	}
 	if s.getUserAuthState == nil {
 		return true

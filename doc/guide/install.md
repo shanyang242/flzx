@@ -6,10 +6,10 @@
 
 准备 Linux AMD64 或 ARM64 服务器，安装 Docker 和 Docker Compose 插件。首次部署使用空数据卷。面板和 Agent 选用同一发布版本。
 
-在首次登录面板前，请先准备以下任意一种安全访问方式：
+网页使用 Secure、HttpOnly、SameSite=Strict 会话 Cookie，正式环境请使用同站 HTTPS 入口。前端和后端需同时升级。反代需保留 Cookie、Set-Cookie 和 X-FLZX-Browser 请求头。浏览器访问普通 HTTP 私网地址时无法可靠保存 Secure Cookie。
 
 - **正式入口（推荐）**：已解析的域名、有效 TLS 证书与反向代理（如 Nginx、Caddy），用于同时承载浏览器 HTTPS 访问与节点 WSS 连接。
-- **临时受限入口**：尚未配置域名时，仅通过 SSH 本地端口转发或私网/VPN 访问本机回环端口完成首次初始化，不要通过公网明文 `http://` 提交初始凭据。
+- **临时受限入口**：尚未配置域名时，通过 SSH 隧道访问浏览器信任的本地回环地址，或使用私网 HTTPS 入口完成首次初始化，不要通过公网明文 `http://` 提交初始凭据。
 
 ## 2. 下载配置与端口约束
 

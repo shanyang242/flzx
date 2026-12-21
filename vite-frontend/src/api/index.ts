@@ -38,12 +38,11 @@ export interface LoginData {
   captchaId: string;
 }
 
-export interface LoginResponse {
-  token: string;
-  role_id: number;
-  name: string;
-  requirePasswordChange?: boolean;
-}
+export type LoginResponse =
+  | import("@/utils/session").LoginSessionPayload
+  | { requireTotp: true; challenge: string; expiresIn: number };
+export const finishFactorLogin = (challenge: string, code: string) =>
+  Network.post<LoginResponse>("/user/login/totp", { challenge, code });
 
 export const login = (data: LoginData) =>
   Network.post<LoginResponse>("/user/login", data);

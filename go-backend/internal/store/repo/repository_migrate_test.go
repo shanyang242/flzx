@@ -126,6 +126,7 @@ func TestOpenCreatesOnlyCoreSQLiteTables(t *testing.T) {
 	}
 
 	want := []string{
+		"browser_session",
 		"chain_tunnel",
 		"counter_epoch",
 		"counter_stream",
@@ -137,8 +138,10 @@ func TestOpenCreatesOnlyCoreSQLiteTables(t *testing.T) {
 		"node_uninstall",
 		"pending_forward_cleanup",
 		"pending_kernel_settlement",
+		"recovery_code",
 		"schema_version",
 		"statistics_flow",
+		"totp_factor",
 		"tunnel",
 		"user",
 		"user_tunnel",
@@ -206,5 +209,55 @@ func TestGetUsedPortsOnNodeAsMapIncludesForwardPorts(t *testing.T) {
 	}
 	if !used[44322] {
 		t.Fatalf("expected port 44322 to be marked used, map=%v", used)
+	}
+}
+
+func TestUpgradeV11WithBusinessRowsAndRevokedSessions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade.db")
+	r, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	db := r.DB()
+	if err := db.Create(&model.Forward{UserID: 1, UserName: "tester", Name: "saved", TunnelID: 3, RemoteAddr: "192.0.2.1:80", CreatedTime: 1, UpdatedTime: 1, Status: 1, RawInFlow: 42, InFlow: 84}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrator().DropTable(&model.RecoveryCode{}, &model.TOTPFactor{}, &model.BrowserSession{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("UPDATE schema_version SET version=11").Error; err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	r, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var f model.Forward
+	if err := r.DB().First(&f).Error; err != nil || f.Name != "saved" || f.InFlow != 84 || f.RawInFlow != 42 {
+		t.Fatal("forward or accounting data changed")
+	}
+	for _, table := range []any{&model.TOTPFactor{}, &model.RecoveryCode{}, &model.BrowserSession{}} {
+		if !r.DB().Migrator().HasTable(table) {
+			t.Fatalf("missing %T", table)
+		}
+	}
+	if err := r.DB().Create(&model.BrowserSession{Hash: "revoked", DeviceID: "test", UserID: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := r.RevokeBrowserSession(1, "revoked", "", false); err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+	r, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	var count int64
+	if err := r.DB().Model(&model.BrowserSession{}).Count(&count).Error; err != nil || count != 0 {
+		t.Fatal("revoked session survived restart")
 	}
 }
