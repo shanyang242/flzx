@@ -29,10 +29,22 @@ func initializeSchema(db *gorm.DB) error {
 				if err := tx.AutoMigrate(&model.BrowserSession{}, &model.TOTPFactor{}, &model.RecoveryCode{}); err != nil {
 					return err
 				}
-				return tx.Model(&model.SchemaVersion{}).Where("version = ?", 11).Update("version", currentSchemaVersion).Error
+				if err := tx.Model(&model.SchemaVersion{}).Where("version = ?", 11).Update("version", currentSchemaVersion).Error; err != nil {
+					return err
+				}
+				schema.Version = currentSchemaVersion
 			}
 			if schema.Version != currentSchemaVersion || !tx.Migrator().HasTable(&model.BrowserSession{}) || !tx.Migrator().HasTable(&model.TOTPFactor{}) || !tx.Migrator().HasTable(&model.RecoveryCode{}) {
 				return ErrIncompatibleSchema
+			}
+			// These independent tables do not change the v12 session or business
+			// schema. A 1.0.2 rollback can ignore them. Never rebuild existing tables.
+			for _, table := range []any{&model.LoginEvent{}} {
+				if !tx.Migrator().HasTable(table) {
+					if err := tx.Migrator().CreateTable(table); err != nil {
+						return err
+					}
+				}
 			}
 			return nil
 		}
@@ -46,6 +58,7 @@ func initializeSchema(db *gorm.DB) error {
 		}
 
 		if err := tx.AutoMigrate(
+			&model.LoginEvent{},
 			&model.BrowserSession{}, &model.TOTPFactor{}, &model.RecoveryCode{},
 			&model.User{},
 			&model.Forward{},

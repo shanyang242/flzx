@@ -25,19 +25,30 @@ func (r *Repository) GetTOTP(id int64) (*model.TOTPFactor, error) {
 // The write, not the preceding code comparison, decides which concurrent
 // attempt can consume this time step or recovery code.
 func (r *Repository) UseTOTPStep(f *model.TOTPFactor, step int64) bool {
-	if r.ensureReady() != nil || f == nil {
-		return false
+	used, _ := r.ConsumeTOTPStep(f, step)
+	return used
+}
+func (r *Repository) ConsumeTOTPStep(f *model.TOTPFactor, step int64) (bool, error) {
+	if err := r.ensureReady(); err != nil {
+		return false, err
+	}
+	if f == nil {
+		return false, nil
 	}
 	q := r.db.Model(&model.TOTPFactor{}).Where("user_id = ? AND encrypted_secret = ? AND last_step < ?", f.UserID, f.EncryptedSecret, step).Update("last_step", step)
-	return q.Error == nil && q.RowsAffected == 1
+	return q.Error == nil && q.RowsAffected == 1, q.Error
 }
 
 func (r *Repository) UseRecovery(id int64, digest string) bool {
-	if r.ensureReady() != nil {
-		return false
+	used, _ := r.ConsumeRecovery(id, digest)
+	return used
+}
+func (r *Repository) ConsumeRecovery(id int64, digest string) (bool, error) {
+	if err := r.ensureReady(); err != nil {
+		return false, err
 	}
 	q := r.db.Where("user_id = ? AND digest = ?", id, digest).Delete(&model.RecoveryCode{})
-	return q.Error == nil && q.RowsAffected == 1
+	return q.Error == nil && q.RowsAffected == 1, q.Error
 }
 
 func deleteFactor(tx *gorm.DB, id int64) error {

@@ -17,6 +17,11 @@ func liveSessions(tx *gorm.DB, now int64) *gorm.DB {
 }
 
 func (r *Repository) CreateBrowserSession(s *model.BrowserSession, oldHash string) error {
+	return r.CreateLoginSession(s, oldHash, nil)
+}
+
+// A failed transaction must not leave either a session or a success event.
+func (r *Repository) CreateLoginSession(s *model.BrowserSession, oldHash string, event *model.LoginEvent) error {
 	if err := r.ensureReady(); err != nil {
 		return err
 	}
@@ -33,7 +38,13 @@ func (r *Repository) CreateBrowserSession(s *model.BrowserSession, oldHash strin
 				return err
 			}
 		}
-		return tx.Create(s).Error
+		if err := tx.Create(s).Error; err != nil {
+			return err
+		}
+		if event != nil {
+			return tx.Create(event).Error
+		}
+		return nil
 	})
 }
 

@@ -266,6 +266,31 @@ export const getFlowStatistics = () =>
   Network.post<StatisticsFlowApiItem[]>("/flow/statistics");
 
 // 网站配置相关接口
+export interface LoginStatsQuery {
+  from?: number;
+  to?: number;
+  ip?: string;
+  result?: string;
+  page?: number;
+}
+export interface LoginStatsReport {
+  rows: Array<{
+    ip: string;
+    success: number;
+    failure: number;
+    limited: number;
+    captcha: number;
+    expired: number;
+    system: number;
+    lastAt: number;
+  }>;
+  from: number;
+  to: number;
+  hasMore: boolean;
+}
+export const getLoginStats = (filter: LoginStatsQuery) =>
+  Network.post<LoginStatsReport>("/login/stats", filter);
+
 export const getConfigs = () =>
   Network.post<Record<string, string>>("/config/list");
 export const getConfigByName = (name: string) =>

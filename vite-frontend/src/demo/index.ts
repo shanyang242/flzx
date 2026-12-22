@@ -158,6 +158,47 @@ async function answer(config: InternalAxiosRequestConfig) {
   const delta = Math.max(0, Date.now() - fixtures.recordedAt);
   const role = getDemoRole();
 
+  if (bare === "login/stats") {
+    if (role !== "admin")
+      return { code: 403, msg: "仅限管理员", ts: Date.now() };
+    const q = JSON.parse(key || "{}");
+    const now = Date.now();
+    const sample = {
+      ip: "192.0.2.8",
+      success: 3,
+      failure: 1,
+      limited: 0,
+      captcha: 0,
+      expired: 0,
+      system: 0,
+      lastAt: now - 120000,
+    };
+    const rows =
+      (!q.ip || q.ip === sample.ip) &&
+      (!q.result || ["success", "failure"].includes(q.result)) &&
+      (!q.from || q.from <= sample.lastAt) &&
+      (!q.to || q.to >= sample.lastAt)
+        ? [
+            {
+              ...sample,
+              success: q.result === "failure" ? 0 : 3,
+              failure: q.result === "success" ? 0 : 1,
+            },
+          ]
+        : [];
+
+    return {
+      code: 0,
+      msg: "操作成功",
+      data: {
+        from: q.from || now - 86400000,
+        to: q.to || now,
+        hasMore: false,
+        rows,
+      },
+      ts: now,
+    };
+  }
   if (bare === "totp/status")
     return {
       code: 0,

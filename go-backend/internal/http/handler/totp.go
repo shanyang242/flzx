@@ -93,19 +93,26 @@ type factorRequest struct {
 }
 
 func (h *Handler) checkFactor(f *model.TOTPFactor, code string) bool {
+	ok, _ := h.verifyLoginFactor(f, code)
+	return ok
+}
+func (h *Handler) verifyLoginFactor(f *model.TOTPFactor, code string) (bool, error) {
 	code = strings.TrimSpace(code)
 	if f == nil || len(code) > 64 {
-		return false
+		return false, nil
 	}
 	if len(code) > 6 {
-		return h.repo.UseRecovery(f.UserID, security.RecoveryDigest(code))
+		return h.repo.ConsumeRecovery(f.UserID, security.RecoveryDigest(code))
 	}
 	secret, err := security.OpenFactor(h.jwtSecret, f.UserID, f.EncryptedSecret)
 	if err != nil {
-		return false
+		return false, err
 	}
 	step, ok := security.TOTPStep(secret, code, time.Now())
-	return ok && h.repo.UseTOTPStep(f, step)
+	if !ok {
+		return false, nil
+	}
+	return h.repo.ConsumeTOTPStep(f, step)
 }
 
 func badFactor(w http.ResponseWriter) {
@@ -122,13 +129,21 @@ func (h *Handler) finishFactorLogin(w http.ResponseWriter, r *http.Request) {
 		expiredChallenge(w)
 		return
 	}
+	attempt := h.newLoginAttempt(r, "totp")
+	defer h.finishLogin(attempt, r)
+	if len(strings.TrimSpace(req.Code)) > 6 {
+		attempt.Method = "recovery"
+	}
 	t, ok := h.challenges.attempt(req.Challenge, "")
 	if !ok {
+		attempt.result("expired", "challenge")
 		expiredChallenge(w)
 		return
 	}
-	finish, ok := h.factorLimiter.reserve(clientIPFromRequest(r, h.trustedProxies...), strconv.FormatInt(t.uid, 10))
+	attempt.UserID = t.uid
+	finish, ok := h.factorLimiter.reserve(attempt.IP, strconv.FormatInt(t.uid, 10))
 	if !ok {
+		attempt.result("limited", "rate")
 		response.WriteJSON(w, response.Err(429, "尝试次数过多，请稍后重试"))
 		return
 	}
@@ -136,20 +151,33 @@ func (h *Handler) finishFactorLogin(w http.ResponseWriter, r *http.Request) {
 	defer func() { finish(outcome) }()
 	user, err := h.repo.GetUserByID(t.uid)
 	if err != nil || user == nil || user.Status != 1 || user.PasswordChangedAt != t.version {
+		if err == nil {
+			attempt.result("expired", "changed")
+		}
 		expiredChallenge(w)
 		return
 	}
+	attempt.identify(user.ID, user.RoleID, user.User)
 	f, err := h.repo.GetTOTP(t.uid)
-	if err != nil || !h.checkFactor(f, req.Code) {
+	if err != nil || f == nil {
+		expiredChallenge(w)
+		return
+	}
+	valid, err := h.verifyLoginFactor(f, req.Code)
+	if err != nil || !valid {
+		if err == nil {
+			attempt.result("failure", attempt.Method)
+		}
 		badFactor(w)
 		return
 	}
 	if !h.challenges.consume(req.Challenge, "") {
+		attempt.result("expired", "consumed")
 		expiredChallenge(w)
 		return
 	}
 	outcome = loginSucceeded
-	h.loginBrowser(w, r, user.ID, user.RoleID, user.User, user.PasswordChangedAt, user.MustChangePassword != 0)
+	h.loginBrowser(w, r, user.ID, user.RoleID, user.User, user.PasswordChangedAt, user.MustChangePassword != 0, attempt)
 }
 
 func (h *Handler) manageFactor(w http.ResponseWriter, r *http.Request) {

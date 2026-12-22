@@ -77,6 +77,9 @@ func (h *Handler) runResetAndExpiryJob(now time.Time) {
 	}
 
 	h.challenges.prune(now)
+	if err := h.repo.PruneLoginEvents(now); err != nil {
+		log.Printf("login event cleanup: %v", err)
+	}
 	if err := h.repo.PruneBrowserSessions(now.UnixMilli()); err != nil {
 		log.Printf("session cleanup: %v", err)
 	}

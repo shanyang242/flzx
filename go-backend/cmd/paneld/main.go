@@ -19,6 +19,12 @@ import (
 
 func main() {
 	cfg := config.FromEnv()
+	if len(os.Args) > 1 && os.Args[1] == "login-stats" {
+		if err := loginStats(cfg.DBPath, os.Args[2:], os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	generated, err := config.EnsureJWTSecret(&cfg)
 	if err != nil {
 		log.Fatalf("JWT_SECRET is empty and no secret could be stored: %v", err)

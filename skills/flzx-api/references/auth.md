@@ -53,6 +53,10 @@
 
 绑定、换机或关闭验证器会轮换本机 Cookie 并撤销其他设备的会话。Agent 的独立鉴权不变。
 
+## 登录 IP 统计
+
+管理员使用网页会话提交 `POST /api/v1/login/stats`。请求体 `{}` 默认最近 24 小时。可选 `from` 和 `to` 为 Unix 毫秒，最多 30 天，`ip` 为精确的 IPv4 或 IPv6，`result` 可选 success、failure、limited、captcha、expired、system，`page` 从 1 开始，每页 100 个 IP。返回 `from`、`to`、`hasMore` 和 `rows`，每行有 `ip`、以上六类次数、`lastAt` 毫秒时间。筛选结果后只汇总匹配的事件。登录成功以网页会话落库为准，等待 TOTP 不计数。
+
 ## 权限
 
 - 管理员：登录返回 `role_id: 0`。

@@ -32,6 +32,7 @@ import {
   ConfigTopNav,
   Field,
 } from "@/pages/config/section";
+import { LoginStatsCard } from "@/pages/config/login-stats";
 import { isAdmin } from "@/utils/auth";
 import { PUBLIC_BRAND_CONFIG_KEYS } from "@/config/public-cache";
 import { configCache, updateSiteConfig } from "@/config/site";
@@ -181,6 +182,7 @@ const isSectionKey = (v: string | null): v is SectionKey =>
 // drawn by their own components, by the label they show.
 const SEARCH_EXTRA: Array<[SectionKey, string, string?]> = [
   ["appearance", "主题", "配色、浅色 / 深色"],
+  ["security", "登录 IP 统计", "来源 IP、成功和失败次数"],
 ];
 
 // 每个分组包含的配置项，用于判断分组是否有未保存的修改
@@ -1057,6 +1059,7 @@ export default function ConfigPage() {
               </Button>
             </Field>
           </ConfigCard>
+          {isAdmin() && <LoginStatsCard />}
         </ConfigCardGrid>
       </ConfigSection>
     </div>

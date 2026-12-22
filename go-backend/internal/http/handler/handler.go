@@ -156,6 +156,7 @@ func (h *Handler) GetUserAuthState(userID int64) (*auth.UserAuthState, error) {
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("/api/v1/login/stats", h.loginStats)
 	mux.HandleFunc("/api/v1/user/login", h.login)
 	mux.HandleFunc("/api/v1/user/login/totp", h.finishFactorLogin)
 	for _, action := range []string{"status", "begin", "confirm", "cancel", "disable"} {
@@ -254,8 +255,11 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 		response.WriteJSON(w, response.ErrDefault("用户名过长，请联系管理员"))
 		return
 	}
-	finish, ok := h.loginLimiter.reserve(clientIPFromRequest(r, h.trustedProxies...), req.Username)
+	attempt := h.newLoginAttempt(r, "password")
+	defer h.finishLogin(attempt, r)
+	finish, ok := h.loginLimiter.reserve(attempt.IP, req.Username)
 	if !ok {
+		attempt.result("limited", "rate")
 		response.WriteJSON(w, response.Err(429, "登录请求过多，请稍后再试"))
 		return
 	}
@@ -274,6 +278,7 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 		captchaID := strings.TrimSpace(req.CaptchaID)
 		if captchaID == "" {
 			outcome = loginFailed
+			attempt.result("captcha", "captcha")
 			response.WriteJSON(w, response.ErrDefault("验证码校验失败"))
 			return
 		}
@@ -289,6 +294,7 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 				return
 			}
 			outcome = loginFailed
+			attempt.result("captcha", "captcha")
 			response.WriteJSON(w, response.ErrDefault("验证码校验失败"))
 			return
 		}
@@ -300,12 +306,15 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 		return
 	}
 	if user == nil {
+		attempt.result("failure", "password")
 		security.DummyVerifyPassword(req.Password)
 		outcome = loginFailed
 		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
 		return
 	}
+	attempt.identify(user.ID, user.RoleID, user.User)
 	if !verify(user.Pwd, req.Password) {
+		attempt.result("failure", "password")
 		outcome = loginFailed
 		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
 		return
@@ -317,12 +326,14 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 		return
 	}
 	if current == nil || current.PasswordChangedAt != user.PasswordChangedAt || current.Pwd != user.Pwd || current.User != user.User || current.RoleID != user.RoleID {
+		attempt.result("failure", "changed")
 		outcome = loginFailed
 		response.WriteJSON(w, response.ErrDefault("账号或密码错误"))
 		return
 	}
 	user = current
 	if user.Status != 1 {
+		attempt.result("failure", "disabled")
 		outcome = loginFailed
 		response.WriteJSON(w, response.ErrDefault("账号被停用"))
 		return
@@ -351,13 +362,15 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 		// A successful password check alone never creates a session.
 		challenge := h.challenges.issue(factorChallenge{uid: user.ID, version: user.PasswordChangedAt, expires: time.Now().Add(3 * time.Minute)})
 		if challenge == "" {
+			attempt.result("limited", "challenge_limit")
 			response.WriteJSON(w, response.Err(429, "验证请求过多，请稍后重试"))
 			return
 		}
+		attempt.Result = "" // pending, no final outcome yet
 		response.WriteJSON(w, response.OK(map[string]any{"requireTotp": true, "challenge": challenge, "expiresIn": 180}))
 		return
 	}
-	h.loginBrowser(w, r, user.ID, user.RoleID, user.User, user.PasswordChangedAt, requirePasswordChange)
+	h.loginBrowser(w, r, user.ID, user.RoleID, user.User, user.PasswordChangedAt, requirePasswordChange, attempt)
 }
 
 func (h *Handler) getConfigByName(w http.ResponseWriter, r *http.Request) {

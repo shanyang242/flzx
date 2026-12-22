@@ -31,15 +31,19 @@ func browserInfo(uid int64, role int, name string, required bool, expires int64)
 	return map[string]any{"userId": uid, "role_id": role, "name": name, "requirePasswordChange": required, "expiresAt": expires}
 }
 
-func (h *Handler) loginBrowser(w http.ResponseWriter, r *http.Request, uid int64, role int, name string, version int64, required bool) {
+func (h *Handler) loginBrowser(w http.ResponseWriter, r *http.Request, uid int64, role int, name string, version int64, required bool, attempt *loginAttempt) {
 	token := auth.OpaqueID()
 	now := time.Now()
 	old := auth.CookieDigest(r, h.jwtSecret)
 	s := model.BrowserSession{Hash: auth.SessionDigest(token, h.jwtSecret), DeviceID: auth.OpaqueID(), UserID: uid, RoleID: role, Version: version, Agent: truncateRunes(r.UserAgent(), 240), CreatedAtMs: now.UnixMilli(), ActiveAtMs: now.UnixMilli(), ExpiresAtMs: now.Add(auth.BrowserLifetime).UnixMilli()}
-	if err := h.repo.CreateBrowserSession(&s, old); err != nil {
+	success := attempt.LoginEvent
+	success.At, success.Result, success.Reason = now.UnixMilli(), "success", "session"
+	if err := h.repo.CreateLoginSession(&s, old, &success); err != nil {
+		attempt.result("system", "session_write")
 		response.WriteJSON(w, response.ErrDefault("登录状态已变化，请重新登录"))
 		return
 	}
+	attempt.LoginEvent = success
 	setBrowserCookie(w, token, int(auth.BrowserLifetime.Seconds()))
 	response.WriteJSON(w, response.OK(browserInfo(uid, role, name, required, s.ExpiresAtMs)))
 }
