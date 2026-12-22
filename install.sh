@@ -633,10 +633,33 @@ install_agent() {
   local was_active=0
   local had_marker=0
   [[ -e "$INSTALL_DIR/.uninstalled" ]] && had_marker=1
+  # Only a first migration creates these directories. A failed attempt must
+  # not shadow changes the previous Agent makes before the next upgrade.
+  local state_dir
+  local -a missing_state_dirs=()
+  for state_dir in "$INSTALL_DIR/realm-state" "$INSTALL_DIR/meter-state"; do
+    if [[ ! -e "$state_dir" && ! -L "$state_dir" ]]; then
+      missing_state_dirs+=("$state_dir")
+    fi
+  done
+
   rollback_install() {
     rm -f "$tmp_binary"
-    stop_agent_service >/dev/null 2>&1 || true
-    local failed=0
+    if ! stop_agent_service >/dev/null 2>&1 && agent_service_is_active; then
+      echo "⚠️ 无法停止新服务，请检查运行状态和 $INSTALL_DIR 中的备份。" >&2
+      return 1
+    fi
+    local failed=0 quarantine=""
+    # Rename whole directories under a private root-owned parent. Never
+    # traverse a service account's files or discard pre-existing state.
+    for state_dir in "${missing_state_dirs[@]}"; do
+      [[ -e "$state_dir" || -L "$state_dir" ]] || continue
+      if [[ -z "$quarantine" ]]; then
+        quarantine=$(mktemp -d "$INSTALL_DIR/.failed-migration.XXXXXX") || { failed=1; break; }
+        echo "⚠️ 本次失败迁移的状态保留在 $quarantine" >&2
+      fi
+      mv "$state_dir" "$quarantine/" || failed=1
+    done
     if [[ $had_marker -eq 0 ]]; then rm -f "$INSTALL_DIR/.uninstalled" || failed=1; fi
     if [[ $has_backup_binary -eq 1 ]]; then
       mv -f "$backup_binary" "$target_binary" || failed=1
