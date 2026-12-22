@@ -31,7 +31,12 @@ type counterStore interface {
 	removeTables() error
 }
 
-func (*nftCounters) available() error { return nftAvailable() }
+func (n *nftCounters) available() error {
+	if n.stateErr != nil {
+		return n.stateErr
+	}
+	return nftAvailable()
+}
 
 var service controller
 

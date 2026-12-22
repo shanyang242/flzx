@@ -191,10 +191,11 @@ jobs:
           CGO_ENABLED=0 go build -o docker/flzx-agent-amd64 .
           docker build --pull -t flzx-agent-ci ./docker
           docker run --rm --network none --entrypoint /bin/sh flzx-agent-ci -ec '
-            /sbin/tini --version
+            for role in flzx-agent flzx-realm flzx-meter; do test "$(id -u "$role")" -ne 0; done
             nft --version
             /usr/local/share/flzx-agent/realm -v
             test -x /usr/local/bin/flzx-agent
             sh -n /usr/local/bin/flzx-agent-entrypoint
           '
+          sh docker/check-isolation.sh flzx-agent-ci
           bash ../.github/scripts/scan-image.sh docker:flzx-agent-ci linux/amd64

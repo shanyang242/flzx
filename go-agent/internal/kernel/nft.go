@@ -203,18 +203,35 @@ type nftCounters struct {
 	mu        sync.Mutex
 	statePath string
 	state     nftState
+	stateErr  error
+	dirty     bool
 	lastErr   string
 }
 
 func newNftCounters(baseDir string) *nftCounters {
 	n := &nftCounters{statePath: filepath.Join(baseDir, "nft.json")}
-	if b, err := os.ReadFile(n.statePath); err == nil {
-		var state nftState
-		if json.Unmarshal(b, &state) == nil {
-			n.state = state
-		}
+	b, err := os.ReadFile(n.statePath)
+	if err == nil {
+		err = json.Unmarshal(b, &n.state)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		n.stateErr = fmt.Errorf("无法读取计费周期，拒绝重建计数: %w", err)
 	}
 	return n
+}
+
+// A failed state write must not make the next unchanged apply look
+// successful. Keep the in-memory epoch and retry it before any new sync.
+func (n *nftCounters) saveEpoch() error {
+	b, err := json.Marshal(n.state)
+	if err == nil {
+		err = writeFileAtomic(n.statePath, b, 0600)
+	}
+	n.dirty = err != nil
+	if err != nil {
+		return fmt.Errorf("保存计费周期失败: %w", err)
+	}
+	return nil
 }
 
 // tableExists checks live nftables output using plain text rather than JSON:
@@ -251,7 +268,10 @@ func (n *nftCounters) removeTables() error {
 		}
 	}
 	n.state = nftState{}
-	_ = os.Remove(n.statePath)
+	n.dirty = false
+	if err := os.Remove(n.statePath); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	return nil
 }
 
@@ -269,6 +289,14 @@ func (n *nftCounters) sync(ports []Port) ([]Counter, string, error) {
 func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSyncResult, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.stateErr != nil {
+		return nftSyncResult{}, n.stateErr
+	}
+	if n.dirty {
+		if err := n.saveEpoch(); err != nil {
+			return nftSyncResult{}, err
+		}
+	}
 	if err := nftAvailable(); err != nil {
 		n.lastErr = nftUnavailableText(err)
 		if errors.Is(err, errNftDenied) {
@@ -404,8 +432,8 @@ func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSync
 		}
 	}
 	n.state = nftState{Signature: sig, Epoch: nextEpoch, RuleEpochs: nextRuleEpochs}
-	if b, err := json.Marshal(n.state); err == nil {
-		_ = writeFileAtomic(n.statePath, b, 0o600)
+	if err := n.saveEpoch(); err != nil {
+		return nftSyncResult{}, err
 	}
 	return nftSyncResult{
 		flushed:      flushed,
@@ -418,6 +446,12 @@ func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSync
 func (n *nftCounters) read() ([]Counter, string, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.stateErr != nil {
+		return nil, "", n.stateErr
+	}
+	if n.dirty {
+		return nil, "", errors.New("计费周期尚未持久化")
+	}
 	if err := nftAvailable(); err != nil {
 		return nil, "", errors.New(nftUnavailableText(err))
 	}

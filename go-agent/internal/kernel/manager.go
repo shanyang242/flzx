@@ -66,7 +66,8 @@ func NewManager(baseDir string) *Manager {
 	return &Manager{
 		baseDir:   baseDir,
 		instances: make(map[string]*instance),
-		nft:       local, meter: local,
+		nft:       local,
+		meter:     local,
 	}
 }
 
@@ -103,7 +104,7 @@ func (m *Manager) restore() {
 	}
 }
 
-func (m *Manager) persist() {
+func (m *Manager) persist() error {
 	m.mu.Lock()
 	reqs := make([]ApplyRequest, 0, len(m.instances))
 	for _, inst := range m.instances {
@@ -117,12 +118,12 @@ func (m *Manager) persist() {
 	sort.Slice(reqs, func(i, j int) bool { return reqs[i].Type < reqs[j].Type })
 	b, err := json.Marshal(reqs)
 	if err != nil {
-		return
+		return err
 	}
-	if err := os.MkdirAll(m.baseDir, 0o700); err != nil {
-		return
+	if err = os.MkdirAll(m.baseDir, 0700); err != nil {
+		return err
 	}
-	_ = writeFileAtomic(m.statePath(), b, 0o600)
+	return writeFileAtomic(m.statePath(), b, 0o600)
 }
 
 func (m *Manager) allPorts() []Port {
@@ -289,7 +290,10 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 		}
 	}
 
-	m.persist()
+	if err := m.persist(); err != nil && failure == nil {
+		failure = fmt.Errorf("保存节点规则失败: %w", err)
+		m.setErr(inst, failure)
+	}
 	st := m.state(req.Type, false)
 	st.FlushedCounters = syncRes.flushed
 	st.FlushedEpoch = syncRes.flushedEpoch
@@ -428,9 +432,9 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 		if _, ok := adapters[kernelType]; ok {
 			_ = os.RemoveAll(filepath.Join(m.baseDir, kernelType))
 		}
-		m.persist()
+		persistErr := m.persist()
 		m.syncNft(false)
-		return m.state(kernelType, false), nil
+		return m.state(kernelType, false), persistErr
 	}
 	if inst == nil {
 		return State{Type: kernelType}, fmt.Errorf("内核 %s 未部署", kernelType)
@@ -462,8 +466,8 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 	default:
 		return State{}, fmt.Errorf("未知操作: %s", action)
 	}
-	m.persist()
-	return m.state(kernelType, false), nil
+	err := m.persist()
+	return m.state(kernelType, false), err
 }
 
 func (m *Manager) state(kernelType string, withLogs bool) State {
