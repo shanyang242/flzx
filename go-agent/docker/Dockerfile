@@ -7,7 +7,8 @@ ARG VERSION=dev
 ARG REALM_VERSION=2.9.6
 
 RUN apk upgrade --no-cache \
-  && apk add --no-cache ca-certificates tzdata nftables tini \
+  && apk add --no-cache ca-certificates tzdata nftables \
+  && for role in flzx-agent flzx-realm flzx-meter; do addgroup -S "$role" && adduser -S -D -H -G "$role" -s /sbin/nologin "$role" || exit 1; done \
   && apk add --no-cache --virtual .fetch-deps curl \
   && case "${TARGETARCH}" in \
        amd64) REALM_ARCH="x86_64-unknown-linux-musl"; REALM_SHA256="b1cc335547bea8bb2a88178bef12ec7f2363e36200e7ea1d4e1e67627929bf65" ;; \
@@ -32,4 +33,4 @@ ENV FLZX_AGENT_CONTAINER=1 \
 
 VOLUME /etc/flzx-agent
 WORKDIR /etc/flzx-agent
-ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/flzx-agent-entrypoint"]
+ENTRYPOINT ["/usr/local/bin/flzx-agent-entrypoint"]

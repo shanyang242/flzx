@@ -7,11 +7,14 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"sync/atomic"
 	"syscall"
 
 	"flzx-agent/internal/agent"
 	"flzx-agent/internal/kernel"
 )
+
+var stopping atomic.Bool
 
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lshortfile | log.Lmicroseconds)
@@ -19,6 +22,7 @@ func main() {
 	var printVersion bool
 	flag.BoolVar(&printVersion, "V", false, "print version")
 	checkConfig := flag.String("check-config", "", "validate a config file and exit without starting services")
+	role := flag.String("role", "", "internal service role")
 	flag.Parse()
 
 	if printVersion {
@@ -38,6 +42,11 @@ func main() {
 	if err := disableCoreDumps(); err != nil {
 		fmt.Printf("⚠️ 关闭 core dump 失败: %v\n", err)
 	}
+	if done, err := startService(*role); err != nil {
+		log.Fatal("节点权限隔离启动失败: ", err)
+	} else if done {
+		return
+	}
 	if removed, freed := removeCoreDumps("."); removed > 0 {
 		fmt.Printf("🧹 已清理 %d 个 core dump 文件，释放 %.1f MB\n", removed, float64(freed)/(1<<20))
 	}
@@ -47,11 +56,12 @@ func main() {
 		idleAfterUninstall()
 	}
 
-	if err := ApplyEnvConfig("config.json"); err != nil {
-		fmt.Printf("❌ 写入环境变量配置失败: %v\n", err)
-		os.Exit(1)
+	if agent.ServiceStateDir == "" {
+		if err := ApplyEnvConfig("config.json"); err != nil {
+			fmt.Printf("❌ 写入环境变量配置失败: %v\n", err)
+			os.Exit(1)
+		}
 	}
-
 	config, err := LoadConfig("config.json")
 	if err != nil {
 		fmt.Printf("❌ 配置加载失败: %v\n", err)
@@ -68,12 +78,13 @@ func main() {
 	fullVersion := fmt.Sprintf("%s (%s/%s)", version, distro, runtime.GOARCH)
 
 	reporter := agent.StartWebSocketReporter(config.Addr, config.Secret, fullVersion)
-	go kernel.Default().Restore()
+	go kernel.Active().Restore()
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
 
+	stopping.Store(true)
 	reporter.Stop()
-	kernel.Default().Shutdown()
+	kernel.Active().Shutdown()
 }

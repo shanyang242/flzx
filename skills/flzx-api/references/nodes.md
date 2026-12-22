@@ -39,7 +39,7 @@
 
 返回的命令含节点密钥，只有用户要求获取或部署时才展示/使用，不写入技能、日志或版本控制。生成命令不等于授权远程执行它。
 
-当前发布支持 Linux AMD64、ARM64。脚本安装使用 systemd 或 OpenRC，并在 `/etc/flzx-agent/kernels/realm/bin/` 预装经 SHA256 校验的 `realm`；Docker 镜像同样内置 `realm` 与 `nftables`。节点流量由 `nftables`（`inet flzx_kernel` 表）统计，异常原因通过列表中的 `nftError` 字段展示。
+当前发布支持 Linux AMD64、ARM64。脚本安装使用 systemd 或 OpenRC，并在 `/etc/flzx-agent/bin/` 预装经 SHA256 校验的 `realm`；Docker 镜像同样内置 `realm` 与 `nftables`。节点流量由 `nftables`（`inet flzx_kernel` 表）统计，异常原因通过列表中的 `nftError` 字段展示。
 
 安装命令将面板地址规范为 HTTPS，并校验域名、IPv6 和端口。脚本在停服前用校验过摘要的新版程序检查配置。Docker 显式重装时会解除当前数据卷的卸载标记。
 
@@ -47,7 +47,7 @@
 
 批量删除每次最多提交 100 个 `ids`，重复项也计入请求上限，同一节点只处理一次。先全局去重再分批，保持各批的 `uninstall` 选择一致。分别检查 `deleted`、`failed`、`uninstalled`、`pending`、`unsupported` 和 `warnings`。请求中断时停止后续操作并复查节点列表。
 
-默认只删除面板记录；`uninstall: true` 还会尝试卸载服务器上的 agent、停止 `realm`、清理 `inet flzx_kernel` 表并删除 `/etc/flzx-agent`。先确认服务器是否被隧道使用，并使用用户指定的删除方式。
+默认只删除面板记录；`uninstall: true` 还会尝试卸载服务器上的 agent、停止 `realm`、清理 `inet flzx_kernel` 表。隔离版 Agent 写入停用标记，最后由宿主机管理员卸载并删除 `/etc/flzx-agent`。先确认服务器是否被隧道使用，并使用用户指定的删除方式。
 
 删除会在卸载前检查最后一个转发入口和未结算回执。收到拒绝时，先为受影响规则增加可用入口或迁移规则，并等待回执处理完成。
 

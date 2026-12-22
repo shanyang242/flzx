@@ -13,9 +13,17 @@ agent 安装在实际承载转发的服务器上，负责连接面板、执行�
 
 ## 脚本安装
 
-使用 Release 中的 `install.sh`。脚本安装纯 Go 编写的 `flzx-agent`（无 UPX 加壳）到 `/etc/flzx-agent`，服务名为 `flzx-agent`，并在 `/etc/flzx-agent/kernels/realm/bin/` 预装经 SHA256 校验的 `realm` 二进制。支持 systemd；Alpine 使用 OpenRC，并由脚本准备 Bash、curl 和 CA 证书等运行依赖。卸载时会完整停止 `realm`、清理 `inet flzx_kernel` nftables 表、服务文件与 `/etc/flzx-agent` 目录。
+使用 Release 中的 `install.sh`。脚本安装纯 Go 编写的 `flzx-agent`（无 UPX 加壳）到 `/etc/flzx-agent`，服务名为 `flzx-agent`，并在 `/etc/flzx-agent/bin/` 预装经 SHA256 校验的 `realm` 二进制。支持 systemd；Alpine 使用 OpenRC，并由脚本准备 Bash、curl 和 CA 证书等运行依赖。卸载时会完整停止 `realm`、清理 `inet flzx_kernel` nftables 表、服务文件与 `/etc/flzx-agent` 目录。
 
-安装或重装时，直接运行该节点在面板中生成的命令。脚本先校验程序摘要和配置，再替换程序。若新服务启动失败，会尝试恢复原程序、配置和服务文件。手动运行脚本时可选择安装或卸载。
+安装或重装时，直接运行该节点在面板中生成的命令。脚本先校验程序摘要和配置，再替换程序。若新服务启动失败，会尝试恢复原程序、配置和服务文件。在已验证摘要的新版脚本中选 **4. 保留配置升级** 沿用节点地址与密钥。先备份节点目录、服务文件和日志覆盖配置，逐台维护，重启会断开现有连接。首次启动从旧 kernels 目录复制上次规则和计费周期。回退须停服并恢复同一份备份，核对主控计费基线后再开放流量。
+
+### 运行权限
+
+新版需要完整安装脚本或新版镜像，不能只替换 Agent。启动程序仅在准备目录和切换身份时需要 root，建立主控连接之前会检查三个专用账户与能力集。flzx-agent 只读节点配置，flzx-realm 管理规则和 Realm，flzx-meter 独占 NET_ADMIN。计费通道只接受固定操作、端口和协议。缺少必要权限会拒绝启动或报统计异常。默认使用高端口，未授予绑定低端口的额外能力。
+
+在隔离测试机用 `ps -eo user,pid,comm,args | grep '[f]lzx-agent'` 检查身份，逐个检查 `/proc/<PID>/status` 的 Uid、CapEff、CapPrm、NoNewPrivs。仅计费进程的 CapEff 应为 0000000000001000。用 `sudo -u flzx-realm test ! -r /etc/flzx-agent/config.json` 核对密钥隔离。用 `journalctl -u flzx-agent -n 80` 检查日志，原有 journal 或 null 设置和 systemd 的覆盖文件保留。
+
+从面板卸载会标记停用、停止转发并请求清理计费表。最后由宿主机管理员运行脚本选 **2. 卸载**，或移除容器与不再需要的卷，删除残留密钥。
 
 查看服务：
 
@@ -36,7 +44,7 @@ rc-service flzx-agent status
 
 ## Realm 启动检查
 
-Agent 下载 Realm 时检查压缩包，启动和重启前还会核对对应版本和架构的可执行文件 SHA-256 摘要。旧数据卷中的文件若校验失败，请保留日志，核对版本，并从对应的可信发布包恢复文件。启用 Realm 时必须提供一份非空的 `config.toml`，缺失配置时不会沿用旧文件启动。
+安装时检查 Realm 压缩包，启动和重启前还会核对对应版本和架构的可执行文件 SHA-256 摘要。旧数据卷中的文件若校验失败，请保留日志，核对版本，并从对应的可信发布包恢复文件。启用 Realm 时必须提供一份非空的 `config.toml`，缺失配置时不会沿用旧文件启动。
 
 ## 迁移与计费确认
 

@@ -557,10 +557,10 @@ export default function NodePage({
 
       if (res.code === 0) {
         if (res.data?.uninstall === "done") {
-          toast.success("已删除，服务器上的 agent 正在卸载");
+          toast.success("已删除并请求停用，隔离版节点请在宿主机完成卸载");
         } else if (res.data?.uninstall === "pending") {
           toast.success(
-            "已删除。服务器当前离线，agent 会在下次连接面板时自动卸载",
+            "已删除。离线节点会在下次连接时处理停用请求",
             { duration: 6000 },
           );
         } else {
@@ -830,9 +830,9 @@ export default function NodePage({
         const parts = [`已删除 ${r.deleted} 个服务器`];
 
         if (r.failed) parts.push(`${r.failed} 个删除失败`);
-        if (r.uninstalled) parts.push(`${r.uninstalled} 个正在卸载 agent`);
+        if (r.uninstalled) parts.push(`${r.uninstalled} 个已请求停用`);
         if (r.pending)
-          parts.push(`${r.pending} 个离线，将在下次连接面板时卸载`);
+          parts.push(`${r.pending} 个离线，将在下次连接面板时停用`);
         const notify = r.failed ? toast.error : toast.success;
 
         notify(parts.join("，"), { duration: 6000 });

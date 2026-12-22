@@ -30,12 +30,14 @@ type instance struct {
 // are serialized by applyMu (downloads can take minutes); mu guards the maps
 // so Status stays responsive meanwhile.
 type Manager struct {
-	baseDir string
+	baseDir     string
+	pinnedRealm string
 
 	applyMu            sync.Mutex
 	mu                 sync.Mutex
 	instances          map[string]*instance
 	nft                *nftCounters
+	meter              counterStore
 	lastNftErr         string
 	nftSyncPending     bool
 	nftSnapshotPending bool
@@ -60,10 +62,11 @@ func Default() *Manager {
 }
 
 func NewManager(baseDir string) *Manager {
+	local := newNftCounters(baseDir)
 	return &Manager{
 		baseDir:   baseDir,
 		instances: make(map[string]*instance),
-		nft:       newNftCounters(baseDir),
+		nft:       local, meter: local,
 	}
 }
 
@@ -138,7 +141,7 @@ func (m *Manager) syncNft(snapshotCounters bool) nftSyncResult {
 	m.mu.Lock()
 	needSnapshot := snapshotCounters || m.nftSnapshotPending
 	m.mu.Unlock()
-	res, err := m.nft.syncDetailed(m.allPorts(), needSnapshot)
+	res, err := m.meter.syncDetailed(m.allPorts(), needSnapshot)
 	if err == nil {
 		m.mu.Lock()
 		m.lastNftErr = ""
@@ -167,6 +170,12 @@ func (m *Manager) syncNft(snapshotCounters bool) nftSyncResult {
 // there. A copy that cannot run here (wrong CPU, missing dynamic loader) is
 // removed and installed again, so a bad download does not stick forever.
 func (m *Manager) ensureBinary(inst *instance, label string, d *Download, dir string) (string, error) {
+	if m.pinnedRealm != "" {
+		if err := verifyRealmBinary(m.pinnedRealm); err != nil {
+			return "", err
+		}
+		return m.pinnedRealm, checkRunnable(m.pinnedRealm)
+	}
 	path := filepath.Join(dir, d.BinName)
 	if _, err := os.Lstat(path); err == nil {
 		bad := verifyRealmBinary(path)
@@ -521,14 +530,14 @@ func (m *Manager) Status(logsFor string) Status {
 		return out
 	}
 	if len(ports) == 0 {
-		if err := nftAvailable(); err != nil {
+		if err := m.meter.available(); err != nil {
 			out.NftError = nftUnavailableText(err)
 		} else {
 			out.NftAvailable = true
 		}
 		return out
 	}
-	counters, epoch, err := m.nft.read()
+	counters, epoch, err := m.meter.read()
 	m.mu.Lock()
 	nftSyncPending = m.nftSyncPending
 	lastNftErr = m.lastNftErr
@@ -552,7 +561,7 @@ func (m *Manager) Status(logsFor string) Status {
 // Uninstall stops every kernel and removes the agent's nftables table.
 func (m *Manager) Uninstall() error {
 	m.Shutdown()
-	if err := m.nft.removeTables(); err != nil {
+	if err := m.meter.removeTables(); err != nil {
 		return err
 	}
 	m.mu.Lock()

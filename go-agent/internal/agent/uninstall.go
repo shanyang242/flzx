@@ -16,11 +16,15 @@ import (
 // the marker makes that restarted agent idle instead of reconnecting.
 const uninstallMarker = ".uninstalled"
 
+// With separate service accounts only the host administrator may delete
+// protected files. The agent can revoke itself and stop on the next boot.
+var ServiceStateDir string
+
 var uninstallStarted atomic.Bool
 
 // Overridden by tests, which must never touch a real installation.
 var (
-	uninstallKernels     = func() error { return kernel.Default().Uninstall() }
+	uninstallKernels     = func() error { return kernel.Active().Uninstall() }
 	uninstallExit        = os.Exit
 	uninstallDataDir     = identity.DataDir
 	uninstallBinaryPath  = identity.BinaryPath
@@ -32,7 +36,14 @@ var (
 
 // AgentUninstalled reports whether the panel uninstalled this agent.
 func AgentUninstalled() bool {
-	_, err := os.Stat(filepath.Join(uninstallDataDir(), uninstallMarker))
+	dir := uninstallDataDir()
+	if ServiceStateDir != "" {
+		dir = ServiceStateDir
+	}
+	info, err := os.Stat(filepath.Join(dir, uninstallMarker))
+	if ServiceStateDir != "" && err == nil {
+		return info.Size() > 0
+	}
 	return err == nil
 }
 
@@ -41,6 +52,12 @@ func AgentUninstalled() bool {
 func (w *WebSocketReporter) handleUninstallAgent() error {
 	if !uninstallStarted.CompareAndSwap(false, true) {
 		return nil
+	}
+	if ServiceStateDir != "" {
+		if err := os.WriteFile(filepath.Join(ServiceStateDir, uninstallMarker), []byte("revoked\n"), 0600); err != nil {
+			uninstallStarted.Store(false)
+			return fmt.Errorf("保存节点停用标记失败: %w", err)
+		}
 	}
 	go func() {
 		time.Sleep(time.Second)
@@ -55,6 +72,11 @@ func runAgentUninstall() {
 		fmt.Printf("⚠️ 清理 realm 和 nftables 规则失败: %v\n", err)
 	}
 	dir := uninstallDataDir()
+	if ServiceStateDir != "" {
+		fmt.Println("节点已停用，请在宿主机执行卸载以删除程序及密钥")
+		uninstallExit(0)
+		return
+	}
 	if uninstallInContainer() {
 		if err := wipeDataDirForUninstall(dir, filepath.Base(uninstallBinaryPath())); err != nil {
 			fmt.Printf("⚠️ 清理数据目录失败: %v\n", err)

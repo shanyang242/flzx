@@ -15,7 +15,7 @@ func handleKernelCommand(cmdType string, data interface{}) (interface{}, error) 
 	if err != nil {
 		return nil, fmt.Errorf("序列化数据失败: %v", err)
 	}
-	m := kernel.Default()
+	m := kernel.Active()
 	switch cmdType {
 	case "KernelApply":
 		var req kernel.ApplyRequest

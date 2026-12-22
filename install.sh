@@ -61,6 +61,7 @@ ensure_alpine_runtime_dependencies() {
   local privileged_command=""
 
   command -v curl >/dev/null 2>&1 || missing_packages+=(curl)
+  command -v nft >/dev/null 2>&1 || missing_packages+=(nftables)
   [[ -f /etc/ssl/certs/ca-certificates.crt ]] || missing_packages+=(ca-certificates)
 
   if [[ ${#missing_packages[@]} -eq 0 ]]; then
@@ -156,45 +157,43 @@ install_realm_binary() {
       expected_sha256="f4c0318dd86854da483dcb7645b4f39cae2cc3f91c688fef969d53220b949488"
       ;;
     *)
-      echo "⚠️ 当前架构 ${arch} 暂未预装 realm，将在首次下发规则时自动处理。"
-      return 0
+      echo "❌ 当前架构 ${arch} 不支持安装。"
+      return 1
       ;;
   esac
 
-  target_dir="$INSTALL_DIR/kernels/realm/bin/$REALM_VERSION"
+  target_dir="$INSTALL_DIR/bin"
   target_bin="$target_dir/realm"
-  if [[ -x "$target_bin" ]]; then
-    echo "⏭️ realm ${REALM_VERSION} 已存在: $target_bin"
-    return 0
-  fi
+
 
   archive_url="https://github.com/zhboner/realm/releases/download/v${REALM_VERSION}/realm-${realm_arch}.tar.gz"
-  tmp_dir=$(mktemp -d)
+  tmp_dir=$(mktemp -d) || return 1
   echo "⬇️ 下载 realm ${REALM_VERSION} 中..."
   if ! curl_https -fsSL "$archive_url" -o "$tmp_dir/realm.tar.gz"; then
     rm -rf "$tmp_dir"
-    echo "⚠️ realm 预装下载失败，将在首次下发规则时自动重试。"
-    return 0
+    echo "❌ realm 预装下载失败，停止安装。"
+    return 1
   fi
 
   if ! actual_sha256=$(sha256_file "$tmp_dir/realm.tar.gz"); then
     rm -rf "$tmp_dir"
-    echo "⚠️ 无法校验 realm 压缩包，已跳过预装。"
-    return 0
+    echo "❌ 无法校验 realm 压缩包，停止安装。"
+    return 1
   fi
   if [[ "$actual_sha256" != "$expected_sha256" ]]; then
     rm -rf "$tmp_dir"
-    echo "⚠️ realm 校验失败，将在首次下发规则时自动重试。"
-    return 0
+    echo "❌ realm 校验失败，停止安装。"
+    return 1
   fi
 
-  mkdir -p "$target_dir"
+  mkdir -p "$target_dir" || return 1
   if tar -xzf "$tmp_dir/realm.tar.gz" -C "$tmp_dir" realm && [[ -f "$tmp_dir/realm" ]]; then
-    mv "$tmp_dir/realm" "$target_bin"
-    chmod 755 "$target_bin"
+    chmod 755 "$tmp_dir/realm" && mv -f "$tmp_dir/realm" "$target_bin" || return 1
     echo "✅ realm ${REALM_VERSION} 已安装到: $target_bin"
   else
-    echo "⚠️ realm 解压失败，将在首次下发规则时自动重试。"
+    echo "❌ realm 解压失败，停止安装。"
+    rm -rf "$tmp_dir"
+    return 1
   fi
   rm -rf "$tmp_dir"
 }
@@ -311,12 +310,33 @@ disable_agent_service() {
   esac
 }
 
+ensure_service_accounts() {
+  local name
+  for name in flzx-agent flzx-realm flzx-meter; do
+    if ! id "$name" >/dev/null 2>&1; then
+      if command -v useradd >/dev/null 2>&1; then
+        useradd -r -U -M -d /nonexistent -s "$(command -v nologin || echo /bin/false)" "$name" || return 1
+      else
+        addgroup -S "$name" && adduser -S -D -H -G "$name" -s /sbin/nologin "$name" || return 1
+      fi
+    fi
+    [[ $(id -u "$name") != 0 && $(id -g "$name") != 0 && $(id -gn "$name") == "$name" ]] || return 1
+  done
+}
+
 write_agent_service() {
   ensure_service_manager || return 1
 
   case "$SERVICE_MANAGER" in
     systemd)
       mkdir -p "$(dirname "$AGENT_SYSTEMD_SERVICE_FILE")"
+      local output=journal error=journal key value
+      if [[ -f "$AGENT_SYSTEMD_SERVICE_FILE" ]]; then
+        while IFS='=' read -r key value; do
+          case "$value" in journal|null|inherit|journal+console|kmsg|kmsg+console|tty) ;; *) continue ;; esac
+          case "$key" in StandardOutput) output=$value ;; StandardError) error=$value ;; esac
+        done < "$AGENT_SYSTEMD_SERVICE_FILE"
+      fi
       cat > "$AGENT_SYSTEMD_SERVICE_FILE" <<EOF
 [Unit]
 Description=FLZX Agent Service
@@ -327,8 +347,22 @@ WorkingDirectory=$INSTALL_DIR
 ExecStart=$INSTALL_DIR/$AGENT_NAME
 Environment=GODEBUG=disablethp=1
 Restart=on-failure
-StandardOutput=null
-StandardError=null
+RestartSec=3
+StandardOutput=$output
+StandardError=$error
+# The bootstrap drops all credentials before opening the control connection.
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SETGID CAP_SETUID CAP_NET_ADMIN
+ProtectSystem=strict
+ReadWritePaths=$INSTALL_DIR
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+KillMode=mixed
 
 [Install]
 WantedBy=multi-user.target
@@ -523,12 +557,21 @@ done
 install_agent() {
   echo "🚀 开始安装 FLZX agent..."
 
-  get_config_params || return 1
+  if [[ ${FLZX_KEEP_CONFIG:-0} == 1 ]]; then
+    [[ -f "$INSTALL_DIR/config.json" && ! -L "$INSTALL_DIR/config.json" ]] || return 1
+  else
+    get_config_params || return 1
+  fi
+  if [[ -L "$INSTALL_DIR" || -L "$INSTALL_DIR/bin" ]] || ! mkdir -p "$INSTALL_DIR/bin" ||
+     ! chown root:root "$INSTALL_DIR" "$INSTALL_DIR/bin" || ! chmod 755 "$INSTALL_DIR" "$INSTALL_DIR/bin"; then
+    echo "❌ 安装目录必须由 root 管理。" >&2
+    return 1
+  fi
+  ensure_service_accounts || { echo "❌ 请检查 FLZX 三个专用系统账户和同名组" >&2; return 1; }
   ensure_service_manager || return 1
   ensure_download_url_initialized || return 1
-
-  if ! mkdir -p "$INSTALL_DIR"; then
-    echo "❌ 无法创建安装目录: $INSTALL_DIR" >&2
+  if ! command -v nft >/dev/null 2>&1 || ! nft list tables >/dev/null; then
+    echo "❌ 需要 nftables 和计费权限，请在宿主机检查 nft list tables。" >&2
     return 1
   fi
 
@@ -544,12 +587,17 @@ install_agent() {
   # Check the proposed configuration without touching the running installation.
   local proposed
   proposed=$(mktemp "$INSTALL_DIR/.config-check.XXXXXX") || return 1
-  if ! write_agent_config "$proposed" || ! stage_agent_binary "$tmp_binary" "$proposed"; then
+  if [[ ${FLZX_KEEP_CONFIG:-0} == 1 ]]; then
+    cp "$config_file" "$proposed" || return 1
+  else
+    write_agent_config "$proposed" || return 1
+  fi
+  if ! stage_agent_binary "$tmp_binary" "$proposed"; then
     rm -f "$proposed"
     return 1
   fi
   rm -f "$proposed"
-  install_realm_binary
+  install_realm_binary || return 1
 
   local has_backup_binary=0
   local has_backup_config=0
@@ -566,7 +614,7 @@ install_agent() {
     has_backup_binary=1
   fi
   if [[ -f "$config_file" ]]; then
-    if ! ( umask 077 && cp "$config_file" "$backup_config" && chmod 600 "$backup_config" ); then
+    if ! ( umask 077 && cp -p "$config_file" "$backup_config" && chmod 600 "$backup_config" ); then
       rm -f "$tmp_binary" "$backup_binary" "$backup_config"
       echo "❌ 备份已有配置失败，已中止安装并保留当前服务。" >&2
       return 1
@@ -583,10 +631,13 @@ install_agent() {
   fi
 
   local was_active=0
+  local had_marker=0
+  [[ -e "$INSTALL_DIR/.uninstalled" ]] && had_marker=1
   rollback_install() {
     rm -f "$tmp_binary"
     stop_agent_service >/dev/null 2>&1 || true
     local failed=0
+    if [[ $had_marker -eq 0 ]]; then rm -f "$INSTALL_DIR/.uninstalled" || failed=1; fi
     if [[ $has_backup_binary -eq 1 ]]; then
       mv -f "$backup_binary" "$target_binary" || failed=1
     else
@@ -623,7 +674,7 @@ install_agent() {
     fi
   fi
 
-  if ! mv -f "$tmp_binary" "$target_binary" || ! chmod +x "$target_binary"; then
+  if ! mv -f "$tmp_binary" "$target_binary" || ! chmod 755 "$target_binary"; then
     echo "❌ 替换 FLZX agent 程序失败。" >&2
     rollback_install
     return 1
@@ -634,14 +685,15 @@ install_agent() {
   installed_version=$("$target_binary" -V 2>/dev/null || true)
   echo "🔎 FLZX agent 版本：${installed_version}"
 
-  # 写入 config.json (安装时总是创建新的)
-  echo "📄 创建新配置: config.json"
-  if ! write_agent_config "$config_file"; then
+  if [[ ${FLZX_KEEP_CONFIG:-0} != 1 ]] && ! write_agent_config "$config_file"; then
     echo "❌ 写入配置文件失败。" >&2
     rollback_install
     return 1
   fi
 
+  if [[ ${FLZX_KEEP_CONFIG:-0} != 1 ]]; then
+    rm -f "$INSTALL_DIR/.uninstalled" || { rollback_install; return 1; }
+  fi
   # 创建 systemd 或 OpenRC 服务
   if ! write_agent_service; then
     echo "❌ 写入服务文件失败。" >&2
@@ -651,7 +703,7 @@ install_agent() {
 
   # 启动服务并验证状态
   echo "🔄 启动并检查服务状态..."
-  if ! enable_and_start_agent_service || ! wait_for_agent_service_active; then
+  if ! enable_and_start_agent_service || ! wait_for_agent_service_active || ! (sleep 2 && agent_service_is_active); then
     echo "❌ FLZX agent 服务启动失败，请执行以下命令查看状态：" >&2
     agent_service_status_hint >&2
     rollback_install
@@ -710,18 +762,19 @@ uninstall_agent() {
 
 main() {
   resolve_agent_installation || return 1
-  if [[ -n "$SERVER_ADDR" || -n "$SECRET" ]]; then
+  if [[ -n "$SERVER_ADDR" || -n "$SECRET" || ${FLZX_KEEP_CONFIG:-0} == 1 ]]; then
     install_agent
     return $?
   fi
 
   local choice
-  echo "1. 安装或重装   2. 卸载   3. 退出"
-  read -r -p "请选择操作 (1-3): " choice || return 1
+  echo "1. 安装或重装   2. 卸载   3. 退出   4. 保留配置升级"
+  read -r -p "请选择操作 (1-4): " choice || return 1
   case "$choice" in
     1) install_agent ;;
     2) uninstall_agent ;;
     3) return 0 ;;
+    4) FLZX_KEEP_CONFIG=1 install_agent ;;
     *) echo "❌ 无效选项" >&2; return 1 ;;
   esac
 }
