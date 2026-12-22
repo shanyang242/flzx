@@ -1,5 +1,3 @@
-import { validTunnelPreview, validTunnelPreviews } from "@/api/batches";
-
 import type {
   BatchOperationFailure,
   TunnelBatchDeletePreviewApiData,
@@ -28,6 +26,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { GripVertical, LayoutGrid, List, Table2 } from "lucide-react";
 
+import { validTunnelPreview, validTunnelPreviews } from "@/api/batches";
 import { BatchActionResultModal } from "@/components/batch-action-result-modal";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
 import { Chip } from "@/shadcn-bridge/heroui/chip";
@@ -864,6 +863,7 @@ export default function TunnelPage({
       toast.error("删除预览不完整或选择已变化，请重新预览");
       setBatchDeleteModalOpen(false);
       resetBatchDeleteState();
+
       return;
     }
     if (
@@ -1349,7 +1349,7 @@ export default function TunnelPage({
     return (
       <div
         aria-pressed={selectMode ? selected : undefined}
-        className={`phone-card phone-card-fill group flex h-full cursor-pointer flex-col justify-between gap-2.5 rounded-xl border p-3.5 text-left transition-colors ${
+        className={`phone-card phone-card-fill group flex h-full cursor-pointer flex-col justify-between gap-2.5 rounded-xl border p-3.5 text-left shadow-panel transition-colors sm:gap-3.5 sm:p-4 ${
           selected
             ? "border-foreground bg-default-100"
             : "border-divider bg-content1 hover:border-default-400"
@@ -1388,7 +1388,7 @@ export default function TunnelPage({
                 }`}
                 title={tunnel.status === 1 ? tr("正常") : tr("不可用")}
               />
-              <span className="truncate text-sm font-medium text-foreground">
+              <span className="truncate text-[0.9375rem] font-semibold text-foreground">
                 {tunnel.name}
               </span>
             </div>
@@ -1594,7 +1594,7 @@ export default function TunnelPage({
       ) : sortedTunnels.length === 0 ? (
         <EmptyHint text={tr("没有匹配的隧道")} />
       ) : viewMode === "table" ? (
-        <div className="phone-card phone-card-fill overflow-x-auto rounded-xl border border-divider bg-content1">
+        <div className="phone-card phone-card-fill overflow-x-auto rounded-xl bg-content1 shadow-panel">
           <table className="w-full min-w-[640px] text-left text-xs">
             <thead className="border-b border-divider bg-default-50/70 text-default-500">
               <tr>
@@ -1641,7 +1641,14 @@ export default function TunnelPage({
                             tunnel.status === 1 ? "bg-success" : "bg-danger"
                           }`}
                         />
-                        <span className="truncate">{tunnel.name}</span>
+                        <button
+                          aria-haspopup={selectMode ? undefined : "dialog"}
+                          aria-pressed={selectMode ? selected : undefined}
+                          className="table-name"
+                          type="button"
+                        >
+                          {tunnel.name}
+                        </button>
                       </div>
                     </td>
                     <td className="max-w-[20rem] truncate px-3 py-2.5 text-default-600">
@@ -1684,7 +1691,7 @@ export default function TunnelPage({
                       ))}
                     </div>
                   ) : (
-                    <div className="flex flex-col">
+                    <div className="rows-panel flex flex-col">
                       {g.items.map((tunnel) => (
                         <div key={tunnel.id}>{renderTunnelRow(tunnel)}</div>
                       ))}
@@ -1715,7 +1722,7 @@ export default function TunnelPage({
             items={sortableTunnelIds}
             strategy={rectSortingStrategy}
           >
-            <div className="flex flex-col">
+            <div className="rows-panel flex flex-col">
               {sortedTunnels.map((tunnel) => (
                 <SortableItem key={tunnel.id} id={tunnel.id}>
                   {(listeners) => renderTunnelRow(tunnel, listeners)}

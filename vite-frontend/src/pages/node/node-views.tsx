@@ -106,7 +106,7 @@ const NodeCardBody = memo(function NodeCardBody({
   return (
     <div
       aria-pressed={selectMode ? selected : undefined}
-      className={`phone-card phone-card-fill group flex h-full min-w-0 cursor-pointer flex-col gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+      className={`phone-card phone-card-fill group flex h-full min-w-0 cursor-pointer flex-col gap-3 rounded-xl border p-3.5 text-left shadow-panel transition-colors sm:gap-3.5 sm:p-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
         selected
           ? "border-foreground bg-default-100"
           : "border-transparent bg-content1 hover:border-default-300"
@@ -143,7 +143,7 @@ const NodeCardBody = memo(function NodeCardBody({
               title={status}
             />
             <span
-              className="truncate text-sm font-medium text-foreground"
+              className="truncate text-[0.9375rem] font-semibold text-foreground"
               title={node.name}
             >
               {node.name}
@@ -206,7 +206,7 @@ const NodeCardBody = memo(function NodeCardBody({
                   </span>
                 </div>
                 {pct !== undefined && (
-                  <div className="h-1 overflow-hidden rounded-full bg-default-100 dark:bg-default-200">
+                  <div className="h-1.5 overflow-hidden rounded-full bg-default-100 dark:bg-default-200">
                     <div
                       className={`h-full rounded-full motion-safe:transition-[width,background-color] ${barColor(pct)}`}
                       style={{ width: `${pct}%` }}
@@ -311,7 +311,7 @@ export function NodeTable({
   const { t } = useI18n();
 
   return (
-    <div className="phone-card phone-card-fill desktop-scrollbar overflow-x-auto rounded-xl border border-divider bg-content1">
+    <div className="phone-card phone-card-fill desktop-scrollbar overflow-x-auto rounded-xl bg-content1 shadow-panel">
       <table className="w-full min-w-[600px] text-left text-xs">
         <thead className="border-b border-divider bg-default-50/70 text-default-500">
           <tr>
@@ -381,9 +381,14 @@ export function NodeTable({
                     <span
                       className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`}
                     />
-                    <span className="truncate font-medium text-foreground">
+                    <button
+                      aria-haspopup={selectMode ? undefined : "dialog"}
+                      aria-pressed={selectMode ? selected : undefined}
+                      className="table-name"
+                      type="button"
+                    >
                       {node.name}
-                    </span>
+                    </button>
                     {node.nftError?.trim() && (
                       <Chip
                         color="warning"

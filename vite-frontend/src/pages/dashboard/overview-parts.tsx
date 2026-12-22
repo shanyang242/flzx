@@ -52,7 +52,7 @@ export function OverviewHeader({
           className="h-10 gap-1.5 rounded-lg text-[0.8125rem] max-sm:w-10 max-sm:p-0 sm:h-9"
           isLoading={refreshing}
           size="sm"
-          variant="flat"
+          variant="bordered"
           onPress={onRefresh}
         >
           {!refreshing && <RefreshCw className="h-4 w-4" />}
@@ -76,8 +76,8 @@ export function OverviewCard({
   children: React.ReactNode;
 }) {
   return (
-    <section className="phone-card phone-card-fill overflow-hidden rounded-xl bg-content1">
-      <div className="flex min-h-12 items-center gap-2 px-4 pt-1 sm:px-5">
+    <section className="phone-card phone-card-fill overflow-hidden rounded-xl bg-content1 shadow-panel">
+      <div className="flex min-h-12 items-center gap-2 px-4 pt-1 sm:min-h-[3.375rem] sm:px-5">
         <h2 className="text-[15px] font-semibold text-foreground">{title}</h2>
         {badge}
         {action && <div className="ml-auto">{action}</div>}
@@ -92,7 +92,7 @@ export function MoreLink({ onPress }: { onPress: () => void }) {
 
   return (
     <button
-      className="-mr-2 flex min-h-11 items-center gap-0.5 rounded-md px-2 text-xs text-muted-data transition-colors hover:text-foreground"
+      className="-mr-2 flex min-h-11 items-center gap-0.5 rounded-md px-2 text-xs font-medium text-muted-data transition-colors hover:text-foreground hover:underline"
       type="button"
       onClick={onPress}
     >
@@ -142,7 +142,7 @@ export function ForwardSummary({
             return (
               <button
                 key={f.id}
-                className="flex w-full items-center gap-2 border-t border-divider/80 py-2.5 text-left text-[13px] transition-colors hover:bg-default-50"
+                className="flex w-full items-center gap-2 border-t border-divider/80 py-2.5 text-left text-sm transition-colors hover:bg-default-50"
                 title={`${f.name} → ${f.remoteAddr || f.tunnelName || "-"}`}
                 type="button"
                 onClick={() => navigate("/forward")}

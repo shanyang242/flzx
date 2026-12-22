@@ -40,6 +40,7 @@ export function useDisclosure(options: DisclosureOptions = {}) {
 
 interface ModalContextValue {
   classNames?: Record<string, string>;
+  isOpen: boolean;
   onClose: () => void;
   scrollBehavior?: "inside" | "outside";
   size?: ModalSize;
@@ -183,6 +184,7 @@ export function Modal({
 
   const contextValue = {
     classNames,
+    isOpen,
     onClose: () => {
       handleOpenChange(false);
     },
@@ -206,6 +208,10 @@ interface ModalContentProps
   size?: ModalSize;
 }
 
+// Controlled modals have no Radix Trigger. Carry the original row through
+// a handoff from a closing action sheet to an editor.
+const returnTargets = new WeakMap<HTMLElement, HTMLElement>();
+
 export function ModalContent({
   children,
   className,
@@ -219,6 +225,7 @@ export function ModalContent({
 
   return (
     <BaseDialogContent
+      aria-describedby={undefined}
       className={cn(
         mapSize(resolvedSize),
         context?.classNames?.base,
@@ -231,14 +238,36 @@ export function ModalContent({
         className,
       )}
       showCloseButton={false}
+      onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        const dialog = event.target as HTMLElement;
+        const trigger = returnTargets.get(dialog);
+
+        returnTargets.delete(dialog);
+        if (document.activeElement === document.body && trigger?.isConnected) {
+          trigger.focus({ preventScroll: true });
+        }
+      }}
       onOpenAutoFocus={(event) => {
         // Focusing the first field on open pops the native picker for a
         // select and the keyboard for an input on phones. Focus the dialog
         // itself instead; fields with autoFocus still take it.
         event.preventDefault();
-        if (!(event.target as HTMLElement).contains(document.activeElement)) {
-          (event.target as HTMLElement).focus({ preventScroll: true });
+        const dialog = event.target as HTMLElement;
+        const active = document.activeElement;
+
+        if (dialog.contains(active)) return;
+        if (active instanceof HTMLElement && active !== document.body) {
+          const closing = active.closest<HTMLElement>(
+            '[role="dialog"][data-state="closed"]',
+          );
+
+          returnTargets.set(
+            dialog,
+            closing ? (returnTargets.get(closing) ?? active) : active,
+          );
         }
+        dialog.focus({ preventScroll: true });
       }}
       {...props}
     >
@@ -254,12 +283,20 @@ function ModalContentChildren({
   children,
 }: Pick<ModalContentProps, "children">) {
   const context = useModalContext();
+  // Some callers clear their selection on close. Keep the last visible
+  // contents in place until Radix finishes the exit and unmounts this child.
+  const visible = React.useRef(children);
+
+  React.useLayoutEffect(() => {
+    if (context?.isOpen) visible.current = children;
+  }, [children, context?.isOpen]);
+  const content = context?.isOpen ? children : visible.current;
 
   return (
     <>
-      {typeof children === "function"
-        ? children(() => context?.onClose())
-        : children}
+      {typeof content === "function"
+        ? content(() => context?.onClose())
+        : content}
     </>
   );
 }
@@ -331,7 +368,7 @@ export function ModalFooter({
   return (
     <div
       className={cn(
-        "mt-4 flex flex-wrap justify-end gap-2",
+        "flex shrink-0 flex-wrap justify-end gap-2 border-t border-divider pt-4",
         context?.classNames?.footer,
         className,
       )}

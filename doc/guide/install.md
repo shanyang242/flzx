@@ -4,7 +4,7 @@
 
 ## 1. 准备
 
-准备 Linux AMD64 或 ARM64 服务器，安装 Docker 和 Docker Compose 插件。首次部署使用空数据卷。建议先安装数字标签的完整版本，再按[分组件升级](./upgrade.md#分组件升级)安装兼容的单独更新。
+准备 Linux AMD64 或 ARM64 服务器，安装 Docker 和 Docker Compose 插件。首次部署使用空数据卷。首次安装选择数字标签的完整版本。之后可按[分组件升级](./upgrade.md#分组件升级)在同一版本内单独拉取新版前端。
 
 网页使用 Secure、HttpOnly、SameSite=Strict 会话 Cookie，正式环境请使用同站 HTTPS 入口。跨越登录协议变更时，前端和后端需同时升级。反代需保留 Cookie、Set-Cookie 和 X-FLZX-Browser 请求头。浏览器访问普通 HTTP 私网地址时无法可靠保存 Secure Cookie。
 

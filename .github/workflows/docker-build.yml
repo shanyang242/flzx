@@ -11,15 +11,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（如 1.0.4，不带 v 或组件名）'
+        description: '数字版本号。同版前端更新请填写当前完整版本，例如 1.0.3'
         required: true
         type: string
       component:
-        description: '发布范围（仅完整发布更新 latest）'
+        description: 'frontend-refresh 只更新当前完整版本的前端及前端 latest'
         type: choice
         required: true
         default: full
-        options: [full, frontend, backend, agent]
+        options: [full, frontend-refresh, frontend, backend, agent]
 
 concurrency:
   group: flzx-release
@@ -42,6 +42,8 @@ jobs:
       owner: ${{ steps.plan.outputs.owner }}
       baseline: ${{ steps.plan.outputs.baseline }}
       install_sha: ${{ steps.plan.outputs.install_sha }}
+      refresh: ${{ steps.plan.outputs.refresh }}
+      release_id: ${{ steps.plan.outputs.release_id }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -49,7 +51,7 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - name: Resolve immutable tags and release defaults
+      - name: Resolve release scope and validate version
         id: plan
         env:
           VERSION: ${{ inputs.version }}
@@ -167,7 +169,8 @@ jobs:
             echo "VITE_APP_VERSION=$VERSION"
             echo "VITE_DEMO=false"
           } > vite-frontend/.env.production
-          bash .github/scripts/build-candidate.sh "$IMAGE" ./vite-frontend
+          bash .github/scripts/build-candidate.sh "$IMAGE" \
+            --label org.opencontainers.image.revision="$GITHUB_SHA" ./vite-frontend
 
   build-go-backend:
     name: Build and scan backend image
@@ -216,6 +219,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      previous: ${{ steps.promote.outputs.previous }}
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -228,7 +233,11 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Require all selected digests before tagging
+        id: promote
         env:
+          REFRESH: ${{ needs.check-version.outputs.refresh }}
+          RELEASE_ID: ${{ needs.check-version.outputs.release_id }}
+          GH_TOKEN: ${{ github.token }}
           COMPONENT: ${{ needs.check-version.outputs.component }}
           VERSION: ${{ needs.check-version.outputs.version }}
           BACKEND: ${{ needs.build-go-backend.outputs.digest }}
@@ -238,7 +247,7 @@ jobs:
 
   create-release:
     name: Publish GitHub release
-    needs: [check-version, build-agent, publish-images]
+    needs: [check-version, build-agent, build-vite, publish-images]
     if: >-
       !cancelled() && needs.check-version.result == 'success' && needs.publish-images.result == 'success'
     runs-on: ubuntu-latest
@@ -251,6 +260,7 @@ jobs:
       BASELINE: ${{ needs.check-version.outputs.baseline }}
       PREFIX: ghcr.io/${{ needs.check-version.outputs.owner }}
       INSTALL_SHA: ${{ needs.build-agent.outputs.install_sha }}
+      REFRESH: ${{ needs.check-version.outputs.refresh }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -271,12 +281,21 @@ jobs:
           echo "$INSTALL_SHA  install.sh" | sha256sum -c -
           bash -n install.sh
       - name: Pin panel images and validate Compose
-        if: env.COMPONENT != 'agent'
+        if: env.COMPONENT != 'agent' && env.REFRESH != 'true'
         run: |
           mkdir -p artifacts
           node .github/scripts/release.mjs compose
           JWT_SECRET=placeholder docker compose -f artifacts/docker-compose-v4.yml config --images
+      - name: Update frontend notes on the existing release
+        if: env.REFRESH == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.check-version.outputs.release_id }}
+          PREVIOUS: ${{ needs.publish-images.outputs.previous }}
+          FRONTEND: ${{ needs.build-vite.outputs.digest }}
+        run: node .github/scripts/release.mjs refresh-notes
       - name: Publish release with its assets
+        if: env.REFRESH != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

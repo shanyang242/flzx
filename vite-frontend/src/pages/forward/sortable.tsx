@@ -104,6 +104,7 @@ export const SortableTunnelGroup = ({
           strategy={rectSortingStrategy}
         >
           <ListGroup
+            grouped
             title={
               <span className="group/head flex min-w-0 flex-1 items-center gap-2">
                 <button

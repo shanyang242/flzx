@@ -111,6 +111,26 @@ for (const r of ADMIN_PAGES) await visit("admin", r);
 // A toolbar can fit the viewport while its actual text field shrinks to zero.
 // Check it with the clear button present, then verify the wide table can scroll.
 await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+await visit("mobile", "dashboard");
+const chartUsable = await evaluate(`(async () => {
+  const chart = document.querySelector('[role="group"][aria-label="近 24 小时流量"]');
+  const preview = [...document.querySelectorAll("main button")].find(b => b.innerText.includes("近 24 小时流量"));
+  if (!chart || !preview?.offsetWidth) return false;
+  preview.click();
+  if (!document.activeElement.contains(chart) || document.activeElement === document.body) return false;
+  const bars = [...chart.querySelectorAll("button")];
+  const entry = bars.filter(b => b.tabIndex === 0);
+  if (bars.length !== 24 || entry.length !== 1) return false;
+  entry[0].focus();
+  for (const [key, index] of [["Home", 0], ["ArrowRight", 1], ["End", 23], ["ArrowLeft", 22]]) {
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    await new Promise(requestAnimationFrame);
+    if (document.activeElement !== bars[index]) return false;
+  }
+  return true;
+})()`);
+if (!chartUsable) problems.push("mobile dashboard: hourly chart shortcut or keyboard navigation failed");
+
 await visit("mobile", "node");
 const focused = await evaluate(`(() => {
   const input = document.querySelector(".page-search input");
@@ -125,7 +145,15 @@ else {
     return input?.value === "203.0.113.11" && input.clientWidth > 0 && input.scrollWidth <= input.clientWidth + 1;
   })()`);
   if (!fits) problems.push("mobile node: search query clipped");
-  await evaluate('document.querySelector(".page-search button")?.click()');
+  const cleared = await evaluate(`(async () => {
+    const button = document.querySelector(".page-search button");
+    button?.focus();
+    button?.click();
+    await new Promise(requestAnimationFrame);
+    const input = document.querySelector(".page-search input");
+    return input?.value === "" && document.activeElement === input;
+  })()`);
+  if (!cleared) problems.push("mobile node: clear did not return focus to search");
 }
 await visit("mobile", "forward");
 const rowsFit = await evaluate(`(() => {
@@ -135,6 +163,18 @@ const rowsFit = await evaluate(`(() => {
     [...row.querySelectorAll("span, div, button")].every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth + 1));
 })()`);
 if (!rowsFit) problems.push("mobile forward: missing or clipped rule data");
+const restored = await evaluate(`(async () => {
+  const row = document.querySelector(".list-row");
+  if (!row) return false;
+  row.focus();
+  row.click();
+  await new Promise(resolve => setTimeout(resolve, 350));
+  if (!document.querySelector('[role="dialog"]')?.contains(document.activeElement)) return false;
+  document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await new Promise(resolve => setTimeout(resolve, 350));
+  return !document.querySelector('[role="dialog"]') && document.activeElement === row;
+})()`);
+if (!restored) problems.push("mobile forward: rule details did not restore focus");
 await evaluate('document.querySelector(\'button[aria-label="表格"]\')?.click()');
 await sleep(350);
 const tableFits = await evaluate(`(() => {

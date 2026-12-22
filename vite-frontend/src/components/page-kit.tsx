@@ -1,9 +1,10 @@
 import type * as React from "react";
 
 import { useLayoutEffect, useRef, useState } from "react";
-import { ChevronDown, MoreHorizontal, Search, X } from "lucide-react";
+import { ChevronDown, MoreHorizontal, Plus, Search, X } from "lucide-react";
 
 import { AnimatedPage } from "@/components/animated-page";
+import { SegmentIndicator } from "@/components/segment-indicator";
 import { useI18n } from "@/i18n";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
@@ -75,11 +76,16 @@ export function PageHeader({
           )}
           {primary && (
             <Button
-              className="h-9 gap-1.5 rounded-lg text-[0.8125rem]"
+              className="h-10 gap-1.5 rounded-[10px] text-[0.8125rem] shadow-sm sm:h-9 sm:px-3.5"
               color="primary"
               isDisabled={primary.disabled}
               size="sm"
-              startContent={primary.icon}
+              startContent={
+                primary.icon ??
+                (primary.key === "add" && (
+                  <Plus aria-hidden className="size-4" />
+                ))
+              }
               onPress={primary.onPress}
             >
               {primary.label}
@@ -204,13 +210,20 @@ export function PageSearch({
   placeholder: string;
 }) {
   const { t } = useI18n();
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const clear = () => {
+    onChange("");
+    inputRef.current?.focus({ preventScroll: true });
+  };
 
   // Keep room for the query and the clear action, even with many filters.
   return (
-    <div className="page-search flex h-9 min-w-0 basis-full items-center gap-2 rounded-lg border border-input bg-content1 pl-3 pr-1.5 transition-[border-color,box-shadow] duration-150 focus-within:border-muted-data focus-within:ring-2 focus-within:ring-ring/20 sm:max-w-xs sm:flex-[1_0_14rem]">
-      <label className="flex min-w-0 flex-1 items-center gap-2">
+    <div className="page-search flex h-9 min-w-0 basis-full items-center gap-2 rounded-[10px] border border-input bg-content1 pl-3 pr-1.5 transition-[border-color,box-shadow] duration-150 focus-within:ring-[3px] focus-within:ring-ring/15 sm:max-w-xs sm:flex-[1_0_14rem]">
+      <label className="flex h-full min-w-0 flex-1 cursor-text items-center gap-2">
         <Search aria-hidden className="h-4 w-4 shrink-0 text-muted-data" />
         <input
+          ref={inputRef}
           aria-label={placeholder}
           className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-data [&::-webkit-search-cancel-button]:appearance-none"
           enterKeyHint="search"
@@ -218,6 +231,12 @@ export function PageSearch({
           type="search"
           value={value}
           onChange={(e) => onChange(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && value && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              clear();
+            }
+          }}
         />
       </label>
       {value && (
@@ -225,7 +244,7 @@ export function PageSearch({
           aria-label={t("清除搜索")}
           className="grid size-8 shrink-0 place-items-center rounded-md text-muted-data transition-colors hover:bg-default-100 hover:text-foreground"
           type="button"
-          onClick={() => onChange("")}
+          onClick={clear}
         >
           <X className="h-4 w-4" />
         </button>
@@ -275,7 +294,7 @@ export function PageToolbar({
               <DropdownTrigger>
                 <button
                   aria-label={t("更多操作")}
-                  className="flex h-9 min-w-9 items-center justify-center gap-1 rounded-lg px-2 text-sm text-muted-data transition-[color,background-color,transform] duration-150 hover:bg-default-100 hover:text-foreground active:scale-[0.97]"
+                  className="flex h-9 min-w-9 items-center justify-center gap-1 rounded-lg px-2 text-sm text-muted-data transition-[color,background-color,scale] duration-150 hover:bg-default-100 hover:text-foreground motion-safe:active:scale-[0.97]"
                   type="button"
                 >
                   <MoreHorizontal className="h-5 w-5" />
@@ -329,7 +348,7 @@ export function ToolbarButton({
   return (
     <button
       aria-pressed={active}
-      className={`flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-sm transition-[color,background-color,transform] duration-150 active:scale-[0.97] ${
+      className={`flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-sm transition-[color,background-color,scale] duration-150 motion-safe:active:scale-[0.97] ${
         active
           ? "bg-default-200 font-medium text-foreground"
           : "text-default-600 hover:bg-default-100 hover:text-foreground"
@@ -433,9 +452,7 @@ export function ListRow({
     <div
       aria-pressed={selectMode ? selected : undefined}
       className={`list-row group @container flex w-full cursor-pointer items-center gap-2.5 border-b border-divider px-3 py-3 text-left text-sm transition-colors last:border-b-0 sm:gap-3 ${
-        selected
-          ? "bg-default-100"
-          : "hover:bg-default-100/60 dark:hover:bg-default-100/30"
+        selected ? "bg-default-100" : ""
       }`}
       data-selected={selected ? "true" : undefined}
       role="button"
@@ -496,14 +513,16 @@ export function ListRow({
 export function ListGroup({
   title,
   count,
+  grouped = false,
   children,
 }: {
   title?: React.ReactNode;
   count?: number;
+  grouped?: boolean;
   children: React.ReactNode;
 }) {
   return (
-    <section>
+    <section className={grouped ? undefined : "rows-panel"}>
       {title && (
         <h2 className="list-group-title flex items-baseline gap-2 px-2 pb-1.5 pt-2.5 text-xs font-medium text-muted-data">
           {title}
@@ -598,9 +617,15 @@ export function ViewModeSwitch<T extends string>({
   return (
     <div
       aria-label={ariaLabel}
-      className="ml-auto inline-flex h-9 shrink-0 items-center rounded-lg bg-default-200/65 p-0.5 sm:ml-0 dark:bg-default-100"
+      className="relative isolate ml-auto inline-grid h-9 shrink-0 auto-cols-fr grid-flow-col items-center rounded-[10px] bg-default-200/70 p-0.5 sm:ml-0 dark:bg-default-100"
       role="group"
     >
+      <SegmentIndicator
+        className="rounded-lg bg-content1 shadow-sm dark:bg-default-200"
+        count={options.length}
+        index={options.findIndex((option) => option.key === value)}
+        inset="inset-0.5"
+      />
       {options.map((opt) => {
         const active = value === opt.key;
 
@@ -609,9 +634,9 @@ export function ViewModeSwitch<T extends string>({
             key={opt.key}
             aria-label={opt.label}
             aria-pressed={active}
-            className={`inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-md px-2 text-[0.8125rem] transition-colors min-[375px]:min-w-9 ${
+            className={`inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-lg px-2 text-[0.8125rem] transition-[color,background-color,scale] active:bg-primary/10 active:duration-75 motion-safe:active:scale-[0.96] min-[375px]:min-w-9 ${
               active
-                ? "bg-content1 font-medium text-foreground shadow-sm dark:bg-default-200"
+                ? "font-medium text-foreground"
                 : "text-default-600 hover:text-foreground"
             }`}
             title={opt.label}
@@ -695,7 +720,7 @@ export function FilterPills<T extends string>({
   return (
     <nav
       aria-label={ariaLabel}
-      className={`flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-hide sm:flex-wrap ${className}`}
+      className={`filter-pills flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-hide sm:flex-wrap ${className}`}
     >
       {items.map((item) => {
         const active = value === item.key;

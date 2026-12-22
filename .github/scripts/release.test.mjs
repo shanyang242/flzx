@@ -5,7 +5,8 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { baseline, compose, plan, promotions } from "./release.mjs";
+import { baseline, checkRefresh, compose, frontendChanges, plan, promotions,
+  refreshFrontend, refreshNotes } from "./release.mjs";
 
 const prefix = "ghcr.io/example";
 const version = "1.2.3";
@@ -81,6 +82,74 @@ test("invalid versions and colliding image tags fail before building", () => {
   assert.throws(() => plan({ version, component: "full" }, ["agent-" + version]));
   assert.throws(() => plan({ version, component: "agent" }, ["agent-" + version]));
   assert.equal(plan({ version, component: "backend" }, ["frontend-" + version]).tag, "backend-" + version);
+});
+
+test("same-version frontend refresh requires an explicit request for the latest full release on main", () => {
+  const request = { component: "frontend-refresh", version };
+  assert.deepEqual(plan(request, [version]), { component: "frontend", tag: version, version, refresh: true });
+  assert.throws(() => plan(request, []));
+  assert.throws(() => plan(request, [version, "frontend-" + version]));
+  assert.throws(() => plan({ ...request, pushedTag: version }, [version]));
+  assert.throws(() => plan({ pushedTag: "frontend-" + version }, [version]));
+  const env = { VERSION: version, GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_SHA: "head", GITHUB_REF: "refs/heads/main", RELEASE_ID: "17" };
+  const release = { tag_name: version, id: 17, assets: [{ name: "docker-compose-v4.yml" }, { name: "install.sh" }] };
+  checkRefresh(env, release, "head");
+  for (const invalid of [{ id: 18 }, { tag_name: "1.0.0" }, { draft: true }, { immutable: true },
+    { prerelease: true }, { assets: [] }]) {
+    assert.throws(() => checkRefresh(env, { ...release, ...invalid }, "head"));
+  }
+  assert.throws(() => checkRefresh(env, release, "newer"));
+  assert.throws(() => checkRefresh({ ...env, GITHUB_REF: "refs/tags/main" }, release, "head"));
+  assert.throws(() => checkRefresh({ ...env, GITHUB_EVENT_NAME: "push" }, release, "head"));
+});
+
+test("refresh archives both indexes before moving only frontend tags", () => {
+  const image = prefix + "/" + names.frontend;
+  const previous = "sha256:" + "a".repeat(64);
+  const tags = new Map([[image + ":" + version, previous], [image + ":latest", previous]]);
+  const writes = [];
+  const docker = ([cmd, ...args]) => {
+    if (cmd === "inspect") return "Name:      " + args[0] + "\nDigest:    " + tags.get(args[0]) + "\n";
+    assert.equal(cmd, "create");
+    const source = args.pop();
+    assert.ok(source.startsWith(image + "@"));
+    while (args.length) {
+      assert.equal(args.shift(), "-t");
+      const tag = args.shift();
+      writes.push(tag);
+      tags.set(tag, source.slice(image.length + 1));
+    }
+  };
+  assert.throws(() => refreshFrontend(image, version, "", docker));
+  tags.set(image + ":latest", digest);
+  assert.throws(() => refreshFrontend(image, version, digest, docker));
+  assert.deepEqual(writes, []);
+  tags.set(image + ":latest", previous);
+  assert.throws(() => refreshFrontend(image, version, digest, args => {
+    if (args[0] === "inspect") return docker(args);
+  }), /No index digest/);
+  assert.deepEqual(writes, []);
+  assert.equal(refreshFrontend(image, version, digest, docker), previous);
+  assert.deepEqual(writes, ["1.2.3-rev-aaaaaaaaaaaa", "1.2.3-rev-eeeeeeeeeeee", version, "latest"]
+    .map(tag => image + ":" + tag));
+  assert.equal(tags.get(writes[0]), previous);
+  for (const target of writes.slice(1)) assert.equal(tags.get(target), digest);
+});
+
+test("refresh notes preserve the full release and replace only the last frontend notice", () => {
+  const update = "前端更新（2026-12-23）\n\n- 新图标";
+  const changes = "## 1.2.3\n\n2026-12-22\n\n### " + update + "\n\n### 节点\n\n- 原说明\n\n## 1.0.3\n";
+  assert.equal(frontendChanges(changes, version), update);
+  assert.throws(() => frontendChanges(changes, "1.0.3"));
+  const env = { VERSION: version, GITHUB_REPOSITORY: "example/flzx", GITHUB_SHA: "abc",
+    PREVIOUS: "sha256:" + "a".repeat(64), FRONTEND: digest };
+  const body = "## 更新内容\n\n- 备份数据\n";
+  const notes = refreshNotes(body, update, env);
+  assert.ok(notes.endsWith(body));
+  assert.ok(notes.includes("--no-deps --pull always frontend"));
+  assert.ok(notes.includes("1.2.3-rev-aaaaaaaaaaaa"));
+  assert.equal(refreshNotes(notes, update, env), notes);
 });
 
 test("standalone backend requires a trusted installer from a full release", () => {

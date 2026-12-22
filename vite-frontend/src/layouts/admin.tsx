@@ -226,15 +226,15 @@ export default function AdminLayout({
         ${isMobile && !mobileMenuVisible ? "-translate-x-full" : "translate-x-0"}
         ${isMobile ? "w-60" : collapsed ? "w-16" : "w-56"}
         z-50 flex flex-shrink-0 flex-col border-r border-divider bg-content1 dark:bg-content1/70
-        transition-[width,transform] duration-250 ease-[cubic-bezier(0.32,0.72,0,1)]`}
+        motion-safe:transition-transform duration-250 ease-(--ease-slide)`}
       >
         {/* Logo 区域 */}
         <div
-          className={`flex h-14 items-center overflow-hidden whitespace-nowrap ${collapsed ? "justify-center px-0" : "px-5"}`}
+          className={`flex h-16 items-center overflow-hidden whitespace-nowrap ${collapsed ? "justify-center px-0" : "px-5"}`}
         >
-          <BrandLogo className="h-6 w-6 flex-shrink-0" size={24} />
+          <BrandLogo className="h-7 w-7 flex-shrink-0" size={28} />
           {!collapsed && (
-            <span className="ml-2.5 truncate text-base font-semibold text-foreground">
+            <span className="ml-2.5 truncate text-lg font-semibold tracking-tight text-foreground">
               {siteConfig.name}
             </span>
           )}
@@ -267,15 +267,15 @@ export default function AdminLayout({
                     (collapsed ? (
                       <div className="mx-2 my-2 border-t border-divider" />
                     ) : (
-                      <div className="px-2.5 pb-1.5 pt-5 text-xs text-muted-data">
+                      <div className="px-2.5 pb-1.5 pt-5 text-xs font-medium text-muted-data">
                         {item.section}
                       </div>
                     ))}
                   <button
                     aria-current={isActive ? "page" : undefined}
-                    className={`flex h-10 w-full items-center rounded-lg text-left text-sm transition-[color,background-color,transform] duration-150 active:scale-[0.98] ${collapsed ? "justify-center" : "gap-2.5 px-2.5"} ${
+                    className={`flex h-10 w-full items-center rounded-[10px] text-left text-sm transition-[color,background-color,scale] duration-150 motion-safe:active:scale-[0.98] ${collapsed ? "justify-center" : "gap-2.5 px-2.5"} ${
                       isActive
-                        ? `${navPill ? "" : "bg-default-100 dark:bg-default-100 "}font-medium text-foreground`
+                        ? `${navPill ? "" : "bg-default-100 "}font-semibold text-foreground`
                         : "text-default-600 hover:bg-default-200/50 hover:text-foreground dark:hover:bg-default-100/50"
                     }`}
                     title={collapsed ? item.label : undefined}
@@ -317,9 +317,9 @@ export default function AdminLayout({
             ].map((a) => (
               <button
                 key={a.key}
-                className={`flex h-8 items-center rounded-lg text-sm transition-[color,background-color,transform] duration-150 active:scale-[0.98] ${collapsed ? "justify-center" : "gap-2.5 px-2.5"} ${
+                className={`flex h-8 items-center rounded-lg text-sm transition-[color,background-color,scale] duration-150 motion-safe:active:scale-[0.98] ${collapsed ? "justify-center" : "gap-2.5 px-2.5"} ${
                   a.active
-                    ? "bg-default-200 font-medium text-foreground dark:bg-default-100"
+                    ? "bg-default-200 font-semibold text-foreground dark:bg-default-100"
                     : "text-default-600 hover:bg-default-200/50 hover:text-foreground dark:hover:bg-default-100/50"
                 }`}
                 title={a.label}
@@ -347,7 +347,7 @@ export default function AdminLayout({
             >
               <button
                 aria-label={isDark ? t("切换到浅色模式") : t("切换到深色模式")}
-                className={`flex flex-shrink-0 items-center justify-center text-muted-data transition-[color,background-color,transform] duration-150 hover:bg-default-200/60 hover:text-foreground active:scale-90 dark:hover:bg-default-100 ${collapsed ? "h-8 w-full rounded-lg" : "h-7 w-7 rounded-md"}`}
+                className={`flex flex-shrink-0 items-center justify-center text-muted-data transition-[color,background-color,scale] duration-150 hover:bg-default-200/60 hover:text-foreground motion-safe:active:scale-95 dark:hover:bg-default-100 ${collapsed ? "h-8 w-full rounded-lg" : "h-7 w-7 rounded-md"}`}
                 title={isDark ? t("切换到浅色模式") : t("切换到深色模式")}
                 type="button"
                 onClick={() => setMode(isDark ? "light" : "dark")}
@@ -361,7 +361,7 @@ export default function AdminLayout({
               {!isMobile && (
                 <button
                   aria-label={collapsed ? t("展开菜单") : t("收起菜单")}
-                  className={`flex flex-shrink-0 items-center justify-center text-muted-data transition-[color,background-color,transform] duration-150 hover:bg-default-200/60 hover:text-foreground active:scale-90 dark:hover:bg-default-100 ${collapsed ? "h-8 w-full rounded-lg" : "h-7 w-7 rounded-md"}`}
+                  className={`flex flex-shrink-0 items-center justify-center text-muted-data transition-[color,background-color,scale] duration-150 hover:bg-default-200/60 hover:text-foreground motion-safe:active:scale-95 dark:hover:bg-default-100 ${collapsed ? "h-8 w-full rounded-lg" : "h-7 w-7 rounded-md"}`}
                   title={collapsed ? t("展开菜单") : t("收起菜单")}
                   type="button"
                   onClick={toggleCollapse}
@@ -386,7 +386,7 @@ export default function AdminLayout({
           <header className="flex h-12 items-center gap-2 border-b border-divider px-3">
             <button
               aria-label={t("打开菜单")}
-              className="flex h-8 w-8 items-center justify-center rounded-md text-foreground hover:bg-default-100 active:scale-95 transition-transform"
+              className="flex h-8 w-8 items-center justify-center rounded-md text-foreground hover:bg-default-100 motion-safe:active:scale-95 transition-transform"
               type="button"
               onClick={toggleMobileMenu}
             >

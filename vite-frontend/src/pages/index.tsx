@@ -259,8 +259,7 @@ export default function IndexPage() {
                           aria-label={
                             showPassword ? t("隐藏密码") : t("显示密码")
                           }
-                          className="text-default-400 transition-colors hover:text-foreground"
-                          tabIndex={-1}
+                          className="grid size-9 place-items-center rounded-lg text-default-400 transition-colors hover:bg-default-100 hover:text-foreground"
                           type="button"
                           onClick={() => setShowPassword((v) => !v)}
                         >
@@ -287,7 +286,8 @@ export default function IndexPage() {
                   </>
                 )}
                 <Button
-                  className="mt-1 h-10 rounded-lg bg-primary text-primary-foreground font-medium"
+                  className="mt-1 h-11 rounded-[10px] font-medium"
+                  color="primary"
                   disabled={loading}
                   isLoading={loading}
                   onPress={handleLogin}

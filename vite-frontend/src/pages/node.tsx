@@ -1327,7 +1327,7 @@ export default function NodePage({
             items={sortableNodeIds}
             strategy={rectSortingStrategy}
           >
-            <div className="flex flex-col">
+            <div className="rows-panel flex flex-col">
               {displayNodes.map(renderNodeRowItem)}
             </div>
           </SortableContext>

@@ -273,7 +273,7 @@ export function UserOverview() {
       )}
 
       {/* Package KPI Bar */}
-      <div className="phone-card grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-divider lg:grid-cols-4">
+      <div className="phone-card grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-divider shadow-panel lg:grid-cols-4">
         {/* Traffic Quota */}
         <div className="flex min-w-0 flex-col justify-between bg-content1 px-3 py-3 sm:px-4 sm:py-3.5">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-default-500">
@@ -297,7 +297,7 @@ export function UserOverview() {
             {!unlimitedFlow && (
               <div className="h-1.5 overflow-hidden rounded-full bg-default-100">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${
+                  className={`h-full rounded-full motion-safe:transition-[width,background-color] duration-300 ${
                     flowPct >= 90
                       ? "bg-danger"
                       : flowPct >= 70
@@ -327,7 +327,7 @@ export function UserOverview() {
               <Link2 className="h-3.5 w-3.5 text-muted-data group-hover:text-foreground" />
               {t("转发规则")}
             </span>
-            <ChevronRight className="h-3.5 w-3.5 text-default-300 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
+            <ChevronRight className="h-3.5 w-3.5 text-default-300 transition-transform motion-safe:group-hover:translate-x-0.5 group-hover:text-foreground" />
           </div>
           <div className="mt-2 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
             <span className="text-lg font-semibold tabular-nums tracking-tight text-foreground sm:text-xl">
@@ -341,7 +341,7 @@ export function UserOverview() {
             {!unlimitedForwards && (
               <div className="h-1.5 overflow-hidden rounded-full bg-default-100">
                 <div
-                  className={`h-full rounded-full transition-all duration-300 ${
+                  className={`h-full rounded-full motion-safe:transition-[width,background-color] duration-300 ${
                     forwardPct >= 90 ? "bg-warning" : "bg-foreground/75"
                   }`}
                   style={{

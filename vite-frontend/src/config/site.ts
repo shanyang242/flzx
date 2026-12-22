@@ -12,7 +12,7 @@ export type SiteConfig = typeof siteConfig;
 // 缓存相关常量
 const VERSION = import.meta.env.VITE_APP_VERSION || "dev";
 const APP_VERSION = VERSION;
-const DEFAULT_FAVICON = `${import.meta.env.BASE_URL}favicon.ico`;
+const DEFAULT_FAVICON = `${import.meta.env.BASE_URL}favicon.ico?mark=flzx-z`;
 const FAVICON_LINK_ID = "app-favicon";
 const GITHUB_REPO =
   import.meta.env.VITE_GITHUB_REPO || "https://github.com/shanyang242/flzx";

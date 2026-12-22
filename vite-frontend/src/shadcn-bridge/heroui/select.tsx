@@ -371,7 +371,7 @@ export function Select<T>({
             aria-haspopup="listbox"
             aria-label={label ? undefined : ariaLabel}
             className={cn(
-              "flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-md border border-input bg-background px-3 py-2 text-left transition-[border-color,box-shadow] duration-150 focus:outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25",
+              "flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-lg border border-input bg-background px-3 py-2 text-left transition-[border-color,box-shadow] duration-150 focus:outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25",
               isInvalid
                 ? "border-danger focus-visible:border-danger focus-visible:ring-danger/20"
                 : "",
@@ -410,7 +410,7 @@ export function Select<T>({
             aria-invalid={isInvalid}
             aria-label={label ? undefined : ariaLabel}
             className={cn(
-              "w-full appearance-none rounded-md border border-input bg-background py-0 pl-3 pr-9 text-foreground transition-[border-color,box-shadow] duration-150 focus:outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 dark:[color-scheme:dark]",
+              "w-full appearance-none rounded-lg border border-input bg-background py-0 pl-3 pr-9 text-foreground transition-[border-color,box-shadow] duration-150 focus:outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 dark:[color-scheme:dark]",
               isInvalid
                 ? "border-danger focus-visible:border-danger focus-visible:ring-danger/20"
                 : "",

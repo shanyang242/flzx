@@ -14,7 +14,7 @@
       // 防止暗黑模式闪烁：在页面加载前立即应用系统主题
       (function() {
         // 页面最早阶段应用缓存 favicon，避免默认图标闪烁
-        const defaultFavicon = '%BASE_URL%favicon.ico';
+        const defaultFavicon = '%BASE_URL%favicon.ico?mark=flzx-z';
         let cachedFavicon = '';
 
         try {
@@ -109,6 +109,7 @@
       }
 
       #root {
+        position: relative;
         min-height: 100vh;
         background-color: inherit;
         /* 确保根元素也禁用弹性滚动 */

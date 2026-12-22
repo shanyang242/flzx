@@ -1,6 +1,7 @@
 import type { StatisticsFlowApiItem } from "@/api/types";
 
 import { useMemo, useState } from "react";
+import { ArrowDown } from "lucide-react";
 
 import { useI18n } from "@/i18n";
 import { formatTraffic, formatTrafficAxis } from "@/utils/traffic";
@@ -71,19 +72,9 @@ function normalizeHourlyBuckets(
   return out;
 }
 
-export function HourlyFlowChart({
-  flows,
-  height = 128,
-}: {
-  flows: StatisticsFlowApiItem[];
-  height?: number;
-}) {
-  const { t } = useI18n();
-  const [activeIndex, setActiveIndex] = useState<number | null>(null);
-
-  const buckets = useMemo(() => normalizeHourlyBuckets(flows), [flows]);
-
-  const { total, peak, maxFlow } = useMemo(() => {
+function useHourlyFlow(flows: StatisticsFlowApiItem[]) {
+  return useMemo(() => {
+    const buckets = normalizeHourlyBuckets(flows);
     let sum = 0;
     let best: HourlyBucket | null = null;
 
@@ -95,16 +86,69 @@ export function HourlyFlowChart({
     }
 
     return {
+      buckets,
       total: sum,
       peak: best && best.flow > 0 ? best : null,
       maxFlow: best ? best.flow : 0,
     };
-  }, [buckets]);
+  }, [flows]);
+}
 
-  const active =
-    activeIndex !== null && activeIndex >= 0 && activeIndex < buckets.length
-      ? buckets[activeIndex]
-      : null;
+/** A compact shortcut to the detailed chart below the lists on phones. */
+export function HourlyFlowPreview({
+  flows,
+  onPress,
+}: {
+  flows: StatisticsFlowApiItem[];
+  onPress: () => void;
+}) {
+  const { t } = useI18n();
+  const { buckets, total, maxFlow, peak } = useHourlyFlow(flows);
+
+  return (
+    <button
+      className="col-span-full flex min-h-12 items-center gap-2 border-t border-divider px-3.5 text-left text-xs text-muted-data transition-colors focus-visible:-outline-offset-2 active:bg-default-100 md:hidden"
+      type="button"
+      onClick={onPress}
+    >
+      <span>{t("近 24 小时流量")}</span>
+      <span className="whitespace-nowrap text-sm font-semibold tabular-nums text-foreground">
+        {formatTraffic(total)}
+      </span>
+      <span
+        aria-hidden
+        className="ml-auto flex h-6 min-w-12 max-w-28 flex-1 items-end gap-px"
+      >
+        {buckets.map((bucket) => (
+          <span
+            key={bucket.key}
+            className={`min-h-px flex-1 rounded-t-sm ${bucket === peak ? "bg-primary" : "bg-foreground/60"}`}
+            style={{
+              height: maxFlow ? `${(bucket.flow / maxFlow) * 100}%` : 0,
+            }}
+          />
+        ))}
+      </span>
+      <ArrowDown aria-hidden className="size-3.5 shrink-0 text-foreground" />
+    </button>
+  );
+}
+
+export function HourlyFlowChart({
+  flows,
+  height = 128,
+}: {
+  flows: StatisticsFlowApiItem[];
+  height?: number;
+}) {
+  const { t } = useI18n();
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+  const [focusIndex, setFocusIndex] = useState<number | null>(null);
+  const { buckets, total, peak, maxFlow } = useHourlyFlow(flows);
+
+  const selectedIndex = activeIndex ?? focusIndex;
+  const active = selectedIndex === null ? null : buckets[selectedIndex];
+  const entryIndex = focusIndex ?? (peak ? buckets.indexOf(peak) : 0);
 
   const axisTop = maxFlow > 0 ? formatTrafficAxis(maxFlow) : "0";
   const axisMid = maxFlow > 0 ? formatTrafficAxis(maxFlow / 2) : "";
@@ -118,17 +162,23 @@ export function HourlyFlowChart({
             {formatTraffic(total)}
           </span>
         </div>
-        <div className="min-h-4 tabular-nums">
-          {active ? (
-            <span className="font-medium text-foreground">
+        <div className="grid min-h-4 tabular-nums">
+          <span
+            className={`col-start-1 row-start-1 ${active ? "invisible" : ""}`}
+          >
+            {peak ? (
+              <>
+                <span className="font-medium text-foreground">{t("峰值")}</span>{" "}
+                {formatTraffic(peak.flow)} ({peak.label})
+              </>
+            ) : (
+              t("近 24 小时暂无流量记录")
+            )}
+          </span>
+          {active && (
+            <span className="col-start-1 row-start-1 font-medium text-foreground">
               {active.label} · {formatTraffic(active.flow)}
             </span>
-          ) : peak ? (
-            <span>
-              {t("峰值")} {formatTraffic(peak.flow)} ({peak.label})
-            </span>
-          ) : (
-            <span>{t("近 24 小时暂无流量记录")}</span>
           )}
         </div>
       </div>
@@ -146,9 +196,11 @@ export function HourlyFlowChart({
 
         <div className="@container min-w-0 flex-1">
           <div
-            className="relative grid grid-cols-24 items-end border-b border-divider/80"
+            aria-label={t("近 24 小时流量")}
+            className="relative grid grid-cols-24 items-end border-b border-divider"
+            role="group"
             style={{ height }}
-            onMouseLeave={() => setActiveIndex(null)}
+            onPointerLeave={() => setActiveIndex(null)}
           >
             <div
               aria-hidden
@@ -164,27 +216,51 @@ export function HourlyFlowChart({
                 maxFlow > 0 && bucket.flow > 0
                   ? Math.max(6, Math.round((bucket.flow / maxFlow) * 100))
                   : 0;
-              const isSelected = activeIndex === idx;
+              const isSelected = selectedIndex === idx;
+              const highlighted = active ? isSelected : bucket === peak;
 
               return (
                 <button
                   key={bucket.key}
                   aria-label={`${bucket.label}: ${formatTraffic(bucket.flow)}`}
-                  className="group relative flex h-full min-w-0 items-end px-px focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring @min-[18rem]:px-[1.5px]"
-                  title={`${bucket.label} · ${formatTraffic(bucket.flow)}`}
+                  className="relative flex h-full min-w-0 items-end rounded-t px-px focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring @min-[18rem]:px-[1.5px]"
+                  tabIndex={idx === entryIndex ? 0 : -1}
                   type="button"
-                  onBlur={() => setActiveIndex(null)}
-                  onClick={() => setActiveIndex(idx)}
-                  onFocus={() => setActiveIndex(idx)}
-                  onMouseEnter={() => setActiveIndex(idx)}
+                  onBlur={() => setFocusIndex(null)}
+                  onClick={(event) =>
+                    event.currentTarget.focus({ preventScroll: true })
+                  }
+                  onFocus={() => setFocusIndex(idx)}
+                  onKeyDown={(event) => {
+                    const target = {
+                      ArrowLeft: Math.max(0, idx - 1),
+                      ArrowRight: Math.min(buckets.length - 1, idx + 1),
+                      Home: 0,
+                      End: buckets.length - 1,
+                    }[event.key];
+
+                    if (target === undefined) return;
+                    event.preventDefault();
+                    setActiveIndex(null);
+                    event.currentTarget.parentElement
+                      ?.querySelectorAll("button")
+                      [target]?.focus();
+                  }}
+                  onPointerEnter={(event) => {
+                    if (event.pointerType === "mouse") setActiveIndex(idx);
+                  }}
                 >
                   <span
-                    className={`w-full rounded-t-[2px] motion-safe:transition-colors ${
+                    className={`flow-bar w-full rounded-t-[3px] transition-[background-color,opacity] duration-150 ${
                       pct === 0
-                        ? "h-[2px] bg-default-200/70 dark:bg-default-100/60"
-                        : isSelected
+                        ? isSelected
+                          ? "h-0.5 bg-primary"
+                          : "h-0.5 bg-default-200/70 dark:bg-default-100/60"
+                        : highlighted
                           ? "bg-primary"
-                          : "bg-foreground/75 group-hover:bg-primary"
+                          : active
+                            ? "bg-foreground/35"
+                            : "bg-foreground/75"
                     }`}
                     style={pct > 0 ? { height: `${pct}%` } : undefined}
                   />

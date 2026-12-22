@@ -20,6 +20,15 @@ function checkVersion(version) {
 // Component tags are distinct Git refs. A full release and a single-component
 // release with the same number would overwrite the same numeric GHCR tag.
 export function plan({ component = "full", version, pushedTag }, tags = []) {
+  // Same-version promotion is opt-in and can never be inferred from a tag push.
+  if (component === "frontend-refresh") {
+    checkVersion(version);
+    if (pushedTag || !/^\d+\.\d+\.\d+$/.test(version) || !tags.includes(version) ||
+        tags.includes("frontend-" + version)) {
+      throw new Error("Select the existing numeric full release for a frontend refresh");
+    }
+    return { component: "frontend", version, tag: version, refresh: true };
+  }
   if (pushedTag) {
     component = components.find(c => pushedTag.startsWith(c + "-")) ?? "full";
     version = component === "full" ? pushedTag : pushedTag.slice(component.length + 1);
@@ -83,6 +92,73 @@ export function promotions(component, version, prefix, digests) {
   });
 }
 
+export function checkRefresh(env, latest, mainSha) {
+  if (env.GITHUB_EVENT_NAME !== "workflow_dispatch" || env.GITHUB_REF !== "refs/heads/main" ||
+      !mainSha || mainSha !== env.GITHUB_SHA ||
+      latest.tag_name !== env.VERSION || !latest.id || latest.draft || latest.prerelease ||
+      latest.immutable || (env.RELEASE_ID && String(latest.id) !== env.RELEASE_ID) ||
+      !["docker-compose-v4.yml", "install.sh"].every(name => latest.assets.some(a => a.name === name))) {
+    throw new Error("Refresh requires current main and the latest editable full release");
+  }
+}
+
+function refreshTarget(env) {
+  const api = path => execFileSync("gh", ["api", "repos/" + env.GITHUB_REPOSITORY + path], { encoding: "utf8" });
+  const latest = JSON.parse(api("/releases/latest"));
+  checkRefresh(env, latest, JSON.parse(api("/git/ref/heads/main")).object.sha);
+  return latest;
+}
+
+// These aliases keep the original and replacement multi-arch indexes pullable.
+function revision(version, digest) {
+  if (!digestPattern.test(digest)) throw new Error("Expected an image index digest");
+  return version + "-rev-" + digest.slice(7, 19);
+}
+
+export function refreshFrontend(image, version, next, docker) {
+  const inspect = tag => {
+    const info = docker(["inspect", image + ":" + tag]);
+    const match = /^Digest:\s+(sha256:[0-9a-f]{64})\s*$/m.exec(info);
+    if (!match) throw new Error("No index digest for " + tag);
+    return match[1];
+  };
+  const tagIndex = (digest, tags) => {
+    docker(["create", ...tags.flatMap(tag => ["-t", image + ":" + tag]), image + "@" + digest]);
+    for (const tag of tags) {
+      if (inspect(tag) !== digest) throw new Error("Digest mismatch for " + tag);
+    }
+  };
+  const candidate = revision(version, next);
+  const previous = inspect(version);
+  if (previous !== inspect("latest")) throw new Error("Version and latest differ. Check frontend tags first");
+  if (previous === next) throw new Error("This frontend is already published");
+  tagIndex(previous, [revision(version, previous)]);
+  tagIndex(next, [candidate]);
+  tagIndex(next, [version, "latest"]);
+  return previous;
+}
+
+export function frontendChanges(changelog, version) {
+  const section = changelog.replaceAll("\r\n", "\n").split(/^## /m).find(s => s.startsWith(version + "\n"));
+  const changes = section?.split(/^### /m).find(s => s.startsWith("前端更新（"));
+  if (!changes?.trim().includes("\n")) throw new Error("Missing dated frontend update for " + version);
+  return changes.trim();
+}
+
+export function refreshNotes(body, changes, env) {
+  const marker = "<!-- flzx-frontend -->";
+  const original = body.replace(/\r\n/g, "\n").split(marker).at(-1).trimStart();
+  const source = "https://github.com/" + env.GITHUB_REPOSITORY + "/tree/" + env.GITHUB_SHA + "/vite-frontend";
+  return [
+    "## " + changes,
+    "在部署目录执行以下命令，只拉取并重建前端容器。",
+    "```bash\ndocker compose -f docker-compose-v4.yml up -d --no-deps --pull always frontend\n```",
+    "[前端源码](" + source + ") · 前端镜像固定标签 `" + revision(env.VERSION, env.FRONTEND) +
+      "` · 上一版 `" + revision(env.VERSION, env.PREVIOUS) + "`",
+    marker, original,
+  ].join("\n\n");
+}
+
 function run(command, env) {
   const { COMPONENT: component, VERSION: version, BASELINE: base, GITHUB_REPOSITORY: repo } = env;
   const owner = repo.split("/")[0].toLowerCase();
@@ -91,7 +167,10 @@ function run(command, env) {
     const tags = execFileSync("git", ["tag", "--list"], { encoding: "utf8" }).split(/\r?\n/);
     const p = plan({ component, version, pushedTag }, tags);
     const out = { ...p, owner };
-    if (["backend", "frontend"].includes(p.component)) {
+    if (p.refresh) {
+      out.release_id = refreshTarget(env).id;
+      frontendChanges(readFileSync("doc/changelog.md", "utf8"), version);
+    } else if (["backend", "frontend"].includes(p.component)) {
       const latest = execFileSync("gh", ["api", "repos/" + repo + "/releases/latest"]);
       Object.assign(out, baseline(p.component, JSON.parse(latest)));
     }
@@ -99,6 +178,21 @@ function run(command, env) {
       appendFileSync(env.GITHUB_OUTPUT, key + "=" + val + "\n");
     }
     console.log("Release plan", out);
+  } else if (env.REFRESH === "true") {
+    if (component !== "frontend" || !env.RELEASE_ID) throw new Error("Only frontend may be refreshed");
+    const latest = refreshTarget(env);
+    if (command === "publish") {
+      const previous = refreshFrontend(env.REGISTRY + "/" + owner + "/" + images.frontend,
+        version, env.FRONTEND, args => execFileSync("docker", ["buildx", "imagetools", ...args], { encoding: "utf8" }));
+      appendFileSync(env.GITHUB_OUTPUT, "previous=" + previous + "\n");
+    } else if (command === "refresh-notes") {
+      const changes = frontendChanges(readFileSync("doc/changelog.md", "utf8"), version);
+      const body = refreshNotes(latest.body ?? "", changes, env);
+      execFileSync("gh", ["api", "--method", "PATCH", "repos/" + repo + "/releases/" + latest.id,
+        "--input", "-"], { input: JSON.stringify({ body }) });
+    } else {
+      throw new Error("Refresh does not replace release assets");
+    }
   } else if (command === "compose") {
     const yaml = compose(readFileSync("docker-compose-v4.yml", "utf8"), component,
       version, base || version, owner);

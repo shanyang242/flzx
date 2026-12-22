@@ -25,6 +25,9 @@
   --content1: #ffffff;
   --divider: #ededed;
   --muted-data: #626973;
+  --panel-shadow: 0 1px 3px rgb(0 0 0 / 0.05), 0 0 0 1px rgb(0 0 0 / 0.045);
+  --ease-out-panel: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-slide: cubic-bezier(0.32, 0.72, 0, 1);
 
   --default-50: #fafafa;
   --default-100: #f5f5f5;
@@ -115,6 +118,7 @@
   --content1: #181a1e;
   --divider: #25282e;
   --muted-data: #a3abb9;
+  --panel-shadow: 0 0 0 1px var(--divider);
 
   --default-50: #1d2025;
   --default-100: #25282f;
@@ -172,6 +176,27 @@ body {
   color: var(--foreground);
   height: 100%;
   overflow-x: hidden;
+}
+
+@layer base {
+  :where(button:enabled, [role="button"]:not([aria-disabled="true"]), select:enabled) {
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  :where(button, a, [role="button"], select):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}
+
+/* Keep text entry at native scale when a phone opens the keyboard. */
+@media (max-width: 767px) {
+  input:not([type="checkbox"], [type="radio"], [type="file"]),
+  textarea,
+  select {
+    font-size: 1rem;
+  }
 }
 
 /* A plain <select> with the same chevron as the panel's own selects. */
@@ -241,16 +266,17 @@ body {
    opens, the list slides back from the left. Transform and opacity only, so
    the slide stays on the compositor. */
 .config-pane-push {
-  animation: configPanePush 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+  animation: configPanePush 280ms var(--ease-slide);
 }
 
 .config-pane-pop {
-  animation: configPanePop 0.28s cubic-bezier(0.32, 0.72, 0, 1);
+  animation: configPanePop 280ms var(--ease-slide);
 }
 
 @keyframes configPanePush {
   from {
-    transform: translateX(100%);
+    opacity: 0;
+    transform: translateX(1.5rem);
   }
   to {
     transform: translateX(0);
@@ -260,7 +286,7 @@ body {
 @keyframes configPanePop {
   from {
     opacity: 0;
-    transform: translateX(-25%);
+    transform: translateX(-1rem);
   }
   to {
     opacity: 1;
@@ -272,20 +298,21 @@ body {
    level down slides in like a settings group, back slides the other way,
    and switching tab-bar pages fades. */
 .h5-shell .route-push {
-  animation: configPanePush 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+  animation: configPanePush 280ms var(--ease-slide);
 }
 
 .h5-shell .route-pop {
-  animation: configPanePop 0.3s cubic-bezier(0.32, 0.72, 0, 1);
+  animation: configPanePop 280ms var(--ease-slide);
 }
 
-.h5-shell .route-fade {
-  animation: routeFade 0.22s ease-out;
+.h5-shell .route-fade,
+.desktop-shell .desktop-page-enter {
+  animation: routeFade 240ms var(--ease-out-panel);
 }
 
 @keyframes routeFade {
   from {
-    opacity: 0;
+    opacity: 0.4;
     transform: translateY(6px);
   }
   to {
@@ -296,28 +323,8 @@ body {
 
 /* Content under a segmented tab, after the tab changes (PageTabs marks the
    parent for a moment). */
-.h5-shell .tabs-switched > .page-tabs ~ * {
-  animation: tabContentIn 0.2s ease-out;
-}
-
-@keyframes tabContentIn {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .config-pane-push,
-  .config-pane-pop,
-  .h5-shell .route-push,
-  .h5-shell .route-pop,
-  .h5-shell .route-fade,
-  .h5-shell .tabs-switched > .page-tabs ~ * {
-    animation-duration: 0.01ms;
-  }
+.tabs-switched > .page-tabs ~ * {
+  animation: uiFadeIn 180ms ease-out;
 }
 
 /* Where a search result lands: a short flash around the setting. */
@@ -413,11 +420,46 @@ body {
   line-height: 2rem;
 }
 
-/* Subtle neutral desktop canvas tint in light mode so white cards separate cleanly */
 @media (min-width: 768px) {
   :root:not(.dark):not(.has-custom-bg) .admin-canvas {
     background-color: #f6f7f9;
   }
+}
+
+.h5-shell.bg-mesh-gradient,
+.h5-shell .phone-sticky-bar {
+  background-color: var(--default-100);
+}
+
+.dark .h5-shell.bg-mesh-gradient,
+.dark .h5-shell .phone-sticky-bar {
+  background-color: var(--background);
+}
+
+.page-search:focus-within {
+  border-color: var(--muted-data);
+}
+
+.page-tabs > [role="tab"]:focus-visible,
+.list-row:focus-visible,
+.filter-pills button:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Table rows handle clicks. The name gives keyboard users the same action. */
+.table-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--foreground);
+  font-weight: 500;
+  border-radius: 0.25rem;
+  transition: color 150ms ease;
+}
+
+tr:hover .table-name,
+.table-name:focus-visible {
+  color: var(--primary);
 }
 
 @layer utilities {
@@ -439,14 +481,6 @@ body {
    their parts with the classes below; desktop ignores them. These rules are
    outside Tailwind's layers on purpose, so they win over a part's own
    desktop utilities. */
-.h5-shell.bg-mesh-gradient {
-  background-color: var(--default-100);
-}
-
-.dark .h5-shell.bg-mesh-gradient {
-  background-color: var(--background);
-}
-
 .h5-shell .page-title {
   font-size: 1.625rem;
   line-height: 2rem;
@@ -503,13 +537,21 @@ body {
 }
 
 .h5-shell .list-row:is(button, [role="button"]):active,
-.h5-shell .list-row[data-selected="true"] {
+.h5-shell .phone-card[role="button"]:active,
+.h5-shell .list-row[data-selected="true"],
+.h5-shell .phone-card[aria-pressed="true"] {
   background-color: var(--default-200);
 }
 
 .dark .h5-shell .list-row:is(button, [role="button"]):active,
-.dark .h5-shell .list-row[data-selected="true"] {
+.dark .h5-shell .phone-card[role="button"]:active,
+.dark .h5-shell .list-row[data-selected="true"],
+.dark .h5-shell .phone-card[aria-pressed="true"] {
   background-color: var(--default-100);
+}
+
+.h5-shell .phone-card[aria-pressed="true"] {
+  border-color: var(--foreground);
 }
 
 .h5-shell .list-group-title {
@@ -607,18 +649,6 @@ body {
   pointer-events: none;
 }
 
-.h5-shell .page-tabs[data-indicator="moving"] .page-tabs-indicator {
-  transition:
-    transform 0.28s cubic-bezier(0.32, 0.72, 0, 1),
-    width 0.28s cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .h5-shell .page-tabs[data-indicator="moving"] .page-tabs-indicator {
-    transition: none;
-  }
-}
-
 .h5-shell .page-search {
   height: 2.5rem;
   border-color: var(--divider);
@@ -626,46 +656,11 @@ body {
   background-color: var(--content1);
 }
 
-.h5-shell .page-search:focus-within {
-  border-color: var(--muted-data);
-}
-
 .dark .h5-shell .page-search {
   background-color: var(--default-50);
 }
 
-.h5-shell .page-search input {
-  font-size: 1rem;
-}
-
-/* Sticky bars sit on the grey page, not on white. */
-.h5-shell .phone-sticky-bar {
-  background-color: var(--default-100);
-}
-
-.dark .h5-shell .phone-sticky-bar {
-  background-color: var(--background);
-}
-
-/* ---------------------------------------------------------------- desktop
-   Subtle GPU-composited motion and tactile depth for the desktop layout
-   (layouts/admin.tsx, class desktop-shell). Mobile (.h5-shell) keeps its
-   own iOS-settings transitions above. */
-.desktop-shell .desktop-page-enter {
-  animation: desktopPageEnter 0.22s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes desktopPageEnter {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
-}
-
+/* Desktop navigation and tabs */
 .desktop-shell .page-tabs {
   position: relative;
 }
@@ -685,25 +680,10 @@ body {
   pointer-events: none;
 }
 
-.desktop-shell .page-tabs[data-indicator="moving"] .page-tabs-indicator {
+.page-tabs[data-indicator="moving"] .page-tabs-indicator {
   transition:
-    transform 0.26s cubic-bezier(0.32, 0.72, 0, 1),
-    width 0.26s cubic-bezier(0.32, 0.72, 0, 1);
-}
-
-.desktop-shell .tabs-switched > .page-tabs ~ * {
-  animation: desktopTabContentIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes desktopTabContentIn {
-  from {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+    transform 260ms var(--ease-slide),
+    width 260ms var(--ease-slide);
 }
 
 .desktop-shell .sidebar-active-indicator {
@@ -711,14 +691,10 @@ body {
   left: 0;
   right: 0;
   top: 0;
-  border-radius: 0.5rem;
+  border-radius: 0.625rem;
   background-color: var(--default-100);
   pointer-events: none;
   z-index: 0;
-}
-
-.dark .desktop-shell .sidebar-active-indicator {
-  background-color: var(--default-100);
 }
 
 .desktop-shell .sidebar-active-indicator::before {
@@ -727,26 +703,42 @@ body {
   left: 0;
   top: 22%;
   bottom: 22%;
-  width: 2.5px;
+  width: 3px;
   border-radius: 9999px;
   background-color: var(--foreground);
 }
 
 .desktop-shell .sidebar-nav[data-indicator="moving"] .sidebar-active-indicator {
-  transition:
-    transform 0.24s cubic-bezier(0.32, 0.72, 0, 1),
-    height 0.24s cubic-bezier(0.32, 0.72, 0, 1);
+  transition: transform 240ms var(--ease-slide);
 }
 
-.desktop-shell .list-row {
-  border-radius: 0.5rem;
-  transition:
-    background-color 0.15s ease,
-    transform 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+.desktop-shell .rows-panel {
+  border-radius: 0.75rem;
+  background-color: var(--content1);
+  box-shadow: var(--panel-shadow);
+  padding: 0.25rem 0.5rem;
 }
 
-.desktop-shell .list-row:active {
-  transform: scale(0.996);
+.desktop-shell .rows-panel .list-group-title {
+  padding: 0.875rem 0.75rem;
+  color: var(--default-700);
+  font-size: 0.875rem;
+}
+
+.list-row {
+  transition: background-color 150ms ease;
+}
+
+.desktop-shell .list-row:active,
+.desktop-shell .list-row:focus-visible,
+.desktop-shell .list-row[data-selected="true"] {
+  background-color: var(--default-100);
+}
+
+@media (hover: hover) {
+  .desktop-shell .list-row:not([data-selected]):hover {
+    background-color: color-mix(in srgb, var(--default-100) 60%, var(--content1));
+  }
 }
 
 /* Unobtrusive thin scrollbar for desktop main pane. */
@@ -786,6 +778,66 @@ body {
   animation: uiFadeIn 0.2s ease-out;
 }
 
+/* Radix Presence waits for these animations before restoring focus. The
+   individual translate utility stays in charge of centering the dialog. */
+[data-slot="dialog-overlay"] {
+  animation: uiFadeIn 200ms ease-out;
+}
+
+[data-slot="dialog-content"] {
+  animation: dialogEnter 240ms var(--ease-out-panel);
+}
+
+[data-slot="dialog-content"][data-state="closed"],
+[data-slot="dialog-overlay"][data-state="closed"] {
+  animation: uiFadeOut 150ms ease-in;
+}
+
+[data-slot="dialog-content"][data-state="closed"] {
+  pointer-events: none;
+  animation-name: dialogExit;
+}
+
+[data-slot="modal-body"] {
+  overscroll-behavior: contain;
+}
+
+@keyframes dialogEnter {
+  from {
+    transform: translateY(10px) scale(0.98);
+    opacity: 0;
+  }
+}
+
+@keyframes dialogExit {
+  to {
+    transform: translateY(4px) scale(0.99);
+    opacity: 0;
+  }
+}
+
+@keyframes uiFadeOut {
+  to {
+    opacity: 0;
+  }
+}
+
+/* Reveal the actual bar heights once, without replaying during polling. */
+@media (prefers-reduced-motion: no-preference) {
+  .flow-bar {
+    animation: flowReveal 380ms var(--ease-out-panel);
+  }
+}
+
+@keyframes flowReveal {
+  from {
+    clip-path: inset(100% 0 0);
+  }
+  to {
+    clip-path: inset(0);
+  }
+}
+
 @keyframes uiFadeIn {
   from {
     opacity: 0;
@@ -816,15 +868,44 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  /* react-hot-toast scales string icons independently of the toast itself. */
+  .panel-toast > div:first-child:not([role]) {
+    opacity: 1;
+    transform: none;
+    animation: none;
+  }
+
+  .config-pane-push,
+  .config-pane-pop,
+  .h5-shell .route-push,
+  .h5-shell .route-pop,
+  .h5-shell .route-fade,
   .desktop-shell .desktop-page-enter,
-  .desktop-shell .tabs-switched > .page-tabs ~ *,
+  .tabs-switched > .page-tabs ~ *,
   .ui-fade-in,
+  .captcha-modal-enter,
+  .captcha-backdrop-enter {
+    animation: uiFadeIn 150ms ease-out;
+  }
+
+  .animate-spin,
+  [data-slot="checkbox-indicator"],
   .skeleton-shimmer {
     animation: none;
   }
-  .desktop-shell .page-tabs[data-indicator="moving"] .page-tabs-indicator,
+
+  :is([data-slot="dialog-content"], [role="menu"])[data-state="open"] {
+    animation: uiFadeIn 150ms ease-out;
+  }
+
+  :is([data-slot="dialog-content"], [role="menu"])[data-state="closed"] {
+    animation: uiFadeOut 120ms ease-in;
+  }
+
+  .page-tabs[data-indicator="moving"] .page-tabs-indicator,
   .desktop-shell .sidebar-nav[data-indicator="moving"] .sidebar-active-indicator,
-  .desktop-shell .list-row {
+  [data-slot="switch-thumb"],
+  .transition-transform {
     transition: none;
   }
 }

@@ -32,7 +32,10 @@ import {
   getTunnelList,
 } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
-import { HourlyFlowChart } from "@/components/hourly-flow-chart";
+import {
+  HourlyFlowChart,
+  HourlyFlowPreview,
+} from "@/components/hourly-flow-chart";
 import { PageLoadingState } from "@/components/page-state";
 import {
   markPageCached,
@@ -115,22 +118,24 @@ function MetricCell({
 
   return (
     <button
-      className="group flex min-w-0 flex-col gap-1 px-2.5 py-3 text-left transition-colors hover:bg-content1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring active:bg-default-100 min-[360px]:px-3.5 sm:gap-1.5 sm:px-5 sm:py-2"
+      className="group flex min-w-0 flex-col gap-1 border-l border-border px-2.5 py-3 text-left transition-colors first:border-l-0 hover:bg-content1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring active:bg-default-100 min-[360px]:px-3.5 sm:gap-1.5 sm:px-5 sm:py-4"
       type="button"
       onClick={onPress}
     >
       <span className="flex items-center gap-1 text-xs font-medium text-default-700 sm:gap-2 sm:text-sm">
-        <span className="hidden text-muted-data sm:inline">{icon}</span>
+        <span className="hidden size-6 place-items-center rounded-md bg-default-100 text-muted-data sm:grid [&>svg]:size-4">
+          {icon}
+        </span>
         {label}
-        <ChevronRight className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-data transition-transform motion-safe:group-hover:translate-x-0.5" />
+        <ChevronRight className="ml-auto size-4 shrink-0 text-muted-data transition-[translate,color] group-hover:text-foreground motion-safe:group-hover:translate-x-0.5" />
       </span>
 
       <span className="flex flex-wrap items-baseline gap-x-1 tabular-nums">
-        <span className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+        <span className="text-2xl font-semibold tracking-tight text-foreground sm:text-[1.75rem] sm:leading-8">
           {value}
         </span>
         {total !== undefined && (
-          <span className="whitespace-nowrap text-xs text-muted-data sm:text-sm">
+          <span className="whitespace-nowrap text-xs text-muted-data sm:ml-0.5 sm:text-base">
             / {total}
           </span>
         )}
@@ -179,6 +184,7 @@ export function AdminOverview() {
   >(PAGE, "statisticsFlows", []);
 
   const loadPending = useRef(0);
+  const trafficRef = useRef<HTMLDivElement>(null);
 
   const load = useCallback(async (options?: { silent?: boolean }) => {
     const silent = options?.silent ?? false;
@@ -365,7 +371,7 @@ export function AdminOverview() {
                         ` ${t("等 {count} 个", { count: g.items.length })}`}
                     </span>
                   </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-default-300 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-foreground" />
+                  <ChevronRight className="size-4 shrink-0 text-muted-data transition-[translate,color] group-hover:text-foreground motion-safe:group-hover:translate-x-0.5" />
                 </button>
               );
             })}
@@ -374,7 +380,7 @@ export function AdminOverview() {
       )}
 
       {/* Unified Horizontal Metric Bar */}
-      <div className="phone-card phone-card-fill grid grid-cols-3 divide-x divide-border overflow-hidden rounded-xl">
+      <div className="phone-card phone-card-fill grid grid-cols-3 overflow-hidden rounded-xl">
         <MetricCell
           foot={
             nodes.length === 0
@@ -431,6 +437,22 @@ export function AdminOverview() {
           total={forwards.length || undefined}
           value={activeForwards.length}
           onPress={() => navigate("/forward")}
+        />
+        <HourlyFlowPreview
+          flows={statisticsFlows}
+          onPress={() => {
+            const chart = trafficRef.current;
+
+            if (!chart) return;
+            chart.focus({ preventScroll: true });
+            chart.scrollIntoView({
+              block: "center",
+              behavior: window.matchMedia("(prefers-reduced-motion: reduce)")
+                .matches
+                ? "instant"
+                : "smooth",
+            });
+          }}
         />
       </div>
 
@@ -534,7 +556,7 @@ export function AdminOverview() {
             <div className="mb-4 border-t border-divider/80 pt-3">
               <div className="text-xs text-muted-data">{t("转发累计流量")}</div>
               <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 tabular-nums">
-                <div className="text-xl font-semibold tracking-tight text-foreground">
+                <div className="text-2xl font-semibold tracking-tight text-foreground">
                   {formatTraffic(forwardIn + forwardOut)}
                 </div>
                 <div className="flex flex-wrap gap-x-3 text-xs text-muted-data">
@@ -548,7 +570,11 @@ export function AdminOverview() {
               </div>
             </div>
 
-            <div className="mb-4 border-b border-divider/70 pb-3.5">
+            <div
+              ref={trafficRef}
+              className="mb-4 border-b border-divider/70 pb-3.5 focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring"
+              tabIndex={-1}
+            >
               <HourlyFlowChart flows={statisticsFlows} height={116} />
             </div>
 

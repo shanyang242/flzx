@@ -129,7 +129,7 @@ function ForwardSortableListRow({
             </>
           }
           footer={
-            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-muted-data [overflow-wrap:anywhere] sm:font-mono sm:text-[0.8125rem] @min-[44rem]:grid @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
+            <div className="flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs tabular-nums text-muted-data [overflow-wrap:anywhere] sm:gap-x-1.5 sm:font-mono sm:text-[0.8125rem] @min-[44rem]:grid @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
               <span>
                 {formatInAddress(forward.inIp, forward.inPort) || "-"}
               </span>
@@ -155,7 +155,7 @@ function ForwardSortableListRow({
               >
                 {traffic}
               </button>
-              <span className="flex min-w-[4.25rem] items-center justify-end gap-4 sm:gap-2">
+              <span className="flex min-w-[4.25rem] items-center justify-end gap-2">
                 {canToggle && (
                   <Switch
                     aria-label={`启用${forward.name}`}
@@ -194,7 +194,7 @@ export function ForwardQuotaBanner({
   const { t: tr } = useI18n();
 
   return (
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-content1 px-4 py-3 text-[0.8125rem] text-default-600">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-content1 px-4 py-3 text-[0.8125rem] text-default-600 shadow-panel">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <span>
           {tr("中转流量：")}
@@ -257,7 +257,7 @@ export function ForwardTableView({
   const { t: tr } = useI18n();
 
   return (
-    <div className="phone-card phone-card-fill overflow-x-auto rounded-xl border border-divider bg-content1">
+    <div className="phone-card phone-card-fill overflow-x-auto rounded-xl bg-content1 shadow-panel">
       <table className="w-full min-w-[740px] text-left text-[0.8125rem]">
         <thead className="border-b border-divider bg-default-50/70 text-muted-data">
           <tr>
@@ -317,9 +317,14 @@ export function ForwardTableView({
                       }`}
                       title={statusDisplay.text}
                     />
-                    <span className="truncate font-medium text-foreground">
+                    <button
+                      aria-haspopup={selectMode ? undefined : "dialog"}
+                      aria-pressed={selectMode ? selected : undefined}
+                      className="table-name"
+                      type="button"
+                    >
                       {forward.name}
-                    </span>
+                    </button>
                   </div>
                 </td>
                 <td className="max-w-[10rem] truncate px-3 py-2.5 text-muted-data">
@@ -452,11 +457,11 @@ export function ForwardGroupedListView({
         return (
           <section
             key={`group-${group.userId}-${group.userName}`}
-            className="space-y-1 sm:rounded-xl sm:bg-content1 sm:px-3 sm:pb-1"
+            className="space-y-1 sm:rounded-xl sm:bg-content1 sm:px-3 sm:pb-1 sm:shadow-panel"
           >
             {groupedForwards.length > 1 && (
               <div className="flex items-center gap-2 px-1 sm:px-2 sm:pt-4">
-                <span className="truncate text-sm font-medium">
+                <span className="truncate text-[0.9375rem] font-medium">
                   {group.userName}
                 </span>
                 {isSelfGroup && (

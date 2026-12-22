@@ -148,7 +148,7 @@ export function InstallCommandModal({
                   <button
                     key={item.key}
                     aria-selected={active}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-all duration-150 sm:text-sm ${
+                    className={`flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors duration-150 sm:text-sm ${
                       active
                         ? "bg-background text-foreground shadow-xs"
                         : "text-default-500 hover:text-foreground"

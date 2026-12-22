@@ -85,7 +85,7 @@ function RowGroup({
           {title}
         </h2>
       )}
-      <div className="phone-card divide-y divide-divider border-b border-divider">
+      <div className="phone-card divide-y divide-divider md:rounded-xl md:bg-content1 md:px-4 md:shadow-panel">
         {items.map((item) => (
           <button
             key={item.key}
@@ -111,7 +111,7 @@ function RowGroup({
               </span>
               {item.description && (
                 <span
-                  className={`truncate text-default-400 ${tiles ? "block text-[13px]" : "hidden text-xs sm:block"}`}
+                  className={`truncate text-muted-data ${tiles ? "block text-[13px]" : "hidden text-xs sm:block"}`}
                 >
                   {item.description}
                 </span>
@@ -119,7 +119,7 @@ function RowGroup({
             </span>
             {item.status && (
               <span
-                className={`max-w-[45%] truncate text-xs ${item.active ? "text-default-600" : "text-default-400"}`}
+                className={`max-w-[45%] truncate text-xs ${item.active ? "text-default-600" : "text-muted-data"}`}
               >
                 {item.status}
               </span>
@@ -312,7 +312,7 @@ export default function ProfilePage() {
   ) : (
     <div className="flex items-baseline justify-between gap-3 border-b border-divider px-1 pb-3">
       <span className="truncate text-sm">{username}</span>
-      <span className="shrink-0 text-xs text-default-400">
+      <span className="shrink-0 text-xs text-muted-data">
         {admin ? t("管理员") : t("普通用户")}
       </span>
     </div>
@@ -353,12 +353,12 @@ export default function ProfilePage() {
       {isH5 && (
         <VersionFooter
           containerClassName="mt-8 text-center"
-          poweredClassName="text-xs text-default-400"
+          poweredClassName="text-xs text-muted-data"
           updateBadgeClassName="ml-1.5 text-foreground"
           version={
             isWebViewFunc() ? siteConfig.app_version : siteConfig.version
           }
-          versionClassName="mt-1 text-xs text-default-400"
+          versionClassName="mt-1 text-xs text-muted-data"
         />
       )}
 

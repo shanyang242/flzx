@@ -16,7 +16,7 @@ export function DemoBanner() {
   if (!open) {
     return (
       <button
-        className="fixed bottom-[calc(5rem+var(--safe-area-bottom))] right-3 z-[60] flex items-center gap-1.5 rounded-full bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground shadow-lg transition-transform active:scale-95 lg:bottom-4"
+        className="absolute right-4 top-[calc(0.5rem+var(--safe-area-top))] z-40 flex items-center rounded-full bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-[background-color,scale] hover:bg-primary/90 motion-safe:active:scale-95 md:fixed md:bottom-4 md:top-auto md:border md:border-primary/20"
         type="button"
         onClick={() => setOpen(true)}
       >
@@ -26,13 +26,13 @@ export function DemoBanner() {
   }
 
   return (
-    <div className="fixed bottom-[calc(5rem+var(--safe-area-bottom))] right-3 z-[60] w-[min(21rem,calc(100vw-24px))] rounded-2xl border border-divider bg-content1/95 p-3.5 text-xs shadow-xl backdrop-blur-md lg:bottom-4">
+    <div className="fixed bottom-[calc(5rem+var(--safe-area-bottom))] right-3 z-40 w-[min(21rem,calc(100vw-24px))] rounded-2xl border border-divider bg-content1/95 p-3.5 text-xs shadow-xl backdrop-blur-md lg:bottom-4">
       <div className="mb-1.5 flex items-center justify-between gap-2">
         <span className="text-sm font-semibold">{t("FLZX 在线演示")}</span>
         <div className="flex items-center gap-1">
           <button
             aria-label={t("收起")}
-            className="rounded-md p-1 text-default-400 transition-colors hover:bg-default-100 hover:text-foreground"
+            className="grid size-8 place-items-center rounded-lg text-default-400 transition-colors hover:bg-default-100 hover:text-foreground active:bg-primary-50 active:text-primary"
             type="button"
             onClick={() => setOpen(false)}
           >
@@ -47,7 +47,7 @@ export function DemoBanner() {
       {/* Role switcher: experience both admin panel and user portal */}
       <div className="mt-2.5 grid grid-cols-2 gap-1 rounded-lg bg-default-100 p-0.5">
         <button
-          className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 font-medium transition-all ${
+          className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 font-medium transition-colors ${
             role === "admin"
               ? "bg-background text-foreground shadow-xs"
               : "text-default-500 hover:text-foreground"
@@ -59,7 +59,7 @@ export function DemoBanner() {
           <span>{t("管理员")}</span>
         </button>
         <button
-          className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 font-medium transition-all ${
+          className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 font-medium transition-colors ${
             role === "user"
               ? "bg-background text-foreground shadow-xs"
               : "text-default-500 hover:text-foreground"

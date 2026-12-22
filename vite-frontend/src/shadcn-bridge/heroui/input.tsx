@@ -79,7 +79,7 @@ export function Input({
     >
       <div
         className={cn(
-          "relative flex items-center rounded-md transition-[border-color,box-shadow] duration-150",
+          "relative flex items-center rounded-lg transition-[border-color,box-shadow] duration-150",
           variant === "bordered"
             ? "border border-input focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/25"
             : "",

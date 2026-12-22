@@ -52,11 +52,12 @@ export function ActionSheet({
       classNames={{ base: modalBase }}
       isOpen={isOpen}
       placement="center"
+      scrollBehavior="inside"
       size="md"
       onOpenChange={(open) => !open && onClose()}
     >
       <ModalContent>
-        <ModalHeader className="flex flex-col gap-0.5">
+        <ModalHeader closable className="flex flex-col gap-0.5">
           <h2 className="break-all text-base font-semibold">{title}</h2>
           {subtitle && (
             <div className="text-[0.8125rem] font-normal text-muted-data">
@@ -72,7 +73,7 @@ export function ActionSheet({
             {ordered.map((a) => (
               <button
                 key={a.key}
-                className={`min-h-10 min-w-0 rounded-lg border border-divider px-2 py-1.5 text-sm font-medium transition-colors active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 sm:min-h-9 ${
+                className={`min-h-11 min-w-0 rounded-[10px] border border-divider px-2 py-1.5 text-sm font-medium transition-[background-color,border-color,scale] duration-150 motion-safe:active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 sm:min-h-10 ${
                   a.color === "danger"
                     ? "text-danger-700 hover:border-danger/40 hover:bg-danger-50 dark:text-danger-400 dark:hover:bg-danger-900/20"
                     : a.color === "primary"

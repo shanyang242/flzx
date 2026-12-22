@@ -154,7 +154,7 @@ export function ConfigCard({
 
   return (
     <div
-      className={`rounded-xl border border-divider/80 bg-content1 p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${
+      className={`rounded-xl bg-content1 p-5 shadow-panel ${
         fullWidth ? "lg:col-span-2" : ""
       }`}
     >
@@ -208,9 +208,9 @@ export function ConfigTopNav({
           <button
             key={item.id}
             aria-current={isActive ? "page" : undefined}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs transition-all [&_svg]:h-3.5 [&_svg]:w-3.5 ${
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-[0.8125rem] transition-colors [&_svg]:h-3.5 [&_svg]:w-3.5 ${
               isActive
-                ? "bg-content1 font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-divider/80 dark:bg-default-200/90"
+                ? "bg-content1 font-medium text-foreground shadow-sm dark:bg-default-200/90"
                 : "text-muted-data hover:bg-content1/50 hover:text-foreground"
             }`}
             type="button"

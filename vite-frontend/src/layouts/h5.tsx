@@ -10,6 +10,7 @@ import React from "react";
 import { useNavigate, useLocation } from "react-router-dom";
 
 import { BrandLogo } from "@/components/brand-logo";
+import { SegmentIndicator } from "@/components/segment-indicator";
 import { siteConfig } from "@/config/site";
 import { useRouteTransition } from "@/hooks/useRouteTransition";
 import { useScrollTopOnPathChange } from "@/hooks/useScrollTopOnPathChange";
@@ -76,6 +77,11 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
   const admin = isAdmin();
   const { t } = useI18n();
   const tabItems = admin ? adminTabItems : userTabItems;
+  const activePath =
+    admin && ["/config", "/user"].includes(location.pathname)
+      ? "/profile"
+      : location.pathname;
+  const activeIndex = tabItems.findIndex((item) => item.path === activePath);
 
   useScrollTopOnPathChange();
   const transition = useRouteTransition();
@@ -105,21 +111,23 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
       <div aria-hidden className="h-[calc(5rem+var(--safe-area-bottom))]" />
 
       {/* 底部悬浮 Tabbar：圆角胶囊，选中项带底色。纯色不加模糊，滚动更流畅 */}
-      <nav className="fixed inset-x-3 bottom-[calc(0.5rem+var(--safe-area-bottom))] z-30 flex h-[3.75rem] items-center gap-0.5 rounded-[1.75rem] border border-divider bg-content1 p-1 shadow-[0_6px_24px_rgba(0,0,0,0.08)] dark:bg-default-50 dark:shadow-none">
-        {tabItems.map((item) => {
-          const isActive =
-            location.pathname === item.path ||
-            (admin &&
-              item.path === "/profile" &&
-              ["/config", "/user"].includes(location.pathname));
+      <nav className="fixed inset-x-3 bottom-[calc(0.5rem+var(--safe-area-bottom))] z-30 flex h-[3.75rem] items-center rounded-[1.75rem] border border-divider bg-content1 p-1 shadow-[0_6px_24px_rgba(0,0,0,0.08)] dark:bg-default-50 dark:shadow-none">
+        <SegmentIndicator
+          className="rounded-3xl bg-default-100 dark:bg-default-200"
+          count={tabItems.length}
+          index={activeIndex}
+          inset="inset-1"
+        />
+        {tabItems.map((item, index) => {
+          const isActive = index === activeIndex;
 
           return (
             <button
               key={item.path}
               aria-current={isActive ? "page" : undefined}
-              className={`flex h-full min-w-0 flex-1 flex-col items-center justify-center rounded-3xl transition-colors duration-200 active:scale-95 ${
+              className={`flex h-full min-w-0 flex-1 flex-col items-center justify-center rounded-3xl transition-[color,scale] duration-200 motion-safe:active:scale-95 ${
                 isActive
-                  ? "bg-default-100 text-foreground dark:bg-default-200"
+                  ? "text-foreground [&_svg]:stroke-[2.25]"
                   : "text-muted-data hover:text-foreground"
               }`}
               onClick={() => navigate(item.path)}
