@@ -10,9 +10,8 @@ import (
 // -ldflags "-X go-backend/internal/http/handler.githubRepo=owner/repo".
 var githubRepo = "shanyang242/flzx"
 
-// pinnedReleaseVersion and pinnedInstallScriptSHA256 are injected at release
-// build time via -ldflags so the panel verifies install.sh against a trusted
-// digest independent of any download proxy.
+// The backend pins an Agent release tag and the trusted digest of its installer.
+// The Agent and backend can be published on different schedules.
 var (
 	pinnedReleaseVersion      = ""
 	pinnedInstallScriptSHA256 = ""

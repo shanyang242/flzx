@@ -202,7 +202,7 @@ ensure_download_url_initialized() {
   ensure_alpine_runtime_dependencies || return 1
   local arch version direct_url
   arch=$(get_architecture) || return 1
-  version="${PINNED_VERSION:-${FLZX_VERSION:-${VERSION:-}}}"
+  version="${PINNED_VERSION:-${FLZX_AGENT_VERSION:-${FLZX_VERSION:-${VERSION:-}}}}"
   if [[ -n "$version" && "$version" != latest ]]; then
     direct_url="https://github.com/$REPO/releases/download/$version/flzx-agent-$arch"
   else

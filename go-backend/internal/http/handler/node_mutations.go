@@ -453,16 +453,22 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	version := installReleaseVersion()
+	tag, expectedSHA, err := agentRelease()
+	if err != nil {
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		return
+	}
+	// Component releases have a namespaced Git tag but a numeric container tag.
+	version := strings.TrimPrefix(tag, "agent-")
 	scriptURL := fmt.Sprintf("https://github.com/%s/releases/latest/download/install.sh", githubRepo)
-	if version != "latest" {
-		scriptURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/install.sh", githubRepo, version)
+	if tag != "latest" {
+		scriptURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/install.sh", githubRepo, tag)
 	}
 
 	// Keep the verified release origin independent of user-provided arguments.
 	const httpsOnly = " --proto '=https' --proto-redir '=https'"
 	cmd := "curl -fsSL " + scriptURL + " -o ./install.sh" + httpsOnly
-	if expectedSHA := trustedInstallScriptSHA256(); expectedSHA != "" {
+	if expectedSHA != "" {
 		cmd += fmt.Sprintf(" && printf '%%s  ./install.sh\\n' '%s' | sha256sum -c -", expectedSHA)
 	} else {
 		cmd += " && curl -fsSL " + scriptURL + ".sha256 -o ./install.sh.sha256" + httpsOnly + " && sha256sum -c ./install.sh.sha256 && rm -f ./install.sh.sha256"
@@ -486,11 +492,30 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func installReleaseVersion() string {
-	if v := strings.TrimSpace(pinnedReleaseVersion); v != "" {
-		return v
+var agentReleaseTag = regexp.MustCompile(`^(agent-)?[0-9][0-9A-Za-z.-]{0,127}$`)
+
+// Never reuse the embedded install.sh digest for a different release. Only
+// unpinned local builds may download both the installer and its checksum.
+func agentRelease() (string, string, error) {
+	pinned := strings.TrimSpace(pinnedReleaseVersion)
+	tag := strings.TrimSpace(os.Getenv("FLZX_AGENT_VERSION"))
+	if tag == "" {
+		tag = pinned
 	}
-	return "latest"
+	if tag != "" && (!agentReleaseTag.MatchString(tag) || strings.Contains(tag, "..") || strings.HasSuffix(tag, ".")) {
+		return "", "", errors.New("FLZX_AGENT_VERSION 应为完整版本号或 agent- 开头的节点发布标签")
+	}
+	digest := strings.ToLower(strings.TrimSpace(os.Getenv("FLZX_INSTALL_SCRIPT_SHA256")))
+	if digest == "" && tag == pinned {
+		digest = strings.ToLower(strings.TrimSpace(pinnedInstallScriptSHA256))
+	}
+	if (tag != "" || digest != "") && !isValidSHA256Hex(digest) {
+		return "", "", errors.New("请配置与 Agent 版本匹配的 FLZX_INSTALL_SCRIPT_SHA256")
+	}
+	if tag == "" {
+		tag = "latest"
+	}
+	return tag, digest, nil
 }
 
 func isValidSHA256Hex(v string) bool {
@@ -504,16 +529,6 @@ func isValidSHA256Hex(v string) bool {
 		}
 	}
 	return true
-}
-
-func trustedInstallScriptSHA256() string {
-	if env := strings.ToLower(strings.TrimSpace(os.Getenv("FLZX_INSTALL_SCRIPT_SHA256"))); isValidSHA256Hex(env) {
-		return env
-	}
-	if pinned := strings.ToLower(strings.TrimSpace(pinnedInstallScriptSHA256)); isValidSHA256Hex(pinned) {
-		return pinned
-	}
-	return ""
 }
 
 var panelHostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)

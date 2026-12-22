@@ -1,6 +1,6 @@
 services:
   backend:
-    image: ghcr.io/shanyang242/flzx-panel-backend:${FLZX_VERSION:-latest}
+    image: ghcr.io/shanyang242/flzx-panel-backend:${FLZX_BACKEND_VERSION:-${FLZX_VERSION:-latest}}
     container_name: ${PANEL_BACKEND_CONTAINER:-flzx-panel-backend}
     restart: unless-stopped
     logging:
@@ -17,7 +17,10 @@ services:
       FLZX_ALLOWED_ORIGINS: ${FLZX_ALLOWED_ORIGINS:-}
       SERVER_ADDR: :6365
       TZ: Asia/Shanghai
-      FLZX_VERSION: ${FLZX_VERSION:-dev}
+      FLZX_VERSION: ${FLZX_BACKEND_VERSION:-${FLZX_VERSION:-dev}}
+      # Empty values use the Agent release and installer digest pinned in the backend image.
+      FLZX_AGENT_VERSION: ${FLZX_AGENT_VERSION:-}
+      FLZX_INSTALL_SCRIPT_SHA256: ${FLZX_INSTALL_SCRIPT_SHA256:-}
       FLZX_INIT_ADMIN_USER: ${FLZX_INIT_ADMIN_USER:-}
       FLZX_INIT_ADMIN_PASSWORD: ${FLZX_INIT_ADMIN_PASSWORD:-}
     ports:
@@ -36,7 +39,7 @@ services:
       start_period: 30s
 
   frontend:
-    image: ghcr.io/shanyang242/flzx-panel-frontend:${FLZX_VERSION:-latest}
+    image: ghcr.io/shanyang242/flzx-panel-frontend:${FLZX_FRONTEND_VERSION:-${FLZX_VERSION:-latest}}
     container_name: ${PANEL_FRONTEND_CONTAINER:-flzx-panel-frontend}
     restart: unless-stopped
     logging:

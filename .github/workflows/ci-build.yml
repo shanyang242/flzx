@@ -7,6 +7,33 @@ on:
     branches: ['**']
 
 jobs:
+  release-check:
+    name: Check release modes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Test version selection, asset packaging and release notes
+        run: node --test .github/scripts/release.test.mjs
+      - name: Verify Compose compatibility and overrides
+        env:
+          JWT_SECRET: placeholder
+          FLZX_VERSION: 1.0.3
+        run: |
+          compose() { docker compose -f docker-compose-v4.yml config --images | sort; }
+          diff -u <(printf '%s\n' ghcr.io/shanyang242/flzx-panel-{backend,frontend}:1.0.3) <(compose)
+          export FLZX_FRONTEND_VERSION=1.0.4
+          diff -u <(printf '%s\n' ghcr.io/shanyang242/flzx-panel-backend:1.0.3 ghcr.io/shanyang242/flzx-panel-frontend:1.0.4) <(compose)
+          export FLZX_BACKEND_VERSION=1.0.5
+          export FLZX_AGENT_VERSION=agent-1.0.6
+          docker compose -f docker-compose-v4.yml config --format json | jq -e '
+            .services.frontend.image == "ghcr.io/shanyang242/flzx-panel-frontend:1.0.4" and
+            .services.backend.image == "ghcr.io/shanyang242/flzx-panel-backend:1.0.5" and
+            .services.backend.environment.FLZX_VERSION == "1.0.5" and
+            .services.backend.environment.FLZX_AGENT_VERSION == "agent-1.0.6"'
+
   frontend:
     name: Build Frontend
     runs-on: ubuntu-latest

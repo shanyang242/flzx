@@ -35,6 +35,8 @@
 
 先由管理员通过设置的 `ip` 配置面板可达地址。`mode: "all"` 返回 `script`、`docker`、`dockerPrivileged`、`dockerCompose`、`dockerComposePrivileged`。
 
+安装版本由后端选择。默认使用构建时固定的 Agent 发布包。支持独立版本的后端可设置 `FLZX_AGENT_VERSION` 为数字完整版本或 `agent-版本号` 标签。切换到其他发布包必须同时提供对应的 `FLZX_INSTALL_SCRIPT_SHA256`。标签或摘要格式错误时接口返回错误，不生成命令。脚本从该标签下载并核验，Docker 和 Compose 使用去掉 `agent-` 前缀的镜像版本。请求字段和权限保持不变。
+
 单独指定 `mode: "docker"` 或 `"docker-compose"` 时返回命令字符串；`privileged: true` 表示请求特权模式，应符合用户的实际部署要求，不默认开启。
 
 返回的命令含节点密钥，只有用户要求获取或部署时才展示/使用，不写入技能、日志或版本控制。生成命令不等于授权远程执行它。

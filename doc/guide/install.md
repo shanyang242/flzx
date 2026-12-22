@@ -4,16 +4,16 @@
 
 ## 1. 准备
 
-准备 Linux AMD64 或 ARM64 服务器，安装 Docker 和 Docker Compose 插件。首次部署使用空数据卷。面板和 Agent 选用同一发布版本。
+准备 Linux AMD64 或 ARM64 服务器，安装 Docker 和 Docker Compose 插件。首次部署使用空数据卷。建议先安装数字标签的完整版本，再按[分组件升级](./upgrade.md#分组件升级)安装兼容的单独更新。
 
-网页使用 Secure、HttpOnly、SameSite=Strict 会话 Cookie，正式环境请使用同站 HTTPS 入口。前端和后端需同时升级。反代需保留 Cookie、Set-Cookie 和 X-FLZX-Browser 请求头。浏览器访问普通 HTTP 私网地址时无法可靠保存 Secure Cookie。
+网页使用 Secure、HttpOnly、SameSite=Strict 会话 Cookie，正式环境请使用同站 HTTPS 入口。跨越登录协议变更时，前端和后端需同时升级。反代需保留 Cookie、Set-Cookie 和 X-FLZX-Browser 请求头。浏览器访问普通 HTTP 私网地址时无法可靠保存 Secure Cookie。
 
 - **正式入口（推荐）**：已解析的域名、有效 TLS 证书与反向代理（如 Nginx、Caddy），用于同时承载浏览器 HTTPS 访问与节点 WSS 连接。
 - **临时受限入口**：尚未配置域名时，通过 SSH 隧道访问浏览器信任的本地回环地址，或使用私网 HTTPS 入口完成首次初始化，不要通过公网明文 `http://` 提交初始凭据。
 
 ## 2. 下载配置与端口约束
 
-在新目录执行以下命令。输入你计划部署的 [Release](https://github.com/shanyang242/flzx/releases) 标签。脚本只在首次部署时创建 `.env`，前后端默认只监听本机。
+在新目录执行以下命令。输入[完整版本](https://github.com/shanyang242/flzx/releases/latest)的数字标签，例如 `1.0.3`。组件标签不能作为全局版本。脚本只在首次部署时创建 `.env`，前后端默认只监听本机。
 
 ```bash
 (

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keep version and latest untouched until all three images pass their checks.
+# Promote tags only after every selected image has passed both platform scans.
 set -euo pipefail
 image=${1:?missing image repository}
 shift

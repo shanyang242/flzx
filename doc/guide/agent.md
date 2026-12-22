@@ -11,6 +11,14 @@ agent 安装在实际承载转发的服务器上，负责连接面板、执行�
 
 每台服务器使用自己的节点密钥。仅管理员可获取安装命令。安装时使用不留命令历史的受控终端，完成后检查并清理本次安装留下的历史条目。日志、截图和工单中遮盖 `-s` 后的值、`FLZX_AGENT_SECRET`、`FLZX_SECRET` 和 `X-Node-Secret`。限制容器管理接口、配置文件和备份的读取权限，避免转发完整命令。
 
+## 单独发布的 Agent
+
+Agent 单独发布时，GitHub 标签采用 `agent-版本号`，如 `agent-1.2.0`，Docker 镜像标签为对应的 `1.2.0`。发布包包括两个架构的可执行文件、安装脚本及各自的校验文件。完整发布继续使用数字标签。
+
+使用支持独立设置的后端时，将目标发布说明中的 `FLZX_AGENT_VERSION` 和 `FLZX_INSTALL_SCRIPT_SHA256` 一起写入部署目录的 `.env`。前者是完整的 GitHub 标签，后者是对应 `install.sh` 的 64 位十六进制 SHA256 值。使用新版 Compose 运行 `docker compose -f docker-compose-v4.yml up -d --no-deps backend` 使配置生效，期间主控会短暂重启。在面板中重新生成安装命令，核对下载地址和镜像版本。
+
+更改配置不会自动升级正在运行的节点。单独指定其他版本时，缺失或格式错误的校验值会阻止生成命令，脚本内容不符时安装会停止。删除这两项配置后，后端使用构建时固定的版本和校验值。仅升级到前端 1.0.4 的面板仍使用 1.0.3 后端，该后端不支持切换 Agent 标签。
+
 ## 脚本安装
 
 使用 Release 中的 `install.sh`。脚本安装纯 Go 编写的 `flzx-agent`（无 UPX 加壳）到 `/etc/flzx-agent`，服务名为 `flzx-agent`，并在 `/etc/flzx-agent/bin/` 预装经 SHA256 校验的 `realm` 二进制。支持 systemd；Alpine 使用 OpenRC，并由脚本准备 Bash、curl 和 CA 证书等运行依赖。卸载时会完整停止 `realm`、清理 `inet flzx_kernel` nftables 表、服务文件与 `/etc/flzx-agent` 目录。

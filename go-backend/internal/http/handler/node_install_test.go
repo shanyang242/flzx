@@ -16,6 +16,68 @@ import (
 	"go-backend/internal/store/repo"
 )
 
+func TestIndependentAgentRelease(t *testing.T) {
+	r, err := repo.Open(filepath.Join(t.TempDir(), "agent-release.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close() })
+	h := New(r, "unit-test-secret")
+	id := seedRelayTargetNode(t, r, "agent-release", "198.51.100.10")
+	if err := r.UpsertConfig("ip", "https://panel.example.com", 0); err != nil {
+		t.Fatal(err)
+	}
+	oldTag, oldSHA := pinnedReleaseVersion, pinnedInstallScriptSHA256
+	pinnedReleaseVersion, pinnedInstallScriptSHA256 = "1.0.3", strings.Repeat("a", 64)
+	t.Cleanup(func() { pinnedReleaseVersion, pinnedInstallScriptSHA256 = oldTag, oldSHA })
+	otherSHA := strings.Repeat("b", 64)
+	for _, tc := range []struct {
+		name, tag, sha, wantTag, wantSHA string
+	}{
+		{"default release", "", "", "1.0.3", pinnedInstallScriptSHA256},
+		{"explicit default", "1.0.3", "", "1.0.3", pinnedInstallScriptSHA256},
+		{"component", "agent-1.0.4", strings.ToUpper(otherSHA), "agent-1.0.4", otherSHA},
+		{"different full release", "1.0.5", otherSHA, "1.0.5", otherSHA},
+		{"missing digest", "agent-1.0.4", "", "", ""},
+		{"bad digest", "agent-1.0.4", "broken", "", ""},
+		{"wrong component", "frontend-1.0.4", otherSHA, "", ""},
+		{"not a tag", "1.0.4/extra", otherSHA, "", ""},
+		{"unversioned", "latest", otherSHA, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FLZX_AGENT_VERSION", tc.tag)
+			t.Setenv("FLZX_INSTALL_SCRIPT_SHA256", tc.sha)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/node/install",
+				strings.NewReader(fmt.Sprintf(`{"id":%d,"mode":"all"}`, id)))
+			rec := httptest.NewRecorder()
+			h.nodeInstall(rec, req)
+			var out struct {
+				Code int                  `json:"code"`
+				Data *nodeInstallCommands `json:"data"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantTag == "" {
+				if out.Code == 0 || out.Data != nil {
+					t.Fatal("invalid release configuration generated installation commands")
+				}
+				return
+			}
+			if out.Code != 0 || out.Data == nil ||
+				!strings.Contains(out.Data.Script, "/releases/download/"+tc.wantTag+"/install.sh") ||
+				!strings.Contains(out.Data.Script, tc.wantSHA) || strings.Contains(out.Data.Script, "install.sh.sha256") {
+				t.Fatal("installer tag and checksum must come from the same release")
+			}
+			for _, cmd := range []string{out.Data.Docker, out.Data.DockerPrivileged, out.Data.DockerCompose, out.Data.DockerComposePrivileged} {
+				if !strings.Contains(cmd, "/flzx-agent:"+strings.TrimPrefix(tc.wantTag, "agent-")) {
+					t.Fatal("container tag did not match Agent release")
+				}
+			}
+		})
+	}
+}
+
 func TestNodeInstallPanelAddress(t *testing.T) {
 	r, err := repo.Open(filepath.Join(t.TempDir(), "node-install.db"))
 	if err != nil {
@@ -294,16 +356,22 @@ func TestDefaultNodeInstallScriptAndReleasePackaging(t *testing.T) {
 	}
 	workflow := string(workflowBytes)
 	for _, want := range []string{
-		`cp install.sh ./artifacts/install.sh`,
-		`PINNED_SHA256_AMD64=`,
-		`PINNED_SHA256_ARM64=`,
-		`sha256sum install.sh > install.sh.sha256`,
-		`./artifacts/install.sh`,
-		`gh release upload "${VERSION}" ./artifacts/install.sh --clobber`,
-		`gh release upload "${VERSION}" ./artifacts/install.sh.sha256 --clobber`,
+		`bash .github/scripts/agent-bundle.sh "$TAG" "$GITHUB_REPOSITORY" artifacts`,
+		`sha256sum -c flzx-agent-amd64.sha256 flzx-agent-arm64.sha256 install.sh.sha256`,
+		`echo "$INSTALL_SHA  install.sh" | sha256sum -c -`,
+		`gh release create "$TAG" artifacts/*`,
 	} {
 		if !strings.Contains(workflow, want) {
 			t.Fatalf("docker-build.yml missing release packaging step %q", want)
+		}
+	}
+	bundle, err := os.ReadFile(filepath.Join(repoRoot, ".github", "scripts", "agent-bundle.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`cp install.sh "$out/install.sh"`, `for arch in amd64 arm64`, `PINNED_SHA256_${arch^^}`, `sha256sum install.sh > install.sh.sha256`} {
+		if !strings.Contains(string(bundle), want) {
+			t.Fatalf("installer packaging missing %q", want)
 		}
 	}
 }

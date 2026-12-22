@@ -1,6 +1,44 @@
-# 数据备份与恢复
+# 版本升级与数据恢复
 
 第一次部署请按[安装面板](./install.md)创建空数据卷。面板可以反复重启并复用本版数据，遇到不兼容的数据库会停止启动，不会自动转换或清空原库。
+
+## 分组件升级
+
+在 [Releases](https://github.com/shanyang242/flzx/releases) 查看目标版本的兼容说明。数字标签是完整版本。单独发布的标签带组件名前缀，Docker 镜像仍用数字标签。单独发布不会替换完整版本的 `latest` 镜像和下载入口。
+
+| 发布标签示例 | 部署配置 | 生效范围 |
+| --- | --- | --- |
+| `1.0.3` | `FLZX_VERSION=1.0.3` | 前后端的默认版本 |
+| `frontend-1.0.4` | `FLZX_FRONTEND_VERSION=1.0.4` | 仅前端 |
+| `backend-1.2.0` | `FLZX_BACKEND_VERSION=1.2.0` | 仅后端 |
+| `agent-1.2.0` | [Agent 标签和校验值](./agent.md#单独发布的-agent) | 节点安装命令 |
+
+后两行仅示范命名。已有的按组件配置优先于全局版本。下次整体升级前，检查并移除不再需要的覆盖项。升级后端前先按下文备份数据、配置和密钥，检查是否需要同步更新其他组件。
+
+### 只更新 1.0.3 面板的前端
+
+以下示例适用于使用官方 Compose 的 1.0.3 实例。先备份原有的 `.env` 和 `docker-compose-v4.yml`，保留原有密钥、端口、卷名和 `FLZX_VERSION=1.0.3`。下载新版配置到新文件，若有本地定制，先合并配置差异。
+
+```bash
+curl -fsSL https://github.com/shanyang242/flzx/releases/download/frontend-1.0.4/docker-compose-v4.yml -o docker-compose-v4.yml.new
+```
+
+在原有 `.env` 添加或修改一行 `FLZX_FRONTEND_VERSION=1.0.4`。运行下列命令，确认只有前端指向 1.0.4，后端仍为 1.0.3。
+
+```bash
+docker compose -f docker-compose-v4.yml.new config --images
+```
+
+确认无误后在同一目录执行以下命令。前端容器会短暂重建，后端和节点继续运行。
+
+```bash
+mv docker-compose-v4.yml.new docker-compose-v4.yml
+docker compose -f docker-compose-v4.yml up -d --no-deps --pull always frontend
+docker compose -f docker-compose-v4.yml ps
+docker compose -f docker-compose-v4.yml images
+```
+
+刷新网页，核对侧栏版本、登录和服务器状态。需要回退时，将 `FLZX_FRONTEND_VERSION` 改回 `1.0.3`，再执行同一条前端更新命令。无需重新安装面板或重建数据卷。
 
 ## 从 1.0.2 升级至 1.0.3
 

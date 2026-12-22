@@ -1,436 +1,287 @@
 name: Build and Push Images
-
-env:
-  REGISTRY: ghcr.io
+run-name: Release ${{ inputs.component || 'tag' }} ${{ inputs.version || github.ref_name }}
 
 on:
   push:
     tags:
-      - '[0-9]*'  # 匹配 0.0.1, 0.0.2-beta 等格式
-  # 手动发版：在 Actions 页面填写版本号，release 时会在当前提交上创建同名 tag
+      - '[0-9]*'
+      - 'frontend-[0-9]*'
+      - 'backend-[0-9]*'
+      - 'agent-[0-9]*'
   workflow_dispatch:
     inputs:
       version:
-        description: '版本号（如 0.0.1，不带 v）'
+        description: '版本号（如 1.0.4，不带 v 或组件名）'
         required: true
         type: string
+      component:
+        description: '发布范围（仅完整发布更新 latest）'
+        type: choice
+        required: true
+        default: full
+        options: [full, frontend, backend, agent]
+
+concurrency:
+  group: flzx-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
 
 jobs:
   check-version:
-    name: Check Release Version
+    name: Resolve release and check version
     runs-on: ubuntu-latest
     outputs:
-      version: ${{ steps.version.outputs.version }}
-      image_owner: ${{ steps.version.outputs.image_owner }}
+      version: ${{ steps.plan.outputs.version }}
+      component: ${{ steps.plan.outputs.component }}
+      tag: ${{ steps.plan.outputs.tag }}
+      owner: ${{ steps.plan.outputs.owner }}
+      baseline: ${{ steps.plan.outputs.baseline }}
+      install_sha: ${{ steps.plan.outputs.install_sha }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
-
-      - name: Determine release version
-        id: version
-        env:
-          RAW_OWNER: ${{ github.repository_owner }}
-          RAW_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
-        run: |
-          # 镜像 owner 需要小写
-          IMAGE_OWNER=$(printf '%s' "$RAW_OWNER" | tr '[:upper:]' '[:lower:]')
-          echo "image_owner=$IMAGE_OWNER" >> "$GITHUB_OUTPUT"
-
-          # Tag 或手动触发：使用 tag 名 / 填写的版本号，全量构建并发版
-          VERSION="$RAW_VERSION"
-          if [[ ! "$VERSION" =~ ^[0-9][0-9A-Za-z.-]*$ ]]; then
-            echo "::error::版本号必须以数字开头，例如 0.0.1"
-            exit 1
-          fi
-          echo "🏷️ Release version: $VERSION"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
       - uses: actions/setup-node@v5
         with:
           node-version: '22'
-
-      - name: Audit frontend dependencies before release
-        working-directory: vite-frontend
+      - name: Resolve immutable tags and release defaults
+        id: plan
+        env:
+          VERSION: ${{ inputs.version }}
+          COMPONENT: ${{ inputs.component || 'full' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          npm install -g pnpm@10.28.1
-          pnpm audit --prod --audit-level=high
-          pnpm audit --dev --audit-level=high
+          node --test .github/scripts/release.test.mjs
+          node .github/scripts/release.mjs plan
 
   build-agent:
-    name: Build FLZX Agent Binary
+    name: Build Agent binaries and pinned installer
     needs: check-version
+    if: needs.check-version.outputs.component == 'full' || needs.check-version.outputs.component == 'agent'
     runs-on: ubuntu-latest
     outputs:
-      install_script_sha256: ${{ steps.install-script.outputs.sha256 }}
+      install_sha: ${{ steps.bundle.outputs.install_sha }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
+      - uses: actions/setup-go@v6
         with:
           go-version: '1.27.5'
-
-      - name: Cache Go modules
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-go-agent-${{ hashFiles('go-agent/go.sum') }}
-          restore-keys: |
-            ${{ runner.os }}-go-agent-
-
-      - name: Build agent binary (AMD64)
-        working-directory: ./go-agent
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w -X main.version=${{ needs.check-version.outputs.version }}" -o flzx-agent-amd64
-
-      - name: Build agent binary (ARM64)
-        working-directory: ./go-agent
-        run: CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w -X main.version=${{ needs.check-version.outputs.version }}" -o flzx-agent-arm64
-
-      - name: Generate SHA256 checksums
-        working-directory: ./go-agent
+          cache-dependency-path: go-agent/go.sum
+      - name: Build both architectures
+        working-directory: go-agent
+        env:
+          VERSION: ${{ needs.check-version.outputs.version }}
         run: |
-          sha256sum flzx-agent-amd64 > flzx-agent-amd64.sha256
-          sha256sum flzx-agent-arm64 > flzx-agent-arm64.sha256
-
-      - name: Prepare pinned install script
-        id: install-script
-        run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-          REPO="${{ github.repository }}"
-          mkdir -p ./artifacts
-          cp install.sh ./artifacts/install.sh
-          sed -i -E "s|^REPO=\"[^\"]*\"|REPO=\"${REPO}\"|" ./artifacts/install.sh
-          grep -q "^REPO=\"${REPO}\"" ./artifacts/install.sh
-          sed -i "s|^PINNED_VERSION=\"\"|PINNED_VERSION=\"${VERSION}\"|" ./artifacts/install.sh
-          grep -q "^PINNED_VERSION=\"${VERSION}\"" ./artifacts/install.sh
-          SHA_AMD64=$(awk 'NR==1 {print tolower($1)}' ./go-agent/flzx-agent-amd64.sha256)
-          SHA_ARM64=$(awk 'NR==1 {print tolower($1)}' ./go-agent/flzx-agent-arm64.sha256)
-          sed -i "s|^PINNED_SHA256_AMD64=\"\"|PINNED_SHA256_AMD64=\"${SHA_AMD64}\"|" ./artifacts/install.sh
-          sed -i "s|^PINNED_SHA256_ARM64=\"\"|PINNED_SHA256_ARM64=\"${SHA_ARM64}\"|" ./artifacts/install.sh
-          grep -q "^PINNED_SHA256_AMD64=\"${SHA_AMD64}\"" ./artifacts/install.sh
-          grep -q "^PINNED_SHA256_ARM64=\"${SHA_ARM64}\"" ./artifacts/install.sh
-          bash -n ./artifacts/install.sh
-          (cd ./artifacts && sha256sum install.sh > install.sh.sha256)
-          INSTALL_SHA256=$(awk 'NR==1 {print tolower($1)}' ./artifacts/install.sh.sha256)
-          echo "sha256=${INSTALL_SHA256}" >> "$GITHUB_OUTPUT"
-
-      - name: Upload pinned install script artifact
-        uses: actions/upload-artifact@v6
+          mkdir -p ../artifacts
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -ldflags="-s -w -X main.version=$VERSION" -o "../artifacts/flzx-agent-$arch" .
+          done
+      - name: Generate and verify the release installer
+        id: bundle
+        env:
+          TAG: ${{ needs.check-version.outputs.tag }}
+        run: bash .github/scripts/agent-bundle.sh "$TAG" "$GITHUB_REPOSITORY" artifacts
+      - uses: actions/upload-artifact@v6
         with:
-          name: flzx-install-script
-          path: |
-            ./artifacts/install.sh
-            ./artifacts/install.sh.sha256
-          retention-days: 1
-
-      - name: Upload agent AMD64 artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: flzx-agent-binary-amd64
-          path: ./go-agent/flzx-agent-amd64
-          retention-days: 1
-
-      - name: Upload agent ARM64 artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: flzx-agent-binary-arm64
-          path: ./go-agent/flzx-agent-arm64
-          retention-days: 1
-
-      - name: Upload agent AMD64 checksum artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: flzx-agent-checksum-amd64
-          path: ./go-agent/flzx-agent-amd64.sha256
-          retention-days: 1
-
-      - name: Upload agent ARM64 checksum artifact
-        uses: actions/upload-artifact@v6
-        with:
-          name: flzx-agent-checksum-arm64
-          path: ./go-agent/flzx-agent-arm64.sha256
+          name: agent-bundle
+          path: artifacts/
+          if-no-files-found: error
           retention-days: 1
 
   build-agent-image:
-    name: Build and scan node agent image
-    outputs:
-      digest: ${{ steps.candidate.outputs.digest }}
-    needs: [check-version, build-agent]
-    # Only releases: the panel's Docker install command pulls the image
-    # tagged with the release version.
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v5
-
-      # The image ships the same binaries as the release assets, so the
-      # checksums the panel verifies upgrades against still match.
-      - name: Download agent binaries
-        uses: actions/download-artifact@v7
-        with:
-          pattern: flzx-agent-binary-*
-          path: ./go-agent/docker
-          merge-multiple: true
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build by digest and scan both platforms
-        id: candidate
-        env:
-          IMAGE: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.image_owner }}/flzx-agent
-          VERSION: ${{ needs.check-version.outputs.version }}
-        run: |
-          bash .github/scripts/build-candidate.sh "$IMAGE" \
-            --build-arg VERSION=${VERSION} \
-            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
-            ./go-agent/docker
-
-  build-vite:
-    name: Build and scan frontend image
-    outputs:
-      digest: ${{ steps.candidate.outputs.digest }}
-    needs: check-version
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set up QEMU for the ARM64 runtime stage
-        uses: docker/setup-qemu-action@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Prepare build args
-        run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-          {
-            echo "VITE_GITHUB_REPO=https://github.com/${{ github.repository }}"
-            echo "VITE_APP_VERSION=$VERSION"
-          } > ./vite-frontend/.env.production
-
-      - name: Build by digest and scan both platforms
-        id: candidate
-        env:
-          IMAGE: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.image_owner }}/flzx-panel-frontend
-        run: |
-          bash .github/scripts/build-candidate.sh "$IMAGE" \
-            ./vite-frontend
-
-  build-go-backend:
-    name: Build and scan backend image
-    outputs:
-      digest: ${{ steps.candidate.outputs.digest }}
+    name: Build and scan Agent image
     needs: [check-version, build-agent]
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
+    outputs:
+      digest: ${{ steps.candidate.outputs.digest }}
     steps:
       - uses: actions/checkout@v5
-
-      - name: Set up Go
-        uses: actions/setup-go@v6
+      - uses: actions/download-artifact@v7
         with:
-          go-version: '1.27.5'
-
-      - name: Cache Go dependencies
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: ${{ runner.os }}-go-backend-${{ hashFiles('go-backend/go.sum') }}
-          restore-keys: ${{ runner.os }}-go-backend-
-
-      - name: Download dependencies
-        working-directory: ./go-backend
-        run: go mod download
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build by digest and scan both platforms
-        id: candidate
-        env:
-          IMAGE: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.image_owner }}/flzx-panel-backend
-          VERSION: ${{ needs.check-version.outputs.version }}
+          name: agent-bundle
+          path: artifacts/
+      - name: Use the exact binaries distributed in the release
         run: |
-          bash .github/scripts/build-candidate.sh "$IMAGE" \
-            --build-arg GITHUB_REPO=${{ github.repository }} \
-            --build-arg RELEASE_VERSION=${VERSION} \
-            --build-arg INSTALL_SCRIPT_SHA256=${{ needs.build-agent.outputs.install_script_sha256 }} \
-            -f go-backend/Dockerfile \
-            .
-
-  publish-images:
-    name: Tag verified image indexes
-    needs: [check-version, build-agent-image, build-vite, build-go-backend]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
+          (cd artifacts && sha256sum -c flzx-agent-amd64.sha256 flzx-agent-arm64.sha256)
+          cp artifacts/flzx-agent-{amd64,arm64} go-agent/docker/
+      - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Promote the exact scanned digests
+      - id: candidate
         env:
-          REPO: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.image_owner }}
+          IMAGE: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.owner }}/flzx-agent
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          bash .github/scripts/build-candidate.sh "$IMAGE" \
+            --build-arg VERSION="$VERSION" \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            ./go-agent/docker
+
+  build-vite:
+    name: Build and scan frontend image
+    needs: check-version
+    if: needs.check-version.outputs.component == 'full' || needs.check-version.outputs.component == 'frontend'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.candidate.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - name: Audit frontend dependencies
+        working-directory: vite-frontend
+        run: |
+          npm install -g pnpm@10.28.1
+          pnpm audit --prod --audit-level=high
+          pnpm audit --dev --audit-level=high
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: candidate
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.owner }}/flzx-panel-frontend
+          VERSION: ${{ needs.check-version.outputs.version }}
+        run: |
+          {
+            echo "VITE_GITHUB_REPO=https://github.com/$GITHUB_REPOSITORY"
+            echo "VITE_APP_VERSION=$VERSION"
+            echo "VITE_DEMO=false"
+          } > vite-frontend/.env.production
+          bash .github/scripts/build-candidate.sh "$IMAGE" ./vite-frontend
+
+  build-go-backend:
+    name: Build and scan backend image
+    needs: [check-version, build-agent]
+    # Standalone backend builds pin an already published installer. The Agent
+    # job is intentionally skipped and must not suppress this job.
+    if: >-
+      !cancelled() && needs.check-version.result == 'success' &&
+      ((needs.check-version.outputs.component == 'backend' && needs.build-agent.result == 'skipped') ||
+       (needs.check-version.outputs.component == 'full' && needs.build-agent.result == 'success'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.candidate.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: candidate
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ needs.check-version.outputs.owner }}/flzx-panel-backend
+          AGENT_RELEASE: ${{ needs.check-version.outputs.baseline || needs.check-version.outputs.tag }}
+          INSTALL_SHA: ${{ needs.check-version.outputs.install_sha || needs.build-agent.outputs.install_sha }}
+        run: |
+          [[ "$INSTALL_SHA" =~ ^[0-9a-f]{64}$ && -n "$AGENT_RELEASE" ]]
+          bash .github/scripts/build-candidate.sh "$IMAGE" \
+            --build-arg GITHUB_REPO="$GITHUB_REPOSITORY" \
+            --build-arg AGENT_RELEASE="$AGENT_RELEASE" \
+            --build-arg INSTALL_SCRIPT_SHA256="$INSTALL_SHA" \
+            -f go-backend/Dockerfile .
+
+  publish-images:
+    name: Promote verified image indexes
+    needs: [check-version, build-agent-image, build-vite, build-go-backend]
+    if: >-
+      !cancelled() && needs.check-version.result == 'success' &&
+      !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Require all selected digests before tagging
+        env:
+          COMPONENT: ${{ needs.check-version.outputs.component }}
           VERSION: ${{ needs.check-version.outputs.version }}
           BACKEND: ${{ needs.build-go-backend.outputs.digest }}
           FRONTEND: ${{ needs.build-vite.outputs.digest }}
           AGENT: ${{ needs.build-agent-image.outputs.digest }}
-        run: |
-          for digest in "$BACKEND" "$FRONTEND" "$AGENT"; do
-            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
-          done
-          promote() {
-            local image="$REPO/$1"
-            docker buildx imagetools create -t "$image:$VERSION" -t "$image:latest" "$image@$2"
-          }
-          promote flzx-panel-backend "$BACKEND"
-          promote flzx-panel-frontend "$FRONTEND"
-          promote flzx-agent "$AGENT"
+        run: node .github/scripts/release.mjs publish
 
   create-release:
-    name: Create Release
+    name: Publish GitHub release
     needs: [check-version, build-agent, publish-images]
+    if: >-
+      !cancelled() && needs.check-version.result == 'success' && needs.publish-images.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      COMPONENT: ${{ needs.check-version.outputs.component }}
+      VERSION: ${{ needs.check-version.outputs.version }}
+      TAG: ${{ needs.check-version.outputs.tag }}
+      BASELINE: ${{ needs.check-version.outputs.baseline }}
+      PREFIX: ghcr.io/${{ needs.check-version.outputs.owner }}
+      INSTALL_SHA: ${{ needs.build-agent.outputs.install_sha }}
     steps:
       - uses: actions/checkout@v5
         with:
-          # Tags and history for the release notes (commits since the
-          # previous release when the changelog has no entry).
           fetch-depth: 0
-
-      - name: Download agent AMD64 binary
-        uses: actions/download-artifact@v7
+      - uses: actions/setup-node@v5
         with:
-          name: flzx-agent-binary-amd64
-          path: ./artifacts/amd64
-
-      - name: Download agent ARM64 binary
-        uses: actions/download-artifact@v7
+          node-version: '22'
+      - uses: actions/download-artifact@v7
+        if: env.COMPONENT == 'agent' || env.COMPONENT == 'full'
         with:
-          name: flzx-agent-binary-arm64
-          path: ./artifacts/arm64
-
-      - name: Download agent AMD64 checksum
-        uses: actions/download-artifact@v7
-        with:
-          name: flzx-agent-checksum-amd64
-          path: ./artifacts/
-
-      - name: Download agent ARM64 checksum
-        uses: actions/download-artifact@v7
-        with:
-          name: flzx-agent-checksum-arm64
-          path: ./artifacts/
-
-      - name: Download pinned install script artifact
-        uses: actions/download-artifact@v7
-        with:
-          name: flzx-install-script
-          path: ./artifacts/
-
-      - name: Prepare release files
-
+          name: agent-bundle
+          path: artifacts/
+      - name: Verify Agent release assets
+        if: env.COMPONENT == 'agent' || env.COMPONENT == 'full'
+        working-directory: artifacts
         run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-          OWNER="${{ needs.check-version.outputs.image_owner }}"
-
-          # 移动二进制文件
-          mv ./artifacts/amd64/flzx-agent-amd64 ./artifacts/flzx-agent-amd64
-          mv ./artifacts/arm64/flzx-agent-arm64 ./artifacts/flzx-agent-arm64
-
-          # 复制并修改 docker-compose 文件
-          cp docker-compose-v4.yml ./artifacts/docker-compose-v4.yml
-
-          # 替换镜像地址为 GHCR，保留 FLZX_VERSION 变量覆盖能力（默认当前发布版本）
-          sed -i "s|image: .*flzx-panel-backend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/flzx-panel-backend:\${FLZX_VERSION:-${VERSION}}|g" ./artifacts/docker-compose-v4.yml
-          sed -i "s|image: .*flzx-panel-frontend:[^[:space:]]*|image: ${{ env.REGISTRY }}/${OWNER}/flzx-panel-frontend:\${FLZX_VERSION:-${VERSION}}|g" ./artifacts/docker-compose-v4.yml
-          sed -i "s|FLZX_VERSION: \\\${FLZX_VERSION:-[^}]*}|FLZX_VERSION: \${FLZX_VERSION:-${VERSION}}|g" ./artifacts/docker-compose-v4.yml
-          grep -Fq "image: ${{ env.REGISTRY }}/${OWNER}/flzx-panel-backend:\${FLZX_VERSION:-${VERSION}}" ./artifacts/docker-compose-v4.yml
-          grep -Fq "image: ${{ env.REGISTRY }}/${OWNER}/flzx-panel-frontend:\${FLZX_VERSION:-${VERSION}}" ./artifacts/docker-compose-v4.yml
-
-          # 校验与后端内嵌摘要一致的 install.sh
-          (cd ./artifacts && sha256sum -c install.sh.sha256)
-          bash -n ./artifacts/install.sh
-
-      - name: Create Release
+          sha256sum -c flzx-agent-amd64.sha256 flzx-agent-arm64.sha256 install.sh.sha256
+          echo "$INSTALL_SHA  install.sh" | sha256sum -c -
+          bash -n install.sh
+      - name: Pin panel images and validate Compose
+        if: env.COMPONENT != 'agent'
+        run: |
+          mkdir -p artifacts
+          node .github/scripts/release.mjs compose
+          JWT_SECRET=placeholder docker compose -f artifacts/docker-compose-v4.yml config --images
+      - name: Publish release with its assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="${{ needs.check-version.outputs.version }}"
-          OWNER="${{ needs.check-version.outputs.image_owner }}"
-
-          # 更新内容取自 doc/changelog.md 里这个版本的一节，没有时列出上个版本以来的提交
-          .github/scripts/release-notes.sh "${VERSION}" "${{ github.repository }}" \
-            "${{ env.REGISTRY }}/${OWNER}" "${{ github.sha }}" > release-notes.md
-          cat release-notes.md
-
-          # 创建 release
-          gh release create "${VERSION}" \
-            --target "${{ github.sha }}" \
-            --title "Release ${VERSION}" \
-            --notes-file release-notes.md \
-            --repo ${{ github.repository }}
-
-          # 上传所有文件到 release
-          echo "📤 上传 FLZX Agent 二进制文件..."
-          gh release upload "${VERSION}" ./artifacts/flzx-agent-amd64 --clobber
-          gh release upload "${VERSION}" ./artifacts/flzx-agent-arm64 --clobber
-
-          echo "📤 上传 FLZX Agent 校验文件..."
-          gh release upload "${VERSION}" ./artifacts/flzx-agent-amd64.sha256 --clobber
-          gh release upload "${VERSION}" ./artifacts/flzx-agent-arm64.sha256 --clobber
-
-          echo "📤 上传节点安装脚本..."
-          gh release upload "${VERSION}" ./artifacts/install.sh --clobber
-          gh release upload "${VERSION}" ./artifacts/install.sh.sha256 --clobber
-
-          echo "📤 上传 Docker Compose 配置文件..."
-          gh release upload "${VERSION}" ./artifacts/docker-compose-v4.yml --clobber
-
-          echo "✅ Release ${VERSION} 创建完成"
+          bash .github/scripts/release-notes.sh "$VERSION" "$GITHUB_REPOSITORY" "$PREFIX" "$GITHUB_SHA" "$COMPONENT" > release-notes.md
+          latest=false
+          if [[ "$COMPONENT" == full ]]; then latest=true; fi
+          gh release create "$TAG" artifacts/* --target "$GITHUB_SHA" --latest="$latest" \
+            --title "Release $TAG" --notes-file release-notes.md --repo "$GITHUB_REPOSITORY"
