@@ -74,6 +74,17 @@ import { validateTunnelForm } from "@/pages/tunnel/form";
 import { useLocalStorageState } from "@/hooks/use-local-storage-state";
 import { loadStoredOrder, saveOrder } from "@/utils/order-storage";
 import {
+  applyDiagnosisFallbackFailure,
+  applyDiagnosisFallbackSuccess,
+  applyDiagnosisStreamDone,
+  applyDiagnosisStreamInterrupted,
+  applyDiagnosisStreamItem,
+  applyDiagnosisStreamStart,
+  createInitialDiagnosisStreamState,
+  pickDiagnosisLabel,
+  type DiagnosisStreamState,
+} from "@/utils/diagnosis";
+import {
   buildBatchFailureMessage,
   extractBatchFailures,
   extractApiErrorMessage,
@@ -182,15 +193,11 @@ export default function TunnelPage({
   >(null);
   const [currentDiagnosisTunnel, setCurrentDiagnosisTunnel] =
     useState<Tunnel | null>(null);
-  const [diagnosisResult, setDiagnosisResult] =
-    useState<DiagnosisResult | null>(null);
-  const [diagnosisProgress, setDiagnosisProgress] = useState({
-    total: 0,
-    completed: 0,
-    success: 0,
-    failed: 0,
-    timedOut: false,
-  });
+  const [diagnosisState, setDiagnosisState] = useState<
+    DiagnosisStreamState<DiagnosisResult>
+  >(() => createInitialDiagnosisStreamState());
+  const { result: diagnosisResult, progress: diagnosisProgress } =
+    diagnosisState;
   const diagnosisAbortRef = useRef<AbortController | null>(null);
 
   // 表单状态
@@ -582,25 +589,21 @@ export default function TunnelPage({
     diagnosisAbortRef.current?.abort();
     const abortController = new AbortController();
     const diagnosisTarget = getTunnelDiagnosisTarget();
+    const createEmptyResult = (timestamp: number): DiagnosisResult => ({
+      tunnelName: tunnel.name,
+      tunnelType: "端口转发",
+      timestamp,
+      results: [],
+    });
 
     diagnosisAbortRef.current = abortController;
 
     setCurrentDiagnosisTunnel(tunnel);
     setDiagnosisModalOpen(true);
     setDiagnosisLoading(true);
-    setDiagnosisProgress({
-      total: 0,
-      completed: 0,
-      success: 0,
-      failed: 0,
-      timedOut: false,
-    });
-    setDiagnosisResult({
-      tunnelName: tunnel.name,
-      tunnelType: "端口转发",
-      timestamp: Date.now(),
-      results: [],
-    });
+    setDiagnosisState(
+      createInitialDiagnosisStreamState(createEmptyResult(Date.now())),
+    );
 
     try {
       let streamErrorMessage = "";
@@ -608,85 +611,48 @@ export default function TunnelPage({
         tunnel.id,
         {
           onStart: (payload) => {
-            const startTunnelName =
-              typeof payload.tunnelName === "string" &&
-              payload.tunnelName.trim() !== ""
-                ? payload.tunnelName
-                : tunnel.name;
-            const startTunnelType =
-              typeof payload.tunnelType === "string" &&
-              payload.tunnelType.trim() !== ""
-                ? payload.tunnelType
-                : "端口转发";
-            const startTotal = Number(payload.total);
-            const startItems = Array.isArray(payload.items)
-              ? (payload.items as DiagnosisResult["results"])
-              : [];
-
-            setDiagnosisResult((prev) => ({
-              tunnelName: startTunnelName,
-              tunnelType: startTunnelType,
-              timestamp: Date.now(),
-              results: startItems.length > 0 ? startItems : prev?.results || [],
-            }));
-            if (Number.isFinite(startTotal) && startTotal >= 0) {
-              setDiagnosisProgress((prev) => ({
-                ...prev,
-                total: startTotal,
-              }));
+            if (abortController.signal.aborted) {
+              return;
             }
+            setDiagnosisState((prev) =>
+              applyDiagnosisStreamStart(
+                prev,
+                payload,
+                (_prevResult, startPayload, results, timestamp) => ({
+                  tunnelName: pickDiagnosisLabel(
+                    startPayload.tunnelName,
+                    tunnel.name,
+                  ),
+                  tunnelType: pickDiagnosisLabel(
+                    startPayload.tunnelType,
+                    "端口转发",
+                  ),
+                  timestamp,
+                  results,
+                }),
+              ),
+            );
           },
           onItem: ({ result, progress }) => {
-            setDiagnosisResult((prev) => {
-              const base: DiagnosisResult = prev || {
-                tunnelName: tunnel.name,
-                tunnelType: "端口转发",
-                timestamp: Date.now(),
-                results: [],
-              };
-              const nextResults = [...base.results];
-              const existingIndex = nextResults.findIndex(
-                (item) =>
-                  item.description === result.description &&
-                  item.nodeId === result.nodeId &&
-                  item.targetIp === result.targetIp &&
-                  item.targetPort === result.targetPort,
-              );
-
-              if (existingIndex >= 0) {
-                nextResults[existingIndex] = {
-                  ...result,
-                  diagnosing: false,
-                };
-              } else {
-                nextResults.push({
-                  ...result,
-                  diagnosing: false,
-                });
-              }
-
-              return {
-                ...base,
-                timestamp: Date.now(),
-                results: nextResults,
-              };
-            });
-            setDiagnosisProgress({
-              total: progress.total,
-              completed: progress.completed,
-              success: progress.success,
-              failed: progress.failed,
-              timedOut: Boolean(progress.timedOut),
-            });
+            if (abortController.signal.aborted) {
+              return;
+            }
+            setDiagnosisState((prev) =>
+              applyDiagnosisStreamItem(
+                prev,
+                result,
+                progress,
+                createEmptyResult,
+              ),
+            );
           },
           onDone: (progress) => {
-            setDiagnosisProgress({
-              total: progress.total,
-              completed: progress.completed,
-              success: progress.success,
-              failed: progress.failed,
-              timedOut: Boolean(progress.timedOut),
-            });
+            if (abortController.signal.aborted) {
+              return;
+            }
+            setDiagnosisState((prev) =>
+              applyDiagnosisStreamDone(prev, progress),
+            );
           },
           onError: (message) => {
             streamErrorMessage = message;
@@ -695,44 +661,50 @@ export default function TunnelPage({
         abortController.signal,
       );
 
+      if (abortController.signal.aborted) {
+        return;
+      }
+
       if (streamResult.fallback) {
         const response = await diagnoseTunnel(tunnel.id);
 
-        if (response.code === 0) {
-          const resultData = response.data as DiagnosisResult;
-          const successCount = resultData.results.filter(
-            (r) => r.success,
-          ).length;
-          const failedCount = resultData.results.length - successCount;
+        if (abortController.signal.aborted) {
+          return;
+        }
 
-          setDiagnosisResult(resultData);
-          setDiagnosisProgress({
-            total: resultData.results.length,
-            completed: resultData.results.length,
-            success: successCount,
-            failed: failedCount,
-            timedOut: false,
-          });
+        if (response.code === 0) {
+          setDiagnosisState(
+            applyDiagnosisFallbackSuccess(response.data as DiagnosisResult),
+          );
         } else {
           toast.error(response.msg || "诊断失败");
-          setDiagnosisResult(
-            buildDiagnosisFallbackResult({
-              tunnelName: tunnel.name,
-              description: "诊断失败",
-              message: response.msg || "诊断过程中发生错误",
-              ...diagnosisTarget,
-            }),
+          setDiagnosisState(
+            applyDiagnosisFallbackFailure(
+              buildDiagnosisFallbackResult({
+                tunnelName: tunnel.name,
+                description: "诊断失败",
+                message: response.msg || "诊断过程中发生错误",
+                ...diagnosisTarget,
+              }),
+            ),
           );
-          setDiagnosisProgress({
-            total: 1,
-            completed: 1,
-            success: 0,
-            failed: 1,
-            timedOut: false,
-          });
         }
 
         return;
+      }
+
+      if (!streamResult.completed) {
+        const interruptedMessage =
+          streamErrorMessage ||
+          (streamResult.timedOut ? "诊断超时" : "诊断连接已中断");
+
+        setDiagnosisState((prev) =>
+          applyDiagnosisStreamInterrupted(
+            prev,
+            interruptedMessage,
+            streamResult.timedOut,
+          ),
+        );
       }
 
       if (streamErrorMessage) {
@@ -746,26 +718,21 @@ export default function TunnelPage({
         return;
       }
       toast.error("网络错误，请重试");
-      setDiagnosisResult(
-        buildDiagnosisFallbackResult({
-          tunnelName: tunnel.name,
-          description: "网络错误",
-          message: "无法连接到服务器",
-          ...diagnosisTarget,
-        }),
+      setDiagnosisState(
+        applyDiagnosisFallbackFailure(
+          buildDiagnosisFallbackResult({
+            tunnelName: tunnel.name,
+            description: "网络错误",
+            message: "无法连接到服务器",
+            ...diagnosisTarget,
+          }),
+        ),
       );
-      setDiagnosisProgress({
-        total: 1,
-        completed: 1,
-        success: 0,
-        failed: 1,
-        timedOut: false,
-      });
     } finally {
       if (diagnosisAbortRef.current === abortController) {
         diagnosisAbortRef.current = null;
+        setDiagnosisLoading(false);
       }
-      setDiagnosisLoading(false);
     }
   };
 
