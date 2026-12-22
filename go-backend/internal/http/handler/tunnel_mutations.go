@@ -713,24 +713,22 @@ func (h *Handler) tunnelDiagnose(w http.ResponseWriter, r *http.Request) {
 	if id <= 0 {
 		return
 	}
-	actorUserID, actorRole, _ := userRoleFromRequest(r)
-	if !h.acquireDiagnosisSlot(actorUserID, actorRole) {
-		response.WriteJSON(w, response.Err(429, "诊断任务过多，请等待当前诊断完成"))
+	prepared, err := h.prepareTunnelDiagnosisRequest(r, id)
+	if err != nil {
+		writeDiagnosisError(w, err)
 		return
 	}
-	defer h.releaseDiagnosisSlot(actorUserID)
+	defer prepared.release()
+
 	ctx, cancel := context.WithTimeout(r.Context(), diagnosisRequestTimeout)
 	defer cancel()
-	result, err := h.diagnoseTunnelRuntime(ctx, id)
-	if err != nil {
-		if strings.Contains(err.Error(), "不存在") || strings.Contains(err.Error(), "不完整") {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
-			return
-		}
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
-	response.WriteJSON(w, response.OK(result))
+	results := h.runDiagnosisWorkItems(ctx, prepared.workItems, nil)
+	response.WriteJSON(w, response.OK(map[string]interface{}{
+		"tunnelName": prepared.tunnelName,
+		"tunnelType": prepared.tunnelType,
+		"timestamp":  time.Now().UnixMilli(),
+		"results":    results,
+	}))
 }
 
 func (h *Handler) tunnelUpdateOrder(w http.ResponseWriter, r *http.Request) {

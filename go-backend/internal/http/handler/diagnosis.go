@@ -5,11 +5,44 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"go-backend/internal/http/response"
 )
+
+var (
+	errDiagnosisClient            = errors.New("diagnosis client error")
+	errDiagnosisRateLimited       = errors.New("诊断任务过多，请等待当前诊断完成")
+	errDiagnosisStreamUnsupported = errors.New("当前服务不支持流式响应")
+)
+
+type diagnosisClientError struct {
+	msg string
+}
+
+func (e diagnosisClientError) Error() string { return e.msg }
+func (e diagnosisClientError) Unwrap() error { return errDiagnosisClient }
+
+func newDiagnosisClientError(msg string) error {
+	return diagnosisClientError{msg: msg}
+}
+
+type preparedForwardDiagnosis struct {
+	forwardName string
+	workItems   []diagnosisWorkItem
+	release     func()
+}
+
+type preparedTunnelDiagnosis struct {
+	tunnelName string
+	tunnelType string
+	workItems  []diagnosisWorkItem
+	release    func()
+}
 
 type diagnosisTarget struct {
 	Address string
@@ -123,23 +156,87 @@ func (h *Handler) releaseDiagnosisSlot(userID int64) {
 	}
 }
 
-func (h *Handler) diagnoseForwardRuntime(ctx context.Context, forward *forwardRecord) (map[string]interface{}, error) {
-	if ctx == nil {
-		ctx = context.Background()
+func (h *Handler) acquireDiagnosisLease(userID int64, roleID int) (func(), error) {
+	if !h.acquireDiagnosisSlot(userID, roleID) {
+		return nil, errDiagnosisRateLimited
 	}
-	forwardName, workItems, err := h.prepareForwardDiagnosis(forward)
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.releaseDiagnosisSlot(userID)
+		})
+	}, nil
+}
+
+func writeDiagnosisError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errDiagnosisRateLimited):
+		response.WriteJSON(w, response.Err(429, errDiagnosisRateLimited.Error()))
+	case errors.Is(err, errForwardNotFound):
+		response.WriteJSON(w, response.ErrDefault("转发不存在"))
+	case errors.Is(err, errTunnelNotFound):
+		response.WriteJSON(w, response.ErrDefault("隧道不存在"))
+	case errors.Is(err, errDiagnosisClient),
+		errors.Is(err, errForwardRuntimeInvalid),
+		errors.Is(err, errDiagnosisStreamUnsupported):
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+	default:
+		response.WriteJSON(w, response.Err(-2, err.Error()))
+	}
+}
+
+func (h *Handler) prepareForwardDiagnosisRequest(r *http.Request, forwardID int64) (*preparedForwardDiagnosis, error) {
+	forward, actorUserID, actorRole, err := h.resolveForwardAccess(r, forwardID)
+	if err != nil {
+		return nil, err
+	}
+	if actorRole != 0 {
+		tunnel, tErr := h.getTunnelRecord(forward.TunnelID)
+		if tErr != nil {
+			return nil, tErr
+		}
+		if tunnel.Status != 1 {
+			return nil, newDiagnosisClientError("隧道已禁用，无法诊断转发")
+		}
+		if qErr := h.checkUserForwardActionAllowed(actorUserID, actorRole, forward.TunnelID, "诊断"); qErr != nil {
+			return nil, newDiagnosisClientError(qErr.Error())
+		}
+	}
+	release, err := h.acquireDiagnosisLease(actorUserID, actorRole)
 	if err != nil {
 		return nil, err
 	}
 
-	results := h.runDiagnosisWorkItems(ctx, workItems, nil)
-
-	payload := map[string]interface{}{
-		"forwardName": forwardName,
-		"timestamp":   time.Now().UnixMilli(),
-		"results":     results,
+	forwardName, workItems, err := h.prepareForwardDiagnosis(forward)
+	if err != nil {
+		release()
+		return nil, err
 	}
-	return payload, nil
+	return &preparedForwardDiagnosis{
+		forwardName: forwardName,
+		workItems:   workItems,
+		release:     release,
+	}, nil
+}
+
+func (h *Handler) prepareTunnelDiagnosisRequest(r *http.Request, tunnelID int64) (*preparedTunnelDiagnosis, error) {
+	actorUserID, actorRole, _ := userRoleFromRequest(r)
+	release, err := h.acquireDiagnosisLease(actorUserID, actorRole)
+	if err != nil {
+		return nil, err
+	}
+
+	tunnelName, tunnelType, workItems, err := h.prepareTunnelDiagnosis(tunnelID)
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &preparedTunnelDiagnosis{
+		tunnelName: tunnelName,
+		tunnelType: tunnelType,
+		workItems:  workItems,
+		release:    release,
+	}, nil
 }
 
 func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []diagnosisWorkItem, error) {
@@ -165,7 +262,7 @@ func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []dia
 	}
 	inNodes := entryChainNodes(chainRows)
 	if len(inNodes) == 0 {
-		return "", nil, errors.New("隧道配置不完整")
+		return "", nil, newDiagnosisClientError("隧道配置不完整")
 	}
 
 	workItems := make([]diagnosisWorkItem, 0, len(inNodes)*len(targets))
@@ -187,26 +284,6 @@ func (h *Handler) prepareForwardDiagnosis(forward *forwardRecord) (string, []dia
 	return forward.Name, workItems, nil
 }
 
-func (h *Handler) diagnoseTunnelRuntime(ctx context.Context, tunnelID int64) (map[string]interface{}, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	tunnelName, tunnelType, workItems, err := h.prepareTunnelDiagnosis(tunnelID)
-	if err != nil {
-		return nil, err
-	}
-
-	results := h.runDiagnosisWorkItems(ctx, workItems, nil)
-
-	payload := map[string]interface{}{
-		"tunnelName": tunnelName,
-		"tunnelType": tunnelType,
-		"timestamp":  time.Now().UnixMilli(),
-		"results":    results,
-	}
-	return payload, nil
-}
-
 func (h *Handler) prepareTunnelDiagnosis(tunnelID int64) (string, string, []diagnosisWorkItem, error) {
 	if _, err := h.getTunnelRecord(tunnelID); err != nil {
 		return "", "", nil, err
@@ -217,7 +294,7 @@ func (h *Handler) prepareTunnelDiagnosis(tunnelID int64) (string, string, []diag
 		return "", "", nil, err
 	}
 	if tunnelName == "" {
-		return "", "", nil, errors.New("隧道不存在")
+		return "", "", nil, errTunnelNotFound
 	}
 
 	chainRows, err := h.listChainNodesForTunnel(tunnelID)
@@ -226,7 +303,7 @@ func (h *Handler) prepareTunnelDiagnosis(tunnelID int64) (string, string, []diag
 	}
 	inNodes := entryChainNodes(chainRows)
 	if len(inNodes) == 0 {
-		return "", "", nil, errors.New("隧道配置不完整")
+		return "", "", nil, newDiagnosisClientError("隧道配置不完整")
 	}
 
 	workItems := make([]diagnosisWorkItem, 0, len(inNodes))
@@ -259,10 +336,10 @@ func entryChainNodes(rows []chainNodeRecord) []chainNodeRecord {
 func resolveDiagnosisTargets(remoteAddr string) ([]diagnosisTarget, error) {
 	rawTargets := splitRemoteTargets(remoteAddr)
 	if len(rawTargets) == 0 {
-		return nil, errors.New("目标地址不能为空")
+		return nil, newDiagnosisClientError("目标地址不能为空")
 	}
 	if len(rawTargets) > maxForwardResolvedIPs {
-		return nil, fmt.Errorf("目标地址数量超过上限 (%d)", maxForwardResolvedIPs)
+		return nil, newDiagnosisClientError(fmt.Sprintf("目标地址数量超过上限 (%d)", maxForwardResolvedIPs))
 	}
 
 	targets := make([]diagnosisTarget, 0, len(rawTargets))
@@ -274,7 +351,7 @@ func resolveDiagnosisTargets(remoteAddr string) ([]diagnosisTarget, error) {
 		targets = append(targets, diagnosisTarget{Address: raw, IP: ip, Port: port})
 	}
 	if len(targets) == 0 {
-		return nil, errors.New("目标地址格式错误")
+		return nil, newDiagnosisClientError("目标地址格式错误")
 	}
 	return targets, nil
 }

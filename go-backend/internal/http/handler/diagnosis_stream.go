@@ -20,7 +20,7 @@ type diagnosisStreamEvent struct {
 func prepareDiagnosisStreamResponse(w http.ResponseWriter) (http.Flusher, error) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		return nil, errors.New("当前服务不支持流式响应")
+		return nil, errDiagnosisStreamUnsupported
 	}
 	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -130,37 +130,26 @@ func (h *Handler) tunnelDiagnoseStream(w http.ResponseWriter, r *http.Request) {
 	if id <= 0 {
 		return
 	}
-
-	actorUserID, actorRole, _ := userRoleFromRequest(r)
-	if !h.acquireDiagnosisSlot(actorUserID, actorRole) {
-		response.WriteJSON(w, response.Err(429, "诊断任务过多，请等待当前诊断完成"))
-		return
-	}
-	defer h.releaseDiagnosisSlot(actorUserID)
-
-	tunnelName, tunnelType, workItems, err := h.prepareTunnelDiagnosis(id)
+	prepared, err := h.prepareTunnelDiagnosisRequest(r, id)
 	if err != nil {
-		if strings.Contains(err.Error(), "不存在") || strings.Contains(err.Error(), "不完整") {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
-			return
-		}
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeDiagnosisError(w, err)
 		return
 	}
+	defer prepared.release()
 
 	ctx, cancel := context.WithTimeout(r.Context(), diagnosisRequestTimeout)
 	defer cancel()
 
 	startPayload := map[string]interface{}{
-		"tunnelName": tunnelName,
-		"tunnelType": tunnelType,
+		"tunnelName": prepared.tunnelName,
+		"tunnelType": prepared.tunnelType,
 	}
-	if err := h.streamDiagnosisRuntime(ctx, cancel, w, startPayload, workItems); err != nil {
+	if err := h.streamDiagnosisRuntime(ctx, cancel, w, startPayload, prepared.workItems); err != nil {
 		if shouldIgnoreDiagnosisStreamError(err) {
 			return
 		}
-		if strings.Contains(err.Error(), "不支持流式响应") {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
+		if errors.Is(err, errDiagnosisStreamUnsupported) {
+			writeDiagnosisError(w, err)
 			return
 		}
 		return
@@ -176,59 +165,25 @@ func (h *Handler) forwardDiagnoseStream(w http.ResponseWriter, r *http.Request) 
 	if id <= 0 {
 		return
 	}
-
-	forward, actorUserID, actorRole, err := h.resolveForwardAccess(r, id)
+	prepared, err := h.prepareForwardDiagnosisRequest(r, id)
 	if err != nil {
-		if errors.Is(err, errForwardNotFound) {
-			response.WriteJSON(w, response.ErrDefault("转发不存在"))
-			return
-		}
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeDiagnosisError(w, err)
 		return
 	}
-	if actorRole != 0 {
-		tunnel, tErr := h.getTunnelRecord(forward.TunnelID)
-		if tErr != nil {
-			response.WriteJSON(w, response.ErrDefault("隧道不存在"))
-			return
-		}
-		if tunnel.Status != 1 {
-			response.WriteJSON(w, response.ErrDefault("隧道已禁用，无法诊断转发"))
-			return
-		}
-		if qErr := h.checkUserForwardActionAllowed(actorUserID, actorRole, forward.TunnelID, "诊断"); qErr != nil {
-			response.WriteJSON(w, response.ErrDefault(qErr.Error()))
-			return
-		}
-	}
-	if !h.acquireDiagnosisSlot(actorUserID, actorRole) {
-		response.WriteJSON(w, response.Err(429, "诊断任务过多，请等待当前诊断完成"))
-		return
-	}
-	defer h.releaseDiagnosisSlot(actorUserID)
-
-	forwardName, workItems, err := h.prepareForwardDiagnosis(forward)
-	if err != nil {
-		if strings.Contains(err.Error(), "不存在") || strings.Contains(err.Error(), "不能为空") || strings.Contains(err.Error(), "错误") {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
-			return
-		}
-		response.WriteJSON(w, response.Err(-2, err.Error()))
-		return
-	}
+	defer prepared.release()
 
 	ctx, cancel := context.WithTimeout(r.Context(), diagnosisRequestTimeout)
 	defer cancel()
 
 	startPayload := map[string]interface{}{
-		"forwardName": forwardName,
+		"forwardName": prepared.forwardName,
 	}
-	if err := h.streamDiagnosisRuntime(ctx, cancel, w, startPayload, workItems); err != nil {
+	if err := h.streamDiagnosisRuntime(ctx, cancel, w, startPayload, prepared.workItems); err != nil {
 		if shouldIgnoreDiagnosisStreamError(err) {
 			return
 		}
-		if strings.Contains(err.Error(), "不支持流式响应") {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
+		if errors.Is(err, errDiagnosisStreamUnsupported) {
+			writeDiagnosisError(w, err)
 			return
 		}
 		return

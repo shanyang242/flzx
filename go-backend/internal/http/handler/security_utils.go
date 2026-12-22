@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -166,9 +167,18 @@ func (h *Handler) prepareForwardForRuntime(forward *forwardRecord) (*forwardReco
 	return prepareForwardForRuntimeWithOwner(forward, user, lookupForwardIPs)
 }
 
+var errForwardRuntimeInvalid = errors.New("invalid forward runtime target")
+
+type forwardRuntimeInvalidError struct {
+	msg string
+}
+
+func (e forwardRuntimeInvalidError) Error() string { return e.msg }
+func (e forwardRuntimeInvalidError) Unwrap() error { return errForwardRuntimeInvalid }
+
 func prepareForwardForRuntimeWithOwner(forward *forwardRecord, owner *model.User, lookup func(string) ([]net.IP, error)) (*forwardRecord, error) {
 	if owner == nil {
-		return nil, fmt.Errorf("转发所属用户不存在")
+		return nil, forwardRuntimeInvalidError{msg: "转发所属用户不存在"}
 	}
 	if owner.RoleID == 0 {
 		return forward, nil
@@ -178,7 +188,7 @@ func prepareForwardForRuntimeWithOwner(forward *forwardRecord, owner *model.User
 	}
 	remote, err := resolveSafeRemoteAddr(forward.RemoteAddr, lookup)
 	if err != nil {
-		return nil, err
+		return nil, forwardRuntimeInvalidError{msg: err.Error()}
 	}
 	copy := *forward
 	copy.RemoteAddr = remote

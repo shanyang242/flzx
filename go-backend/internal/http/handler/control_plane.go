@@ -11,7 +11,10 @@ import (
 	"go-backend/internal/ws"
 )
 
-var errForwardNotFound = errors.New("forward not found")
+var (
+	errForwardNotFound = errors.New("forward not found")
+	errTunnelNotFound  = errors.New("隧道不存在")
+)
 
 type forwardRecord = model.ForwardRecord
 type tunnelRecord = model.TunnelRecord
@@ -82,7 +85,7 @@ func (h *Handler) getTunnelRecord(tunnelID int64) (*tunnelRecord, error) {
 		return nil, err
 	}
 	if tr == nil {
-		return nil, errors.New("隧道不存在")
+		return nil, errTunnelNotFound
 	}
 	return tr, nil
 }
