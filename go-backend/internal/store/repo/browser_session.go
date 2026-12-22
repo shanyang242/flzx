@@ -50,7 +50,7 @@ func (r *Repository) BrowserClaims(hash string) (auth.Claims, bool) {
 	if err != nil {
 		return auth.Claims{}, false
 	}
-	return auth.Claims{Sub: strconv.FormatInt(row.UserID, 10), RoleID: row.RoleID, User: row.Name, Name: row.Name, Exp: row.ExpiresAtMs / 1000, IatMs: row.CreatedAtMs, Iat: row.CreatedAtMs / 1000, CredentialVersion: &row.Version, SessionHash: hash}, true
+	return auth.Claims{Sub: strconv.FormatInt(row.UserID, 10), RoleID: row.RoleID, User: row.Name, Exp: row.ExpiresAtMs / 1000, CredentialVersion: &row.Version, SessionHash: hash}, true
 }
 
 func (r *Repository) ListBrowserSessions(userID, version, now int64) ([]model.BrowserSession, error) {

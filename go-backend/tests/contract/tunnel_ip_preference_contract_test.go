@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 	"go-backend/internal/store/model"
 )
@@ -19,7 +19,7 @@ func TestTunnelCreateWithIPPreferenceContract(t *testing.T) {
 	router, repo := setupContractRouter(t, secret)
 	now := time.Now().UnixMilli()
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(repo, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -47,7 +47,7 @@ func TestTunnelCreateWithIPPreferenceContract(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := `{"name":"tunnel-` + tc.name + `","type":1,"flow":2,"status":1,"ipPreference":"` + tc.preference + `","inNodeId":[{"nodeId":` + jsonInt(entryID) + `}]}`
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/create", bytes.NewBufferString(payload))
-			req.Header.Set("Authorization", adminToken)
+			authtest.Browser(req, adminToken)
 			req.Header.Set("Content-Type", "application/json")
 			res := httptest.NewRecorder()
 			router.ServeHTTP(res, req)
@@ -73,7 +73,7 @@ func TestTunnelUpdateIPPreferenceContract(t *testing.T) {
 	router, repo := setupContractRouter(t, secret)
 	now := time.Now().UnixMilli()
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(repo, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -96,7 +96,7 @@ func TestTunnelUpdateIPPreferenceContract(t *testing.T) {
 
 	payload := `{"id":` + jsonInt(tunnelID) + `,"name":"update-ip-pref-tunnel","type":1,"flow":2,"trafficRatio":1.0,"status":1,"ipPreference":"v6","inNodeId":[{"nodeId":` + jsonInt(entryID) + `}]}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/update", bytes.NewBufferString(payload))
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
@@ -113,7 +113,7 @@ func TestTunnelListReturnsIPPreferenceContract(t *testing.T) {
 	router, repo := setupContractRouter(t, secret)
 	now := time.Now().UnixMilli()
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(repo, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -127,7 +127,7 @@ func TestTunnelListReturnsIPPreferenceContract(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/list", nil)
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
 

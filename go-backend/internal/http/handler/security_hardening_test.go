@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 	"go-backend/internal/kernel"
 	"go-backend/internal/store/model"
@@ -212,7 +212,7 @@ func TestExpiredOrOverQuotaUserBlockedFromUpdateAndDiagnose(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	userTok, err := auth.GenerateToken(10, "expired_bob", 1, secret)
+	userTok, err := authtest.Session(r, 10, secret)
 	if err != nil {
 		t.Fatal(err)
 	}

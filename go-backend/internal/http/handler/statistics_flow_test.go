@@ -4,14 +4,14 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 )
 
 func TestFlowStatisticsAdminAndUserPackage24hSeries(t *testing.T) {
 	router, h, r, secret := setupUsersTestRouter(t)
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatalf("admin token: %v", err)
 	}
@@ -45,7 +45,7 @@ func TestFlowStatisticsAdminAndUserPackage24hSeries(t *testing.T) {
 	if err := r.DB().Model(&model.User{}).Where("id = ?", alice.ID).Update("password_changed_at", alice.PasswordChangedAt-1000).Error; err != nil {
 		t.Fatalf("backdate alice password_changed_at: %v", err)
 	}
-	aliceToken, err := auth.GenerateToken(alice.ID, alice.User, alice.RoleID, secret)
+	aliceToken, err := authtest.Session(r, alice.ID, secret)
 	if err != nil {
 		t.Fatalf("alice token: %v", err)
 	}

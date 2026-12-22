@@ -19,7 +19,6 @@ import (
 // enrollment and password-only login. The two purposes are never interchangeable.
 type factorChallenge struct {
 	uid, version int64
-	browser      bool
 	session      string
 	secret       string
 	expires      time.Time
@@ -63,13 +62,13 @@ func (c *factorChallenges) issue(t factorChallenge) string {
 	return id
 }
 
-// Bind password challenges to the client kind and setup challenges to the exact
-// browser session. Count attempts before checking a code, including in flight.
-func (c *factorChallenges) attempt(id, session string, browser bool) (factorChallenge, bool) {
+// Password challenges have no session. Bind enrollment to its exact session.
+// Count attempts before checking a code, including in flight.
+func (c *factorChallenges) attempt(id, session string) (factorChallenge, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v, ok := c.items[id]
-	if !ok || v.session != session || v.browser != browser || !time.Now().Before(v.expires) || v.attempts >= 5 {
+	if !ok || v.session != session || !time.Now().Before(v.expires) || v.attempts >= 5 {
 		return factorChallenge{}, false
 	}
 	v.attempts++
@@ -92,8 +91,6 @@ type factorRequest struct {
 	Code      string `json:"code"`
 	Password  string `json:"password"`
 }
-
-func isBrowser(r *http.Request) bool { return r.Header.Get(auth.BrowserHeader) == "1" }
 
 func (h *Handler) checkFactor(f *model.TOTPFactor, code string) bool {
 	code = strings.TrimSpace(code)
@@ -125,7 +122,7 @@ func (h *Handler) finishFactorLogin(w http.ResponseWriter, r *http.Request) {
 		expiredChallenge(w)
 		return
 	}
-	t, ok := h.challenges.attempt(req.Challenge, "", isBrowser(r))
+	t, ok := h.challenges.attempt(req.Challenge, "")
 	if !ok {
 		expiredChallenge(w)
 		return
@@ -152,7 +149,7 @@ func (h *Handler) finishFactorLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	outcome = loginSucceeded
-	h.issueLogin(w, r, user, user.MustChangePassword != 0)
+	h.loginBrowser(w, r, user.ID, user.RoleID, user.User, user.PasswordChangedAt, user.MustChangePassword != 0)
 }
 
 func (h *Handler) manageFactor(w http.ResponseWriter, r *http.Request) {
@@ -196,7 +193,7 @@ func (h *Handler) manageFactor(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "confirm" {
-		t, valid := h.challenges.attempt(req.Challenge, claims.SessionHash, true)
+		t, valid := h.challenges.attempt(req.Challenge, claims.SessionHash)
 		if !valid || t.uid != uid || t.version != user.PasswordChangedAt {
 			expiredChallenge(w)
 			return
@@ -245,7 +242,7 @@ func (h *Handler) manageFactor(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.ErrDefault("无法生成绑定请求"))
 			return
 		}
-		id := h.challenges.issue(factorChallenge{uid: uid, version: user.PasswordChangedAt, browser: true, session: claims.SessionHash, secret: key.Secret(), expires: time.Now().Add(5 * time.Minute)})
+		id := h.challenges.issue(factorChallenge{uid: uid, version: user.PasswordChangedAt, session: claims.SessionHash, secret: key.Secret(), expires: time.Now().Add(5 * time.Minute)})
 		if id == "" {
 			response.WriteJSON(w, response.Err(429, "请求过多，请稍后重试"))
 			return

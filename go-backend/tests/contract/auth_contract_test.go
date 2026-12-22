@@ -8,77 +8,64 @@ import (
 	"testing"
 
 	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/middleware"
 	"go-backend/internal/http/response"
 )
 
-func TestJWTMiddlewareContracts(t *testing.T) {
-	secret := "unit-test-secret"
-
+func TestSessionMiddlewareContracts(t *testing.T) {
+	const secret = "unit-test-secret"
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.OK("pass"))
 	})
-
-	wrapped := middleware.JWT(middleware.AuthOptions{JWTSecret: secret, GetUserAuthState: func(userID int64) (*auth.UserAuthState, error) {
-		return &auth.UserAuthState{ID: userID, RoleID: 0, Status: 1, PasswordChangedAt: 0}, nil
-	}})(next)
-
-	t.Run("login path is excluded", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", nil)
-		res := httptest.NewRecorder()
-		wrapped.ServeHTTP(res, req)
-		assertCode(t, res, 0)
-	})
-
-	t.Run("missing token returns 401 contract message", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/list", nil)
-		res := httptest.NewRecorder()
-		wrapped.ServeHTTP(res, req)
-		assertCodeMsg(t, res, 401, "未登录或token已过期")
-	})
-
-	t.Run("invalid token returns 401 contract message", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/list", nil)
-		req.Header.Set("Authorization", "invalid.token.value")
-		res := httptest.NewRecorder()
-		wrapped.ServeHTTP(res, req)
-		assertCodeMsg(t, res, 401, "无效的token或token已过期")
-	})
-
-	t.Run("valid token reaches next", func(t *testing.T) {
-		token, err := auth.GenerateToken(1, "admin_user", 0, secret)
-		if err != nil {
-			t.Fatalf("generate token: %v", err)
-		}
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/list", nil)
-		req.Header.Set("Authorization", token)
-		res := httptest.NewRecorder()
-		wrapped.ServeHTTP(res, req)
-		assertCode(t, res, 0)
-	})
-
-	t.Run("non-admin token is refused on admin endpoints", func(t *testing.T) {
-		token, err := auth.GenerateToken(2, "normal_user", 1, secret)
-		if err != nil {
-			t.Fatalf("generate token: %v", err)
-		}
-		wrapped := middleware.JWT(middleware.AuthOptions{JWTSecret: secret, GetUserAuthState: func(userID int64) (*auth.UserAuthState, error) {
-			return &auth.UserAuthState{ID: userID, RoleID: 1, Status: 1, PasswordChangedAt: 0}, nil
-		}})(next)
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/update", nil)
-		req.Header.Set("Authorization", token)
-		res := httptest.NewRecorder()
-		wrapped.ServeHTTP(res, req)
-		assertCodeMsg(t, res, 403, "权限不足")
-	})
+	admin, user := auth.OpaqueID(), auth.OpaqueID()
+	version := int64(0)
+	wrapped := middleware.BrowserSession(middleware.AuthOptions{SessionSecret: secret,
+		BrowserClaims: func(hash string) (auth.Claims, bool) {
+			switch hash {
+			case auth.SessionDigest(admin, secret):
+				return auth.Claims{Sub: "1", SessionHash: hash, CredentialVersion: &version}, true
+			case auth.SessionDigest(user, secret):
+				return auth.Claims{Sub: "2", RoleID: 1, SessionHash: hash, CredentialVersion: &version}, true
+			default:
+				return auth.Claims{}, false
+			}
+		},
+		GetUserAuthState: func(uid int64) (*auth.UserAuthState, error) {
+			return &auth.UserAuthState{ID: uid, RoleID: int(uid - 1), Status: 1}, nil
+		},
+	})(next)
+	for _, tc := range []struct {
+		name, path, cookie string
+		browser            bool
+		code               int
+		msg                string
+	}{
+		{"login without a prior session", "user/login", "", true, 0, "操作成功"},
+		{"missing cookie", "tunnel/list", "", false, 401, "未登录或token已过期"},
+		{"unknown cookie", "tunnel/list", auth.OpaqueID(), true, 401, "无效的token或token已过期"},
+		{"current cookie", "tunnel/list", admin, true, 0, "操作成功"},
+		{"non-admin", "config/update", user, true, 403, "权限不足"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/"+tc.path, nil)
+			if tc.browser {
+				authtest.Browser(req, tc.cookie)
+			}
+			res := httptest.NewRecorder()
+			wrapped.ServeHTTP(res, req)
+			assertCodeMsg(t, res, tc.code, tc.msg)
+		})
+	}
 }
 
-func TestLoginTokenValidatesThroughRouter(t *testing.T) {
+func TestLoginCookieValidatesThroughRouter(t *testing.T) {
 	router, r := setupContractRouter(t, "contract-jwt-secret")
 	seedBcryptUserWithStatus(t, r, 9110, "router-login-user", "router-login-pass", 1)
 
 	body := bytes.NewBufferString(`{"username":"router-login-user","password":"router-login-pass","captchaId":""}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
+	authtest.Browser(req, "")
 	req.Header.Set("Content-Type", "application/json")
 	resp := httptest.NewRecorder()
 	router.ServeHTTP(resp, req)
@@ -94,13 +81,13 @@ func TestLoginTokenValidatesThroughRouter(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected login data map, got %T", out.Data)
 	}
-	token, _ := data["token"].(string)
-	if token == "" {
-		t.Fatal("expected login token")
+	cookies := resp.Result().Cookies()
+	if data["token"] != nil || len(cookies) != 1 || cookies[0].Name != auth.BrowserCookie {
+		t.Fatal("expected only a browser session cookie")
 	}
 
 	checkReq := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/user/tunnel", nil)
-	checkReq.Header.Set("Authorization", token)
+	authtest.Browser(checkReq, cookies[0].Value)
 	checkResp := httptest.NewRecorder()
 	router.ServeHTTP(checkResp, checkReq)
 	assertCode(t, checkResp, 0)
@@ -117,6 +104,7 @@ func TestLegacyMD5PasswordIsRejectedOnLogin(t *testing.T) {
 
 	body := bytes.NewBufferString(`{"username":"legacy-md5-user","password":"admin_user","captchaId":""}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
+	authtest.Browser(req, "")
 	req.Header.Set("Content-Type", "application/json")
 	resp := httptest.NewRecorder()
 
@@ -130,6 +118,7 @@ func TestDisabledUserIsRejectedOnLogin(t *testing.T) {
 
 	body := bytes.NewBufferString(`{"username":"disabled-user","password":"disabled-pass","captchaId":""}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
+	authtest.Browser(req, "")
 	req.Header.Set("Content-Type", "application/json")
 	resp := httptest.NewRecorder()
 

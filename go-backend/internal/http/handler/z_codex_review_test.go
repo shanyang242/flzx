@@ -1,7 +1,7 @@
 package handler
 
 import (
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 	"testing"
@@ -28,7 +28,7 @@ func TestReviewForwardCreateAndUpdateValidation(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	token, err := auth.GenerateToken(2, "review-user", 1, secret)
+	token, err := authtest.Session(r, 2, secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +87,7 @@ func TestReviewForwardOrderChecksEveryOwnerAtomically(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	token, err := auth.GenerateToken(2, "review-user", 1, secret)
+	token, err := authtest.Session(r, 2, secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func TestReviewForwardOrderChecksEveryOwnerAtomically(t *testing.T) {
 	if out := postJSON(t, router, token, "/api/v1/forward/update-order", body); out.Code != 0 {
 		t.Fatalf("own order failed: %+v", out)
 	}
-	admin, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	admin, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestReviewForwardOrderChecksEveryOwnerAtomically(t *testing.T) {
 
 func TestReviewConfigValidationDoesNotPartiallyWrite(t *testing.T) {
 	router, _, r, secret := setupUsersTestRouter(t)
-	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	token, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatal(err)
 	}

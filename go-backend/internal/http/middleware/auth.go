@@ -15,53 +15,49 @@ type contextKey string
 const ClaimsContextKey contextKey = "claims"
 
 type AuthOptions struct {
-	JWTSecret        string
+	SessionSecret    string
 	BrowserClaims    func(string) (auth.Claims, bool)
 	GetUserAuthState func(userID int64) (*auth.UserAuthState, error)
 }
 
-func JWT(opts AuthOptions) func(http.Handler) http.Handler {
+func BrowserSession(opts AuthOptions) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			browser := r.Header.Get(auth.BrowserHeader) == "1"
-			if browser {
-				// CORS validates the actual origin before this middleware.
-				if r.Method != http.MethodPost || r.Header.Get("Origin") == "" || r.Header.Get("Authorization") != "" {
-					response.WriteJSONStatus(w, http.StatusForbidden, response.Err(403, "请从面板页面发起请求"))
-					return
-				}
-				w.Header().Set("Cache-Control", "no-store")
-			}
-			if shouldSkip(r.URL.Path) {
-				next.ServeHTTP(w, r)
-				return
-			}
-
 			if !strings.HasPrefix(r.URL.Path, "/api/") {
 				next.ServeHTTP(w, r)
 				return
 			}
 
-			token := strings.TrimSpace(r.Header.Get("Authorization"))
-			if token == "" && !browser {
-				if allowsOptionalAuth(r.URL.Path) {
-					next.ServeHTTP(w, r)
+			// CORS checks the origin before this middleware. Login, including its
+			// second step, must pass the same browser checks before consuming codes.
+			origin := r.Header.Get("Origin")
+			browser := r.Header.Get(auth.BrowserHeader) == "1"
+			login := r.URL.Path == "/api/v1/user/login" || r.URL.Path == "/api/v1/user/login/totp"
+			if browser || login {
+				w.Header().Set("Cache-Control", "no-store")
+				if !browser || len(r.Header.Values(auth.BrowserHeader)) != 1 || r.Method != http.MethodPost ||
+					origin == "" || len(r.Header.Values("Origin")) != 1 || len(r.Header.Values("Authorization")) != 0 {
+					response.WriteJSONStatus(w, http.StatusForbidden, response.Err(403, "请从面板页面发起请求"))
 					return
 				}
-				response.WriteJSON(w, response.Err(401, "未登录或token已过期"))
+			}
+			if login || shouldSkip(r.URL.Path) {
+				next.ServeHTTP(w, r)
 				return
 			}
 
 			var claims auth.Claims
 			var ok bool
 			if browser && opts.BrowserClaims != nil {
-				claims, ok = opts.BrowserClaims(auth.CookieDigest(r, opts.JWTSecret))
-			} else if !browser {
-				claims, ok = auth.ValidateToken(token, opts.JWTSecret)
+				claims, ok = opts.BrowserClaims(auth.CookieDigest(r, opts.SessionSecret))
 			}
-			if !ok {
+			if !ok || claims.SessionHash == "" {
 				if allowsOptionalAuth(r.URL.Path) {
 					next.ServeHTTP(w, r)
+					return
+				}
+				if !browser && len(r.Header.Values("Authorization")) == 0 {
+					response.WriteJSON(w, response.Err(401, "未登录或token已过期"))
 					return
 				}
 				response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
@@ -149,8 +145,6 @@ func shouldSkip(path string) bool {
 		return true
 	case path == "/api/v1/config/get":
 		return false
-	case path == "/api/v1/user/login" || path == "/api/v1/user/login/totp":
-		return true
 	case path == "/api/v1/public/config/get":
 		return true
 	default:

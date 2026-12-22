@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/security"
 	"go-backend/internal/store/repo"
 
@@ -20,7 +21,7 @@ import (
 
 func TestServeHTTPRejectsDisabledAdminToken(t *testing.T) {
 	secret := "unit-test-secret"
-	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	token, err := authtest.GenerateToken(1, "admin_user", 0, secret)
 	if err != nil {
 		t.Fatalf("generate token: %v", err)
 	}
@@ -43,7 +44,7 @@ func TestServeHTTPRejectsDisabledAdminToken(t *testing.T) {
 
 func TestServeHTTPRejectsQuerySecret(t *testing.T) {
 	secret := "unit-test-secret"
-	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	token, err := authtest.GenerateToken(1, "admin_user", 0, secret)
 	if err != nil {
 		t.Fatalf("generate token: %v", err)
 	}
@@ -67,7 +68,7 @@ func TestServeHTTPRejectsQuerySecret(t *testing.T) {
 
 func TestServeHTTPRejectsNonAdminToken(t *testing.T) {
 	secret := "unit-test-secret"
-	token, err := auth.GenerateToken(2, "normal_user", 1, secret)
+	token, err := authtest.GenerateToken(2, "normal_user", 1, secret)
 	if err != nil {
 		t.Fatalf("generate token: %v", err)
 	}
@@ -90,14 +91,8 @@ func TestServeHTTPRejectsNonAdminToken(t *testing.T) {
 
 func TestValidateAdminSessionRejectsAuthStateChanges(t *testing.T) {
 	secret := "unit-test-secret"
-	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
-	if err != nil {
-		t.Fatalf("generate token: %v", err)
-	}
-	claims, err := auth.ParseClaims(token, secret)
-	if err != nil {
-		t.Fatalf("parse claims: %v", err)
-	}
+	version := int64(0)
+	claims := auth.Claims{Sub: "1", RoleID: 0, Exp: time.Now().Unix() + 60, CredentialVersion: &version}
 
 	tests := []struct {
 		name  string
@@ -105,7 +100,7 @@ func TestValidateAdminSessionRejectsAuthStateChanges(t *testing.T) {
 	}{
 		{name: "disabled", state: &auth.UserAuthState{ID: 1, RoleID: 0, Status: 0, PasswordChangedAt: 0}},
 		{name: "role changed", state: &auth.UserAuthState{ID: 1, RoleID: 1, Status: 1, PasswordChangedAt: 0}},
-		{name: "password changed", state: &auth.UserAuthState{ID: 1, RoleID: 0, Status: 1, PasswordChangedAt: claims.IatMs + 1}},
+		{name: "password changed", state: &auth.UserAuthState{ID: 1, RoleID: 0, Status: 1, PasswordChangedAt: version + 1}},
 		{name: "must change password", state: &auth.UserAuthState{ID: 1, RoleID: 0, Status: 1, PasswordChangedAt: 0, MustChangePassword: true}},
 	}
 
@@ -116,7 +111,7 @@ func TestValidateAdminSessionRejectsAuthStateChanges(t *testing.T) {
 				return tt.state, nil
 			})
 
-			if ok := server.validateAdminSession(1, claims); ok {
+			if ok := server.adminAccountActive(1, claims); ok {
 				t.Fatalf("expected session validation to fail for %s state", tt.name)
 			}
 		})
@@ -128,38 +123,27 @@ func TestAdminSessionMatchesVerifiedPasswordVersion(t *testing.T) {
 	s := NewServer(nil, secret)
 	state := &auth.UserAuthState{ID: 1, RoleID: 0, Status: 1}
 	s.SetUserAuthStateLookup(func(int64) (*auth.UserAuthState, error) { return state, nil })
-	token, err := auth.GenerateSessionToken(1, "admin", 0, secret, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	claims, err := auth.ParseClaims(token, secret)
-	if err != nil || !s.validateAdminSession(1, claims) {
+	version := int64(0)
+	claims := auth.Claims{Sub: "1", RoleID: 0, Exp: time.Now().Unix() + 60, CredentialVersion: &version}
+	if !s.adminAccountActive(1, claims) {
 		t.Fatal("initial version did not match")
 	}
 	state.PasswordChangedAt = 1
-	if s.validateAdminSession(1, claims) {
+	if s.adminAccountActive(1, claims) {
 		t.Fatal("accepted stale version issued after reset")
 	}
 }
 
-func TestValidateAdminSessionRejectsExpiredToken(t *testing.T) {
+func TestValidateAdminSessionRejectsExpiredSession(t *testing.T) {
 	secret := "unit-test-secret"
-	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
-	if err != nil {
-		t.Fatalf("generate token: %v", err)
-	}
-	claims, err := auth.ParseClaims(token, secret)
-	if err != nil {
-		t.Fatalf("parse claims: %v", err)
-	}
-	claims.Exp = 1
-
+	version := int64(0)
+	claims := auth.Claims{Sub: "1", RoleID: 0, Exp: 1, CredentialVersion: &version}
 	server := NewServer(nil, secret)
 	server.SetUserAuthStateLookup(func(userID int64) (*auth.UserAuthState, error) {
 		return &auth.UserAuthState{ID: userID, RoleID: 0, Status: 1, PasswordChangedAt: 0}, nil
 	})
 
-	if ok := server.validateAdminSession(1, claims); ok {
+	if ok := server.adminAccountActive(1, claims); ok {
 		t.Fatal("expected expired token to be rejected")
 	}
 }
@@ -280,11 +264,6 @@ func TestTCPPingCommandCarriesQueueAndExecutionBudget(t *testing.T) {
 
 func TestRealtimeSessionGetsLatestNodeMetricOnConnect(t *testing.T) {
 	secret := "unit-test-secret"
-	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
-	if err != nil {
-		t.Fatalf("generate token: %v", err)
-	}
-
 	r, err := repo.Open(t.TempDir() + "/metric.db")
 	if err != nil {
 		t.Fatalf("open repo: %v", err)
@@ -298,22 +277,26 @@ func TestRealtimeSessionGetsLatestNodeMetricOnConnect(t *testing.T) {
 		t.Fatalf("insert node: %v", err)
 	}
 
+	if err := r.SetUserMustChangePassword(1, false); err != nil {
+		t.Fatal(err)
+	}
+	value, err := authtest.Session(r, 1, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
 	server := NewServer(r, secret)
-	server.SetUserAuthStateLookup(func(userID int64) (*auth.UserAuthState, error) {
-		return &auth.UserAuthState{ID: userID, RoleID: 0, Status: 1, PasswordChangedAt: 0}, nil
-	})
+	server.SetUserAuthStateLookup(r.GetUserAuthState)
 	ts := httptest.NewServer(server)
 	defer ts.Close()
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/system-info"
 
 	dialAdmin := func() *websocket.Conn {
 		t.Helper()
-		conn, _, err := websocket.DefaultDialer.Dial(wsURL+"?type=0", nil)
+		conn, _, err := websocket.DefaultDialer.Dial(wsURL+"?type=0&session=1", http.Header{
+			"Origin": {ts.URL}, "Cookie": {auth.BrowserCookie + "=" + value},
+		})
 		if err != nil {
 			t.Fatalf("dial admin websocket: %v", err)
-		}
-		if err := conn.WriteJSON(map[string]string{"type": "auth", "token": token}); err != nil {
-			t.Fatalf("send admin auth frame: %v", err)
 		}
 		return conn
 	}
@@ -471,21 +454,16 @@ func TestSendCommandContextCancelsAndCleansPending(t *testing.T) {
 	}
 }
 
-func TestAdminPendingAuthSemaphoreRejectsOverflow(t *testing.T) {
+// An idle client can no longer reserve a pending admin-auth slot. Reject the
+// handshake itself, even when many callers are waiting to send legacy frames.
+func TestAdminRejectsPendingAuthBeforeUpgrade(t *testing.T) {
 	server := NewServer(nil, "test-secret")
-	for i := 0; i < cap(server.pendingAdminAuth); i++ {
-		server.pendingAdminAuth <- struct{}{}
-	}
-	defer func() {
-		for len(server.pendingAdminAuth) > 0 {
-			<-server.pendingAdminAuth
+	for i := 0; i < 65; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/system-info?type=0", nil)
+		rec := httptest.NewRecorder()
+		server.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("expected 403 before upgrade, got %d", rec.Code)
 		}
-	}()
-
-	req := httptest.NewRequest(http.MethodGet, "/system-info?type=0", nil)
-	rec := httptest.NewRecorder()
-	server.ServeHTTP(rec, req)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("expected 429 when pendingAdminAuth is saturated, got %d", rec.Code)
 	}
 }

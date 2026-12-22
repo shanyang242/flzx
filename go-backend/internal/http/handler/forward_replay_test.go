@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 	"go-backend/internal/ws"
 )
@@ -20,7 +20,7 @@ const replayTestKey = "0123456789abcdef0123456789abcdef"
 
 func sendForwardWrite(ctx context.Context, router http.Handler, token, action, key, body string) string {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/forward/"+action, strings.NewReader(body)).WithContext(ctx)
-	req.Header.Set("Authorization", token)
+	authtest.Browser(req, token)
 	req.Header.Set("Content-Type", "application/json")
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
@@ -144,7 +144,7 @@ func TestForwardReplayDuringApply(t *testing.T) {
 
 func TestForwardReplayScopesAndValidation(t *testing.T) {
 	a, router, tok := setupForwardReconciliation(t, nil)
-	ordinary, err := auth.GenerateToken(2, "review", 1, "local-review-key")
+	ordinary, err := authtest.Session(a.h.repo, 2, "local-review-key")
 	mustWriteFixture(t, err)
 	call := func(token, key, body string) response.R {
 		return decodeForwardResult(t, sendForwardWrite(context.Background(), router, token, "create", key, body))

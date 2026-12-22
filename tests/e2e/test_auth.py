@@ -6,6 +6,7 @@ Tests login, logout, session management, and protected routes.
 import pytest
 from playwright.sync_api import Page, expect
 
+from utils.api_client import TestUser
 from pages import LoginPage, DashboardPage
 
 
@@ -28,7 +29,7 @@ class TestAuthentication:
         login_page = LoginPage(page, frontend_url)
         login_page.goto()
 
-        result = login_page.login("admin_user", "admin_user")
+        result = login_page.login(*TestUser.DEFAULT_ADMIN)
         assert result, "Login should succeed with valid credentials"
 
         assert "/change-password" in page.url
@@ -78,7 +79,7 @@ class TestAuthentication:
         """Test that session persists after page refresh."""
         login_page = LoginPage(page, frontend_url)
         login_page.goto()
-        login_page.login("admin_user", "admin_user")
+        login_page.login(*TestUser.DEFAULT_ADMIN)
 
         assert "/change-password" in page.url
 
@@ -91,11 +92,22 @@ class TestAuthentication:
         """Test that logout clears the session."""
         login_page = LoginPage(page, frontend_url)
         login_page.goto()
-        login_page.login("admin_user", "admin_user")
+        login_page.login(*TestUser.DEFAULT_ADMIN)
 
         assert "/change-password" in page.url
 
-        page.evaluate("localStorage.clear()")
+        assert page.evaluate("localStorage.getItem('token')") is None
+        assert page.evaluate("sessionStorage.getItem('token')") is None
+        assert "__Host-flzx=" not in page.evaluate("document.cookie")
+        result = page.evaluate("""async () => {
+            const res = await fetch('/api/v1/session/logout', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json', 'X-FLZX-Browser': '1'},
+              body: '{}',
+            });
+            return (await res.json()).code;
+        }""")
+        assert result == 0
 
         page.goto(f"{frontend_url}/dashboard")
         page.wait_for_load_state("networkidle")
@@ -112,6 +124,6 @@ class TestPasswordChange:
         """Test that password change page is accessible after login with default password."""
         login_page = LoginPage(page, frontend_url)
         login_page.goto()
-        login_page.login("admin_user", "admin_user")
+        login_page.login(*TestUser.DEFAULT_ADMIN)
 
         assert "/change-password" in page.url

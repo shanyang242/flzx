@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	httpserver "go-backend/internal/http"
 	"go-backend/internal/http/handler"
 	"go-backend/internal/http/middleware"
@@ -40,6 +40,7 @@ func TestCaptchaLoginContract(t *testing.T) {
 	t.Run("login allowed when cloudflare keys are missing", func(t *testing.T) {
 		body := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":""}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
+		authtest.Browser(req, "")
 		req.Header.Set("Content-Type", "application/json")
 		resp := httptest.NewRecorder()
 
@@ -73,6 +74,7 @@ func TestCaptchaLoginContract(t *testing.T) {
 	t.Run("login denied without verified captcha token", func(t *testing.T) {
 		body := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":""}`)
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
+		authtest.Browser(req, "")
 		req.Header.Set("Content-Type", "application/json")
 		resp := httptest.NewRecorder()
 
@@ -85,6 +87,7 @@ func TestCaptchaLoginContract(t *testing.T) {
 		t.Run("client header cannot bypass captcha/"+client, func(t *testing.T) {
 			body := bytes.NewBufferString(`{"username":"` + adminUser + `","password":"` + adminPwd + `","captchaId":""}`)
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/user/login", body)
+			authtest.Browser(req, "")
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-FLZX-API-Client", client)
 			resp := httptest.NewRecorder()
@@ -146,14 +149,14 @@ func TestUpdatePasswordStoresStrongHash(t *testing.T) {
 	router, r := setupContractRouter(t, "contract-jwt-secret")
 	seedBcryptUserWithStatus(t, r, 9104, "self-user", "self-old-pass", 1)
 	startedAt := time.Now().UnixMilli()
-	token, err := auth.GenerateToken(9104, "self-user", 0, "contract-jwt-secret")
+	token, err := authtest.Session(r, 9104, "contract-jwt-secret")
 	if err != nil {
 		t.Fatalf("generate token: %v", err)
 	}
 
 	body := bytes.NewBufferString(`{"newUsername":"self-updated-user","currentPassword":"self-old-pass","newPassword":"self-updated-pass","confirmPassword":"self-updated-pass"}`)
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/user/updatePassword", body)
-	req.Header.Set("Authorization", token)
+	authtest.Browser(req, token)
 	req.Header.Set("Content-Type", "application/json")
 	resp := httptest.NewRecorder()
 
@@ -168,9 +171,9 @@ func TestUpdatePasswordStoresStrongHash(t *testing.T) {
 // Group, subscription, monitor-service, passkey, OAuth and announcement APIs remain removed.
 func TestMultiUserAndLimitRoutesRemoved(t *testing.T) {
 	secret := "contract-jwt-secret"
-	router, _ := setupContractRouter(t, secret)
+	router, r := setupContractRouter(t, secret)
 
-	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	token, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatalf("generate token: %v", err)
 	}
@@ -206,13 +209,17 @@ func TestMultiUserAndLimitRoutesRemoved(t *testing.T) {
 		"/flow/upload", "/flow/upload/v2", "/flow/config",
 	} {
 		req := httptest.NewRequest(http.MethodPost, path, nil)
-		req.Header.Set("Authorization", token)
+		authtest.Browser(req, token)
 		resp := httptest.NewRecorder()
 		router.ServeHTTP(resp, req)
 		if resp.Code != http.StatusNotFound {
 			t.Errorf("%s: expected status 404 after route removal, got %d", path, resp.Code)
 		}
 	}
+	// Browser authentication rejects all API GETs before dispatch. Check the
+	// registered routes directly so that a 403 cannot hide a restored endpoint.
+	routes := http.NewServeMux()
+	handler.New(r, secret).Register(routes)
 	for _, path := range []string{
 		"/api/v1/monitor/nodes", "/api/v1/monitor/nodes/1/metrics", "/api/v1/monitor/nodes/1/metrics/latest",
 		"/api/v1/monitor/tunnels", "/api/v1/monitor/tunnels/quality",
@@ -223,9 +230,8 @@ func TestMultiUserAndLimitRoutesRemoved(t *testing.T) {
 		"/api/v1/open_api/sub_store", "/error",
 	} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.Header.Set("Authorization", token)
 		resp := httptest.NewRecorder()
-		router.ServeHTTP(resp, req)
+		routes.ServeHTTP(resp, req)
 		if resp.Code != http.StatusNotFound {
 			t.Errorf("GET %s: expected status 404 after route removal, got %d", path, resp.Code)
 		}

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/middleware"
 	"go-backend/internal/http/response"
 	"go-backend/internal/kernel"
@@ -46,11 +46,11 @@ func setupForwardReconciliation(t *testing.T, reply func(cleanupAgentCommand) ws
 	mux := http.NewServeMux()
 	h.Register(mux)
 	const key = "local-review-key"
-	token, err := auth.GenerateToken(1, "admin_user", 0, key)
+	token, err := authtest.Session(r, 1, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return a, middleware.JWT(middleware.AuthOptions{JWTSecret: key, GetUserAuthState: h.GetUserAuthState})(mux), token
+	return a, middleware.BrowserSession(middleware.AuthOptions{BrowserClaims: h.BrowserClaims, SessionSecret: key, GetUserAuthState: h.GetUserAuthState})(mux), token
 }
 
 func TestForwardRenewalRechecksAccountAndGrant(t *testing.T) {
@@ -208,7 +208,7 @@ func TestForwardRegressionFailedUpdate(t *testing.T) {
 
 func TestForwardRegressionPortGap(t *testing.T) {
 	a, router, _ := setupForwardReconciliation(t, nil)
-	token, err := auth.GenerateToken(2, "review", 1, "local-review-key")
+	token, err := authtest.Session(a.h.repo, 2, "local-review-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +528,7 @@ func (c *forwardQueryCounter) Trace(ctx context.Context, begin time.Time, fc fun
 func TestForwardRegressionListQueries(t *testing.T) {
 	a, router, _ := setupForwardReconciliation(t, nil)
 	db := a.h.repo.DB()
-	userToken, err := auth.GenerateToken(2, "review", 1, "local-review-key")
+	userToken, err := authtest.Session(a.h.repo, 2, "local-review-key")
 	if err != nil {
 		t.Fatal(err)
 	}

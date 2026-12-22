@@ -5,7 +5,7 @@ Tests API responses directly without browser.
 
 import pytest
 
-from utils.api_client import APIClient
+from utils.api_client import APIClient, TestUser
 
 
 @pytest.mark.api
@@ -30,10 +30,12 @@ class TestAPIAuthentication:
 
     def test_login_success(self, api_client: APIClient):
         """Test successful login."""
-        response = api_client.login("admin_user", "admin_user")
+        response = api_client.login(*TestUser.DEFAULT_ADMIN)
         assert response["code"] == 0
-        assert "token" in response["data"]
-        assert api_client.token is not None
+        assert "token" not in response["data"]
+        assert api_client.is_authenticated()
+        assert api_client.logout()["code"] == 0
+        assert not api_client.is_authenticated()
 
     def test_login_invalid_user(self, api_client: APIClient):
         """Test login with invalid user."""
@@ -42,7 +44,7 @@ class TestAPIAuthentication:
 
     def test_login_invalid_password(self, api_client: APIClient):
         """Test login with invalid password."""
-        response = api_client.login("admin_user", "wrong_password")
+        response = api_client.login(TestUser.DEFAULT_ADMIN[0], "wrong_password")
         assert response["code"] != 0
 
     def test_login_empty_username(self, api_client: APIClient):
@@ -55,13 +57,13 @@ class TestAPIAuthentication:
         response = api_client.login("admin_user", "")
         assert response["code"] != 0
 
-    def test_protected_endpoint_without_token(self, api_client: APIClient):
-        """Test that protected endpoint rejects requests without token."""
+    def test_protected_endpoint_without_session(self, api_client: APIClient):
+        """Test that protected endpoint rejects requests without a session."""
         response = api_client.post("/tunnel/list")
         assert response["code"] == 401
 
-    def test_protected_endpoint_with_token(self, authenticated_api: APIClient):
-        """Test that protected endpoint accepts requests with token."""
+    def test_protected_endpoint_with_session(self, authenticated_api: APIClient):
+        """Test that protected endpoint accepts requests with a session."""
         response = authenticated_api.post("/tunnel/list")
         assert response["code"] == 0
         assert isinstance(response["data"], list)

@@ -12,6 +12,7 @@ Usage:
 import argparse
 import json
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -214,8 +215,8 @@ Examples:
     )
     parser.add_argument(
         "--jwt-secret",
-        default="test-secret-e2e-key-do-not-use-in-production",
-        help="JWT secret for backend",
+        default=secrets.token_hex(32),
+        help="Session and TOTP secret for the isolated backend",
     )
     parser.add_argument(
         "--db-path",
@@ -280,11 +281,14 @@ def build_servers(args) -> list[ServerProcess]:
     else:
         # Default configuration: backend + frontend
         backend_env = {
-            "SERVER_ADDR": f":{args.backend_port}",
+            "SERVER_ADDR": f"127.0.0.1:{args.backend_port}",
             "JWT_SECRET": args.jwt_secret,
             "DB_PATH": args.db_path,
         }
 
+        if args.db_path == ":memory:":
+            backend_env["FLZX_INIT_ADMIN_USER"] = os.environ.setdefault("E2E_ADMIN_USER", "e2e_admin")
+            backend_env["FLZX_INIT_ADMIN_PASSWORD"] = os.environ.setdefault("E2E_ADMIN_PASSWORD", secrets.token_urlsafe(24))
         servers.append(
             ServerProcess(
                 command="go run ./cmd/paneld",
@@ -302,7 +306,7 @@ def build_servers(args) -> list[ServerProcess]:
 
         servers.append(
             ServerProcess(
-                command="pnpm run dev",
+                command=f"pnpm exec vite --host 127.0.0.1 --port {args.frontend_port} --strictPort",
                 port=args.frontend_port,
                 cwd=root / args.frontend_cwd,
                 env=frontend_env,
@@ -339,7 +343,6 @@ def main():
         else servers[1].port
         if len(servers) > 1
         else 3000,
-        "jwt_secret": args.jwt_secret,
     }
 
     info_file = Path(__file__).parent / ".server_info.json"
@@ -349,7 +352,6 @@ def main():
     # Set environment variables for tests
     os.environ["E2E_BACKEND_PORT"] = str(server_info["backend_port"])
     os.environ["E2E_FRONTEND_PORT"] = str(server_info["frontend_port"])
-    os.environ["E2E_JWT_SECRET"] = server_info["jwt_secret"]
 
     exit_code = 1
     try:

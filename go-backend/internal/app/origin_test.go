@@ -11,6 +11,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
+	"go-backend/internal/authtest"
 	"go-backend/internal/config"
 	"go-backend/internal/http/response"
 )
@@ -99,7 +100,7 @@ func TestBrowserOrigins(t *testing.T) {
 				}
 				if method == http.MethodOptions {
 					allowed := rec.Header().Get("Access-Control-Allow-Headers")
-					if rec.Code != http.StatusNoContent || tc.origin != "" && (!strings.Contains(allowed, "Authorization") || !strings.Contains(allowed, "Idempotency-Key")) {
+					if rec.Code != http.StatusNoContent || tc.origin != "" && (strings.Contains(allowed, "Authorization") || !strings.Contains(allowed, "X-FLZX-Browser") || rec.Header().Get("Access-Control-Expose-Headers") != "" || !strings.Contains(allowed, "Idempotency-Key")) {
 						t.Errorf("preflight: %d %v", rec.Code, rec.Header())
 					}
 				} else if rec.Code != http.StatusOK {
@@ -111,9 +112,21 @@ func TestBrowserOrigins(t *testing.T) {
 }
 
 func TestWebSocketOrigins(t *testing.T) {
-	server := httptest.NewServer(newOriginTestApp(t, "https://ui.example"))
+	t.Setenv("FLZX_INIT_ADMIN_USER", "origin-admin")
+	t.Setenv("FLZX_INIT_ADMIN_PASSWORD", "origin-test-password")
+	router := newOriginTestApp(t, "https://ui.example")
+	server := httptest.NewServer(router)
 	defer server.Close()
-	target := "ws" + strings.TrimPrefix(server.URL, "http") + "/system-info?type=0"
+	target := "ws" + strings.TrimPrefix(server.URL, "http") + "/system-info?type=0&session=1"
+	req := httptest.NewRequest(http.MethodPost, server.URL+"/api/v1/user/login", strings.NewReader(`{"username":"origin-admin","password":"origin-test-password"}`))
+	authtest.Browser(req, "")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	cookies := rec.Result().Cookies()
+	if len(cookies) != 1 {
+		t.Fatal("test login did not set a cookie")
+	}
+	cookie := cookies[0].Name + "=" + cookies[0].Value
 	for _, tc := range []struct {
 		origin string
 		want   int
@@ -122,7 +135,7 @@ func TestWebSocketOrigins(t *testing.T) {
 		{"https://ui.example", http.StatusSwitchingProtocols},
 		{"https://third.example", http.StatusForbidden},
 	} {
-		conn, resp, err := websocket.DefaultDialer.Dial(target, http.Header{"Origin": {tc.origin}})
+		conn, resp, err := websocket.DefaultDialer.Dial(target, http.Header{"Origin": {tc.origin}, "Cookie": {cookie}})
 		if conn != nil {
 			conn.Close()
 		}

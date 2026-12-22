@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 )
 
@@ -65,18 +65,18 @@ func TestPortForwardDiagnosisContracts(t *testing.T) {
 	}
 	forwardID := mustLastInsertID(t, r, "port-forward")
 
-	userToken, err := auth.GenerateToken(2, "normal_user", 0, secret)
+	userToken, err := authtest.Session(r, 2, secret)
 	if err != nil {
 		t.Fatalf("generate user token: %v", err)
 	}
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
 
 	t.Run("forward diagnose probes each entry to target", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/forward/diagnose", bytes.NewBufferString(`{"forwardId":`+strconv.FormatInt(forwardID, 10)+`}`))
-		req.Header.Set("Authorization", userToken)
+		authtest.Browser(req, userToken)
 		res := httptest.NewRecorder()
 
 		router.ServeHTTP(res, req)
@@ -116,7 +116,7 @@ func TestPortForwardDiagnosisContracts(t *testing.T) {
 
 	t.Run("tunnel diagnose probes entry nodes", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/diagnose", bytes.NewBufferString(`{"tunnelId":`+strconv.FormatInt(tunnelID, 10)+`}`))
-		req.Header.Set("Authorization", adminToken)
+		authtest.Browser(req, adminToken)
 		res := httptest.NewRecorder()
 
 		router.ServeHTTP(res, req)
@@ -153,7 +153,7 @@ func TestPortForwardDiagnosisContracts(t *testing.T) {
 
 	t.Run("stream diagnose emits start event for entry nodes", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/diagnose/stream", bytes.NewBufferString(`{"tunnelId":`+strconv.FormatInt(tunnelID, 10)+`}`))
-		req.Header.Set("Authorization", adminToken)
+		authtest.Browser(req, adminToken)
 		res := httptest.NewRecorder()
 
 		router.ServeHTTP(res, req)

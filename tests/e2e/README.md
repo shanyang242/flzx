@@ -47,17 +47,14 @@ playwright install chromium
 ### Quick Start
 
 ```bash
-# Run all tests (starts servers automatically)
-python with_server.py -- pytest -v
+# Use an initialized test admin for normal API and navigation checks
+python with_server.py -- pytest test_api.py test_dashboard.py::TestNavigation -v
 
-# Run specific test file
-python with_server.py -- pytest test_auth.py -v
-
-# Run with markers
-python with_server.py -- pytest -m "auth" -v
-python with_server.py -- pytest -m "api" -v
-python with_server.py -- pytest -m "e2e" -v
+# Use a fresh first-login account for the mandatory password-change cases
+E2E_ADMIN_USER=admin_user python with_server.py -- pytest test_auth.py test_dashboard.py::TestDashboard -v
 ```
+
+Each run uses its own temporary in-memory database and random test password. On PowerShell set `$env:E2E_ADMIN_USER = "admin_user"` for the second run. For manually started local servers, set `E2E_ADMIN_USER` and `E2E_ADMIN_PASSWORD` to match a disposable test account. Never use production credentials.
 
 ### Manual Server Management
 
@@ -141,10 +138,9 @@ Key fixtures in `conftest.py`:
 - `server_info` - Server configuration
 - `backend_url` / `frontend_url` - Base URLs
 - `page` - Fresh browser page
-- `authenticated_page` - Page with logged-in session
 - `api_client` - API client instance
 - `authenticated_api` - Authenticated API client
-- `auth_token` - JWT token string
+- `api_context` - Per-test Playwright request context with its own cookie jar
 
 ## Debugging
 

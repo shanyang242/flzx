@@ -1,4 +1,5 @@
-package auth
+// Package authtest supplies isolated browser sessions and old credentials for rejection tests.
+package authtest
 
 import (
 	"crypto/hmac"
@@ -18,8 +19,6 @@ const (
 )
 
 type Claims struct {
-	// SessionHash is populated only by server-side browser authentication.
-	SessionHash       string `json:"-"`
 	Audience          string `json:"aud"`
 	Sub               string `json:"sub"`
 	Iat               int64  `json:"iat"`
@@ -29,14 +28,6 @@ type Claims struct {
 	Name              string `json:"name"`
 	RoleID            int    `json:"role_id"`
 	CredentialVersion *int64 `json:"pwd_v,omitempty"`
-}
-
-// Sessions issued before version binding expire under the original timestamp rule.
-func (c Claims) MatchesCredentialVersion(version int64) bool {
-	if c.CredentialVersion == nil {
-		return c.IatMs > version
-	}
-	return *c.CredentialVersion == version
 }
 
 type tokenHeader struct {
@@ -85,14 +76,6 @@ func generateTokenAt(userID int64, username string, roleID int, secret string, n
 		return "", errors.New("token exceeds length limit")
 	}
 	return token, nil
-}
-
-func ValidateToken(token, secret string) (Claims, bool) {
-	claims, err := ParseClaims(token, secret)
-	if err != nil {
-		return Claims{}, false
-	}
-	return claims, true
 }
 
 func ParseClaims(token, secret string) (Claims, error) {

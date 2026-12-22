@@ -12,10 +12,8 @@ import (
 
 const jwtSecretFileName = "jwt_secret"
 
-// EnsureJWTSecret fills cfg.JWTSecret when JWT_SECRET is unset. Signing
-// tokens with an empty key would let anyone forge an admin token, so the
-// secret is read from (or generated into) a file next to the SQLite
-// database, which keeps sessions valid across restarts.
+// Keep the deployed JWT_SECRET name and file. This key still protects
+// session digests and encrypted TOTP secrets across restarts and upgrades.
 func EnsureJWTSecret(cfg *Config) (generated bool, err error) {
 	if strings.TrimSpace(cfg.JWTSecret) != "" {
 		return false, nil

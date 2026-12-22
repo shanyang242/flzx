@@ -22,7 +22,7 @@
 
 ## API 返回 HTTP 200，但操作失败？
 
-读取响应 JSON 的 `code` 和 `msg`，`code: 0` 才是成功。批量请求还可能有失败项或节点警告。JWT 放在原始 `Authorization` 头中，不加 `Bearer`。详见 [FLZX AI Skill](../ai-skill.md)。
+读取响应 JSON 的 `code` 和 `msg`，`code: 0` 才是成功。批量请求还可能有失败项或节点警告。用户 JWT 已停用。如提示未登录，请在网页上重新登录。详见[登录与接口权限](../ai-skill.md)。
 
 ## 为什么 CI 通过但没有新的 Release？
 

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 )
 
@@ -14,9 +15,7 @@ func postRawJSON(t *testing.T, router http.Handler, token, path, rawBody string)
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(rawBody))
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", token)
-	}
+	authtest.Browser(req, token)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	var out response.R
@@ -28,7 +27,7 @@ func postRawJSON(t *testing.T, router http.Handler, token, path, rawBody string)
 
 func TestNodeCreateExpiryTimeValidation(t *testing.T) {
 	router, r := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	adminToken := mustConfigSession(t, r, 1)
 
 	invalidBodies := []struct {
 		name string
@@ -93,7 +92,7 @@ func TestNodeCreateExpiryTimeValidation(t *testing.T) {
 
 func TestNodeUpdateExpiryTimeStrictAndPreservesOmitted(t *testing.T) {
 	router, r := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	adminToken := mustConfigSession(t, r, 1)
 
 	createRes := postRawJSON(t, router, adminToken, "/api/v1/node/create",
 		`{"name":"review","serverIp":"192.0.2.1","port":"30000-30010","expiryTime":1900000000000}`)

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 )
 
@@ -66,14 +66,14 @@ func TestForwardAndTunnelDiagnoseContracts(t *testing.T) {
 	}
 	userForwardID := mustLastInsertID(t, repo, "user-forward")
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(repo, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
 
 	t.Run("forward diagnose returns structured payload", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/forward/diagnose", bytes.NewBufferString(`{"forwardId":`+jsonNumber(userForwardID)+`}`))
-		req.Header.Set("Authorization", adminToken)
+		authtest.Browser(req, adminToken)
 		res := httptest.NewRecorder()
 
 		router.ServeHTTP(res, req)
@@ -112,7 +112,7 @@ func TestForwardAndTunnelDiagnoseContracts(t *testing.T) {
 
 	t.Run("tunnel diagnose returns structured payload", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/diagnose", bytes.NewBufferString(`{"tunnelId":`+jsonNumber(tunnelID)+`}`))
-		req.Header.Set("Authorization", adminToken)
+		authtest.Browser(req, adminToken)
 		res := httptest.NewRecorder()
 
 		router.ServeHTTP(res, req)
@@ -150,7 +150,7 @@ func TestForwardSwitchTunnelRollbackOnSyncFailure(t *testing.T) {
 	defer server.Close()
 	now := time.Now().UnixMilli()
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(repo, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -222,7 +222,7 @@ func TestForwardSwitchTunnelRollbackOnSyncFailure(t *testing.T) {
 
 	payload := `{"id":` + jsonNumber(forwardID) + `,"tunnelId":` + jsonNumber(tunnelB) + `,"inPort":null}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/forward/update", bytes.NewBufferString(payload))
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 
@@ -254,7 +254,7 @@ func TestForwardBatchChangeTunnelRollbackOnSyncFailure(t *testing.T) {
 	defer server.Close()
 	now := time.Now().UnixMilli()
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(repo, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -332,7 +332,7 @@ func TestForwardBatchChangeTunnelRollbackOnSyncFailure(t *testing.T) {
 
 	payload := `{"forwardIds":[` + jsonNumber(forwardID) + `],"targetTunnelId":` + jsonNumber(tunnelB) + `}`
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/forward/batch-change-tunnel", bytes.NewBufferString(payload))
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 
@@ -369,7 +369,7 @@ func TestForwardCreateThenPauseResumeContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, repo := setupContractRouter(t, secret)
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(repo, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -414,7 +414,7 @@ func TestForwardCreateThenPauseResumeContract(t *testing.T) {
 		t.Fatalf("marshal create payload: %v", err)
 	}
 	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/forward/create", bytes.NewReader(createBody))
-	createReq.Header.Set("Authorization", adminToken)
+	authtest.Browser(createReq, adminToken)
 	createReq.Header.Set("Content-Type", "application/json")
 	createRes := httptest.NewRecorder()
 	router.ServeHTTP(createRes, createReq)
@@ -427,7 +427,7 @@ func TestForwardCreateThenPauseResumeContract(t *testing.T) {
 		t.Fatalf("marshal pause payload: %v", err)
 	}
 	pauseReq := httptest.NewRequest(http.MethodPost, "/api/v1/forward/pause", bytes.NewReader(pauseBody))
-	pauseReq.Header.Set("Authorization", adminToken)
+	authtest.Browser(pauseReq, adminToken)
 	pauseReq.Header.Set("Content-Type", "application/json")
 	pauseRes := httptest.NewRecorder()
 	router.ServeHTTP(pauseRes, pauseReq)
@@ -443,7 +443,7 @@ func TestForwardCreateThenPauseResumeContract(t *testing.T) {
 		t.Fatalf("marshal resume payload: %v", err)
 	}
 	resumeReq := httptest.NewRequest(http.MethodPost, "/api/v1/forward/resume", bytes.NewReader(resumeBody))
-	resumeReq.Header.Set("Authorization", adminToken)
+	authtest.Browser(resumeReq, adminToken)
 	resumeReq.Header.Set("Content-Type", "application/json")
 	resumeRes := httptest.NewRecorder()
 	router.ServeHTTP(resumeRes, resumeReq)
@@ -461,7 +461,7 @@ func TestForwardUpdatePreservesNodeListenAddrInRealmConfigContract(t *testing.T)
 	server := httptest.NewServer(router)
 	defer server.Close()
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(repo, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -497,7 +497,7 @@ func TestForwardUpdatePreservesNodeListenAddrInRealmConfigContract(t *testing.T)
 		"strategy":   "round",
 	})
 	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/forward/create", bytes.NewReader(createBody))
-	createReq.Header.Set("Authorization", adminToken)
+	authtest.Browser(createReq, adminToken)
 	createReq.Header.Set("Content-Type", "application/json")
 	createRes := httptest.NewRecorder()
 	router.ServeHTTP(createRes, createReq)
@@ -533,7 +533,7 @@ func TestForwardUpdatePreservesNodeListenAddrInRealmConfigContract(t *testing.T)
 		"strategy":   "hash",
 	})
 	updateReq := httptest.NewRequest(http.MethodPost, "/api/v1/forward/update", bytes.NewReader(updateBody))
-	updateReq.Header.Set("Authorization", adminToken)
+	authtest.Browser(updateReq, adminToken)
 	updateReq.Header.Set("Content-Type", "application/json")
 	updateRes := httptest.NewRecorder()
 	router.ServeHTTP(updateRes, updateReq)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/security"
 	"go-backend/internal/store/repo"
 )
@@ -138,6 +139,10 @@ func TestCredentialVersionAcrossLoginAndPasswordChanges(t *testing.T) {
 	if err := r.UpdateUserNameAndPassword(2, name, oldHash, 100, 0); err != nil {
 		t.Fatal(err)
 	}
+	stale, err := authtest.Session(r, 2, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
 	changed := false
 	interleaved := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		h.loginWithVerifier(w, req, func(hash, password string) bool {
@@ -162,20 +167,15 @@ func TestCredentialVersionAcrossLoginAndPasswordChanges(t *testing.T) {
 	if err := r.RequirePasswordChangeAtVersion(2, 100); !errors.Is(err, repo.ErrCredentialsChanged) {
 		t.Fatalf("stale flag update: %v", err)
 	}
-	stale, err := auth.GenerateSessionToken(2, name, 1, secret, 100)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if res := postJSON(t, router, stale, "/api/v1/user/package", nil); res.Code != 401 {
-		t.Fatalf("old version accepted with late iat, code %d", res.Code)
+		t.Fatalf("old session accepted after credential change, code %d", res.Code)
 	}
 	login["password"] = "new-pass"
-	res := postJSON(t, router, "", "/api/v1/user/login", login)
+	res, token := postWithSession(t, router, "", "/api/v1/user/login", login)
 	if res.Code != 0 {
 		t.Fatalf("new login: %d", res.Code)
 	}
-	token := res.Data.(map[string]any)["token"].(string)
-	claims, ok := auth.ValidateToken(token, secret)
+	claims, ok := r.BrowserClaims(auth.SessionDigest(token, secret))
 	if !ok || claims.CredentialVersion == nil || *claims.CredentialVersion != 101 {
 		t.Fatal("new session did not bind to next credential version")
 	}
@@ -197,13 +197,12 @@ func TestProfileNameTokenRoundTripAndLegacyRecovery(t *testing.T) {
 	}
 	login := func(name, password string, restricted bool) string {
 		t.Helper()
-		res := postJSON(t, router, "", "/api/v1/user/login", map[string]string{"username": name, "password": password})
+		res, token := postWithSession(t, router, "", "/api/v1/user/login", map[string]string{"username": name, "password": password})
 		if res.Code != 0 {
 			t.Fatalf("login failed: %d", res.Code)
 		}
 		data := res.Data.(map[string]any)
-		token := data["token"].(string)
-		if _, ok := auth.ValidateToken(token, secret); !ok || data["requirePasswordChange"] != restricted {
+		if _, ok := r.BrowserClaims(auth.SessionDigest(token, secret)); !ok || data["requirePasswordChange"] != restricted {
 			t.Fatal("unusable session")
 		}
 		return token

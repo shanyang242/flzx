@@ -14,7 +14,7 @@ import (
 )
 
 // OriginPolicy allows same-origin browsers and explicitly configured frontends.
-// Clients without an Origin (including the Agent) still authenticate normally.
+// The Agent uses a separate node secret and does not send an Origin.
 type OriginPolicy struct {
 	allowed []string
 	trusted []netip.Prefix
@@ -82,9 +82,8 @@ func (p OriginPolicy) CORS(next http.Handler) http.Handler {
 		if origin := r.Header.Get("Origin"); origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-FLZX-Browser")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Idempotency-Key, X-FLZX-Browser")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-			w.Header().Set("Access-Control-Expose-Headers", "Authorization")
 		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

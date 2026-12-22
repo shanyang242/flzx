@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/middleware"
 	"go-backend/internal/http/response"
 	"go-backend/internal/store/model"
@@ -31,14 +32,20 @@ func setupUsersTestRouter(t *testing.T) (http.Handler, *Handler, *repo.Repositor
 	h := New(r, secret)
 	mux := http.NewServeMux()
 	h.Register(mux)
-	wrapped := middleware.JWT(middleware.AuthOptions{
-		JWTSecret:        secret,
+	wrapped := middleware.BrowserSession(middleware.AuthOptions{
+		BrowserClaims: h.BrowserClaims, SessionSecret: secret,
 		GetUserAuthState: h.GetUserAuthState,
 	})(mux)
 	return wrapped, h, r, secret
 }
 
 func postJSON(t *testing.T, router http.Handler, token, path string, body interface{}) response.R {
+	t.Helper()
+	out, _ := postWithSession(t, router, token, path, body)
+	return out
+}
+
+func postWithSession(t *testing.T, router http.Handler, token, path string, body interface{}) (response.R, string) {
 	t.Helper()
 	var buf bytes.Buffer
 	if body != nil {
@@ -48,21 +55,24 @@ func postJSON(t *testing.T, router http.Handler, token, path string, body interf
 	}
 	req := httptest.NewRequest(http.MethodPost, path, &buf)
 	req.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		req.Header.Set("Authorization", token)
-	}
+	authtest.Browser(req, token)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	var out response.R
 	if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
 		t.Fatalf("decode %s response (status %d): %v", path, rec.Code, err)
 	}
-	return out
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == auth.BrowserCookie {
+			return out, c.Value
+		}
+	}
+	return out, ""
 }
 
 func TestMultiUserCRUDAndAccessControl(t *testing.T) {
 	router, _, r, secret := setupUsersTestRouter(t)
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatalf("admin token: %v", err)
 	}
@@ -91,7 +101,7 @@ func TestMultiUserCRUDAndAccessControl(t *testing.T) {
 	}
 
 	// Alice logs in with password.
-	loginRes := postJSON(t, router, "", "/api/v1/user/login", map[string]interface{}{
+	loginRes, aliceToken := postWithSession(t, router, "", "/api/v1/user/login", map[string]interface{}{
 		"username": "alice",
 		"password": "secret123",
 	})
@@ -99,9 +109,8 @@ func TestMultiUserCRUDAndAccessControl(t *testing.T) {
 		t.Fatalf("alice login failed: %+v", loginRes)
 	}
 	loginData, _ := loginRes.Data.(map[string]interface{})
-	aliceToken, _ := loginData["token"].(string)
-	if aliceToken == "" {
-		t.Fatal("expected alice token")
+	if aliceToken == "" || loginData["token"] != nil {
+		t.Fatal("expected session cookie only")
 	}
 
 	// Alice cannot call admin endpoints.
@@ -144,7 +153,10 @@ func TestMultiUserCRUDAndAccessControl(t *testing.T) {
 
 func TestUserQuotaExpiryAndAutoResumeOnReset(t *testing.T) {
 	router, h, r, secret := setupUsersTestRouter(t)
-	adminToken, _ := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(r, 1, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	now := time.Now().UnixMilli()
 	if err := r.DB().Exec(`INSERT INTO tunnel(name, type, flow, status, created_time, updated_time, inx) VALUES('T1', 1, 1, 1, ?, ?, 1)`, now, now).Error; err != nil {

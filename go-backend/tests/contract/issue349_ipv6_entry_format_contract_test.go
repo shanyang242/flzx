@@ -8,7 +8,7 @@ import (
 func TestIssue349_ForwardListFormatsIPv6EntryAddressesContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, repo := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	adminToken := mustAdminSession(t, repo, secret)
 	now := time.Now().UnixMilli()
 
 	if err := repo.DB().Exec(`

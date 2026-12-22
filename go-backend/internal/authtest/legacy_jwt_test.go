@@ -1,4 +1,4 @@
-package auth
+package authtest
 
 import (
 	"strings"
@@ -33,5 +33,23 @@ func TestParseClaimsRoundTripAndMalformedDots(t *testing.T) {
 		if _, err := ParseClaims(bad, "jwt-secret"); err == nil {
 			t.Fatalf("expected malformed token %q to fail", bad)
 		}
+	}
+}
+
+func TestJWTExpiresAfterSevenDays(t *testing.T) {
+	secret := "unit-test-secret"
+	token, err := GenerateToken(1, "admin_user", 0, secret)
+	if err != nil {
+		t.Fatalf("generate token: %v", err)
+	}
+	claims, err := ParseClaims(token, secret)
+	if err != nil {
+		t.Fatalf("parse claims: %v", err)
+	}
+	if got := claims.Exp - claims.Iat; got != int64(7*24*time.Hour/time.Second) {
+		t.Fatalf("expected 7 day token lifetime, got %d seconds", got)
+	}
+	if claims.IatMs <= 0 {
+		t.Fatalf("expected millisecond issuance time to be populated, got %d", claims.IatMs)
 	}
 }

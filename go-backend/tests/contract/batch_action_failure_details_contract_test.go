@@ -9,15 +9,15 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 	"go-backend/internal/store/repo"
 )
 
 func TestForwardBatchDeleteReturnsFailureReasonsContract(t *testing.T) {
 	secret := "contract-jwt-secret"
-	router, _ := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	router, r := setupContractRouter(t, secret)
+	adminToken := mustAdminSession(t, r, secret)
 
 	out := postBatchRequest(t, router, adminToken, "/api/v1/forward/batch-delete", `{"ids":[999]}`)
 	result := mustBatchResult(t, out)
@@ -26,8 +26,8 @@ func TestForwardBatchDeleteReturnsFailureReasonsContract(t *testing.T) {
 
 func TestForwardBatchPauseReturnsFailureReasonsContract(t *testing.T) {
 	secret := "contract-jwt-secret"
-	router, _ := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	router, r := setupContractRouter(t, secret)
+	adminToken := mustAdminSession(t, r, secret)
 
 	out := postBatchRequest(t, router, adminToken, "/api/v1/forward/batch-pause", `{"ids":[999]}`)
 	result := mustBatchResult(t, out)
@@ -36,8 +36,8 @@ func TestForwardBatchPauseReturnsFailureReasonsContract(t *testing.T) {
 
 func TestForwardBatchResumeReturnsFailureReasonsContract(t *testing.T) {
 	secret := "contract-jwt-secret"
-	router, _ := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	router, r := setupContractRouter(t, secret)
+	adminToken := mustAdminSession(t, r, secret)
 
 	out := postBatchRequest(t, router, adminToken, "/api/v1/forward/batch-resume", `{"ids":[999]}`)
 	result := mustBatchResult(t, out)
@@ -47,7 +47,7 @@ func TestForwardBatchResumeReturnsFailureReasonsContract(t *testing.T) {
 func TestForwardBatchChangeTunnelReturnsFailureReasonsContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, repo := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	adminToken := mustAdminSession(t, repo, secret)
 	now := time.Now().UnixMilli()
 
 	forwardID := seedForwardForBatchAction(t, repo, batchForwardSeedOptions{
@@ -65,8 +65,8 @@ func TestForwardBatchChangeTunnelReturnsFailureReasonsContract(t *testing.T) {
 
 func TestTunnelBatchDeleteReturnsFailureReasonsContract(t *testing.T) {
 	secret := "contract-jwt-secret"
-	router, _ := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	router, r := setupContractRouter(t, secret)
+	adminToken := mustAdminSession(t, r, secret)
 
 	out := postBatchRequest(t, router, adminToken, "/api/v1/tunnel/batch-delete", `{"ids":[999]}`)
 	result := mustBatchResult(t, out)
@@ -81,9 +81,9 @@ type batchForwardSeedOptions struct {
 	UserTunnelStatus int
 }
 
-func mustAdminToken(t *testing.T, secret string) string {
+func mustAdminSession(t *testing.T, r *repo.Repository, secret string) string {
 	t.Helper()
-	token, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	token, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -93,7 +93,7 @@ func mustAdminToken(t *testing.T, secret string) string {
 func postBatchRequest(t *testing.T, router http.Handler, token, path, payload string) response.R {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(payload))
-	req.Header.Set("Authorization", token)
+	authtest.Browser(req, token)
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)

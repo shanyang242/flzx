@@ -65,17 +65,16 @@ type pendingRequest struct {
 }
 
 const (
-	wsPingPeriod  = 15 * time.Second
-	wsPongWait    = 45 * time.Second
-	wsWriteWait   = 5 * time.Second
-	wsAuthTimeout = 5 * time.Second
+	wsPingPeriod = 15 * time.Second
+	wsPongWait   = 45 * time.Second
+	wsWriteWait  = 5 * time.Second
+
 	// 10,000 ports x 4 counters x 2 generations, including JSON, AEAD
 	// and base64. Keep this in sync with the agent's wsMaxReadBytes.
-	wsNodeReadLimit       = 16 << 20
-	wsRealtimeLimit       = 4 << 20
-	wsAdminReadLimit      = 16 << 10
-	wsUninstallReadLimit  = 64 << 10
-	wsMaxPendingAdminAuth = 64
+	wsNodeReadLimit      = 16 << 20
+	wsRealtimeLimit      = 4 << 20
+	wsAdminReadLimit     = 16 << 10
+	wsUninstallReadLimit = 64 << 10
 )
 
 type CommandResult struct {
@@ -102,8 +101,7 @@ type Server struct {
 	// lastMetric holds each online node's latest broadcast metric message, so
 	// a page that connects between agent reports shows metrics right away
 	// instead of waiting for the next report.
-	lastMetric       map[int64]string
-	pendingAdminAuth chan struct{}
+	lastMetric map[int64]string
 }
 
 type SystemInfo struct {
@@ -174,13 +172,12 @@ func (s *Server) SetNodeMetricHook(fn func(nodeID int64, info SystemInfo)) {
 
 func NewServer(repo *repo.Repository, jwtSecret string) *Server {
 	return &Server{
-		repo:             repo,
-		jwtSecret:        jwtSecret,
-		admins:           make(map[*adminSession]struct{}),
-		nodes:            make(map[int64]*nodeSession),
-		pending:          make(map[string]pendingRequest),
-		lastMetric:       make(map[int64]string),
-		pendingAdminAuth: make(chan struct{}, wsMaxPendingAdminAuth),
+		repo:       repo,
+		jwtSecret:  jwtSecret,
+		admins:     make(map[*adminSession]struct{}),
+		nodes:      make(map[int64]*nodeSession),
+		pending:    make(map[string]pendingRequest),
+		lastMetric: make(map[int64]string),
 	}
 }
 
@@ -228,48 +225,23 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if typeVal == "0" {
-		if token := strings.TrimSpace(r.Header.Get("Authorization")); token != "" {
-			userID, claims, ok := s.authenticateAdminToken(token)
-			if !ok {
-				http.Error(w, "forbidden", http.StatusForbidden)
-				return
-			}
-			s.handleAdmin(w, r, userID, claims)
-			return
-		}
-		if query.Get("session") == "1" || len(r.CookiesNamed(auth.BrowserCookie)) > 0 {
-			if r.Header.Get("Origin") != "" && s.repo != nil {
-				claims, ok := s.repo.BrowserClaims(auth.CookieDigest(r, s.jwtSecret))
-				id, err := strconv.ParseInt(claims.Sub, 10, 64)
-				if ok && err == nil && claims.RoleID == 0 && s.validateAdminSession(id, claims) {
-					s.handleAdmin(w, r, id, claims)
-					return
-				}
-			}
+		// Authenticate admins before upgrading. Only type=1 carries a node secret.
+		if query.Get("session") != "1" || len(r.Header.Values("Authorization")) != 0 ||
+			len(r.Header.Values("Origin")) != 1 || r.Header.Get("Origin") == "" || s.repo == nil {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		s.handleAdminWithMessageAuth(w, r)
+		claims, ok := s.repo.BrowserClaims(auth.CookieDigest(r, s.jwtSecret))
+		id, err := strconv.ParseInt(claims.Sub, 10, 64)
+		if !ok || err != nil || !s.adminAccountActive(id, claims) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		s.handleAdmin(w, r, id, claims)
 		return
 	}
 
 	http.Error(w, "bad request", http.StatusBadRequest)
-}
-
-func (s *Server) authenticateAdminToken(token string) (int64, auth.Claims, bool) {
-	claims, ok := auth.ValidateToken(token, s.jwtSecret)
-	if !ok {
-		return 0, auth.Claims{}, false
-	}
-	userID, err := strconv.ParseInt(claims.Sub, 10, 64)
-	if err != nil {
-		return 0, auth.Claims{}, false
-	}
-	// Only the admin can log in, so only the admin gets live updates.
-	if claims.RoleID != 0 || !s.validateAdminSession(userID, claims) {
-		return 0, auth.Claims{}, false
-	}
-	return userID, claims, true
 }
 
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, userID int64, claims auth.Claims) {
@@ -277,55 +249,6 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request, userID int6
 	if err != nil {
 		return
 	}
-	s.serveAdminConn(conn, userID, claims)
-}
-
-func (s *Server) handleAdminWithMessageAuth(w http.ResponseWriter, r *http.Request) {
-	if s.pendingAdminAuth != nil {
-		select {
-		case s.pendingAdminAuth <- struct{}{}:
-		default:
-			http.Error(w, "too many requests", http.StatusTooManyRequests)
-			return
-		}
-	}
-	released := false
-	releaseSlot := func() {
-		if s.pendingAdminAuth != nil && !released {
-			released = true
-			<-s.pendingAdminAuth
-		}
-	}
-	defer releaseSlot()
-
-	conn, err := s.upgrader.Upgrade(w, r, nil)
-	if err != nil {
-		return
-	}
-	conn.SetReadLimit(wsAdminReadLimit)
-	_ = conn.SetReadDeadline(time.Now().Add(wsAuthTimeout))
-	msgType, payload, err := conn.ReadMessage()
-	if err != nil || msgType != websocket.TextMessage {
-		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "forbidden"), time.Now().Add(wsWriteWait))
-		_ = conn.Close()
-		return
-	}
-	var authMsg struct {
-		Type  string `json:"type"`
-		Token string `json:"token"`
-	}
-	if err := json.Unmarshal(payload, &authMsg); err != nil || authMsg.Type != "auth" {
-		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "forbidden"), time.Now().Add(wsWriteWait))
-		_ = conn.Close()
-		return
-	}
-	userID, claims, ok := s.authenticateAdminToken(strings.TrimSpace(authMsg.Token))
-	if !ok {
-		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4401, "forbidden"), time.Now().Add(wsWriteWait))
-		_ = conn.Close()
-		return
-	}
-	releaseSlot()
 	s.serveAdminConn(conn, userID, claims)
 }
 
@@ -733,7 +656,7 @@ func (s *Server) broadcastToRealtime(message string) {
 		if c == nil || c.conn == nil || c.conn.conn == nil {
 			continue
 		}
-		if c.claims.SessionHash != "" && !s.validateAdminSession(c.userID, c.claims) {
+		if !s.validateAdminSession(c.userID, c.claims) {
 			_ = c.conn.conn.Close()
 			continue
 		}
@@ -785,23 +708,16 @@ func (s *Server) CloseRevoked(id int64) {
 }
 
 func (s *Server) validateAdminSession(userID int64, claims auth.Claims) bool {
-	if s == nil {
+	if s == nil || s.repo == nil || claims.SessionHash == "" {
 		return false
 	}
-	if claims.Exp <= time.Now().Unix() {
+	current, ok := s.repo.BrowserClaims(claims.SessionHash)
+	return ok && current.Sub == claims.Sub && s.adminAccountActive(userID, current)
+}
+
+func (s *Server) adminAccountActive(userID int64, claims auth.Claims) bool {
+	if claims.RoleID != 0 || claims.Exp <= time.Now().Unix() || s.getUserAuthState == nil {
 		return false
-	}
-	if claims.SessionHash != "" {
-		if s.repo == nil {
-			return false
-		}
-		current, ok := s.repo.BrowserClaims(claims.SessionHash)
-		if !ok || current.Sub != claims.Sub || current.RoleID != 0 {
-			return false
-		}
-	}
-	if s.getUserAuthState == nil {
-		return true
 	}
 	state, err := s.getUserAuthState(userID)
 	if err != nil || state == nil || state.Status != 1 || state.RoleID != claims.RoleID || !claims.MatchesCredentialVersion(state.PasswordChangedAt) || state.MustChangePassword {

@@ -13,6 +13,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/pquerna/otp/totp"
 	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 )
 
@@ -160,7 +161,7 @@ func TestBrowserSessionsAndCSRF(t *testing.T) {
 	b.post("session/current", nil, 401)
 }
 
-func TestVoluntaryFactorForBrowserAndAPI(t *testing.T) {
+func TestVoluntaryFactorRequiresBrowser(t *testing.T) {
 	h, r := setupContractRouter(t, "contract-factors")
 	seedBcryptUserWithStatus(t, r, 710, "alice-totp", browserPassword, 1)
 	seedBcryptUserWithStatus(t, r, 711, "bob-totp", browserPassword, 1)
@@ -171,7 +172,7 @@ func TestVoluntaryFactorForBrowserAndAPI(t *testing.T) {
 	a.login("alice-totp")
 	b.login("bob-totp")
 	peer.login("alice-totp")
-	oldAPI := api.login("alice-totp")["token"].(string)
+	api.post("user/login", map[string]string{"username": "alice-totp", "password": browserPassword}, 403)
 	start := func() map[string]any {
 		return a.post("totp/begin", map[string]string{"password": browserPassword}, 0).(map[string]any)
 	}
@@ -213,9 +214,7 @@ func TestVoluntaryFactorForBrowserAndAPI(t *testing.T) {
 	}
 	a.post("totp/confirm", req, 410)
 	peer.post("session/current", nil, 401)
-	api.token = oldAPI
 	api.post("forward/list", nil, 401)
-	api.token = ""
 	other := browserClient{t: t, router: h}
 	first := other.login("alice-totp")
 	if first["requireTotp"] != true || first["token"] != nil || other.cookie != nil {
@@ -223,23 +222,33 @@ func TestVoluntaryFactorForBrowserAndAPI(t *testing.T) {
 	}
 	other.post("forward/list", nil, 401)
 	login := map[string]any{"code": code, "challenge": first["challenge"]}
-	api.post("user/login/totp", login, 410)
+	api.post("user/login/totp", login, 403)
 	other.post("user/login/totp", login, -1)
 	login["code"] = codes[0]
 	other.post("user/login/totp", login, 0)
 	other.post("user/login/totp", login, 410)
 	other.post("session/current", nil, 0)
-	chall := api.login("alice-totp")
+	api.post("user/login", map[string]string{"username": "alice-totp", "password": browserPassword}, 403)
+	after := browserClient{t: t, router: h}
+	chall := after.login("alice-totp")
 	if chall["token"] != nil || chall["requireTotp"] != true {
-		t.Fatal("incomplete API login")
+		t.Fatal("incomplete browser login")
 	}
 	login["challenge"] = chall["challenge"]
-	api.post("user/login/totp", login, -1)
+	after.post("user/login/totp", login, -1)
 	login["code"] = codes[1]
-	api.token = api.post("user/login/totp", login, 0).(map[string]any)["token"].(string)
-	api.post("forward/list", nil, 0)
-	api.post("session/list", nil, 403)
-	api.post("totp/status", nil, 403)
+	// Unmarked requests may neither redeem a valid recovery code nor
+	// consume attempts from a real browser's challenge.
+	for i := 0; i < 6; i++ {
+		api.post("user/login/totp", login, 403)
+	}
+	result := after.post("user/login/totp", login, 0).(map[string]any)
+	if result["token"] != nil || after.cookie == nil {
+		t.Fatal("expected only a cookie after recovery")
+	}
+	after.post("forward/list", nil, 0)
+	api.post("session/list", nil, 401)
+	api.post("totp/status", nil, 401)
 	repl := a.post("totp/begin", map[string]any{"password": browserPassword, "code": codes[2]}, 0).(map[string]any)
 	a.post("totp/confirm", map[string]any{"code": "bad", "challenge": repl["challenge"]}, -1)
 	a.post("totp/cancel", map[string]any{"challenge": repl["challenge"]}, 0)
@@ -248,10 +257,9 @@ func TestVoluntaryFactorForBrowserAndAPI(t *testing.T) {
 	}
 	a.post("totp/disable", map[string]any{"password": browserPassword, "code": codes[3]}, 0)
 	other.post("session/current", nil, 401)
-	api.post("forward/list", nil, 401)
-	api.token = ""
-	if api.login("alice-totp")["token"] == nil {
-		t.Fatal("login after disable")
+	after.post("session/current", nil, 401)
+	if info := other.login("alice-totp"); info["token"] != nil || other.cookie == nil {
+		t.Fatal("expected browser login after disable")
 	}
 	if mustQueryInt(t, r, "SELECT count(*) FROM recovery_code") != 0 {
 		t.Fatal("recovery codes not purged")
@@ -314,12 +322,64 @@ func TestNativeFetchAndBrowserLoginSeparation(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
-		if browser {
-			if result.Code != 403 || result.Data != nil {
-				t.Fatal("unmarked browser request received credentials")
-			}
-		} else if result.Code != 0 || result.Data.(map[string]any)["token"] == nil {
-			t.Fatal("native fetch login failed")
+		if rec.Code != http.StatusForbidden || result.Code != 403 || result.Data != nil || len(rec.Result().Cookies()) != 0 {
+			t.Fatal("unmarked request received credentials")
 		}
 	}
+	if count := mustQueryInt(t, r, "SELECT count(*) FROM browser_session"); count != 0 {
+		t.Fatal("unmarked login created a session")
+	}
+}
+
+func TestLegacyJWTRejectedEverywhere(t *testing.T) {
+	const secret = "contract-legacy-jwt"
+	h, r := setupContractRouter(t, secret)
+	seedBcryptUserWithStatus(t, r, 725, "retired-admin", browserPassword, 1)
+	user, err := r.GetUserByID(725)
+	if err != nil || user == nil {
+		t.Fatal("missing account")
+	}
+	token, err := authtest.GenerateSessionToken(user.ID, user.User, user.RoleID, secret, user.PasswordChangedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authtest.ParseClaims(token, secret); err != nil {
+		t.Fatal("invalid legacy JWT fixture")
+	}
+	a := browserClient{t: t, router: h}
+	a.login(user.User)
+	a.post("node/list", nil, 0)
+	for _, value := range []string{token, "Bearer " + token, "invalid.token.value"} {
+		cli := browserClient{t: t, router: h, api: true, token: value}
+		cli.post("node/list", nil, 401)
+		cli.post("config/get", map[string]string{"name": "cloudflare_secret_key"}, 403)
+		cli.post("user/login", map[string]string{"username": user.User, "password": browserPassword}, 403)
+		cli.cookie = a.cookie
+		cli.post("session/current", nil, 401)
+		cli.api = false
+		cli.post("node/list", nil, 403)
+		cli.post("user/login", map[string]string{"username": user.User, "password": browserPassword}, 403)
+	}
+	s := httptest.NewServer(h)
+	defer s.Close()
+	url := "ws" + strings.TrimPrefix(s.URL, "http") + "/system-info?type=0"
+	for _, tc := range []struct {
+		suffix  string
+		headers http.Header
+	}{
+		{"", nil},
+		{"", http.Header{"Authorization": {token}}},
+		{"&session=1", http.Header{"Origin": {s.URL}, "Authorization": {token}}},
+		{"&session=1", http.Header{"Origin": {s.URL}, "Cookie": {a.cookie.Name + "=" + a.cookie.Value}, "Authorization": {token}}},
+		{"&session=1", http.Header{"Cookie": {a.cookie.Name + "=" + a.cookie.Value}}},
+	} {
+		conn, resp, err := websocket.DefaultDialer.Dial(url+tc.suffix, tc.headers)
+		if conn != nil {
+			conn.Close()
+		}
+		if err == nil || resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Fatal("legacy handshake or first-frame login accepted")
+		}
+	}
+	a.post("session/current", nil, 0)
 }

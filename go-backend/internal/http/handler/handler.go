@@ -22,7 +22,6 @@ import (
 	"go-backend/internal/http/middleware"
 	"go-backend/internal/http/response"
 	"go-backend/internal/security"
-	"go-backend/internal/store/model"
 	"go-backend/internal/store/repo"
 	"go-backend/internal/ws"
 )
@@ -350,7 +349,7 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 	}
 	if factor != nil {
 		// A successful password check alone never creates a session.
-		challenge := h.challenges.issue(factorChallenge{uid: user.ID, version: user.PasswordChangedAt, browser: isBrowser(r), expires: time.Now().Add(3 * time.Minute)})
+		challenge := h.challenges.issue(factorChallenge{uid: user.ID, version: user.PasswordChangedAt, expires: time.Now().Add(3 * time.Minute)})
 		if challenge == "" {
 			response.WriteJSON(w, response.Err(429, "验证请求过多，请稍后重试"))
 			return
@@ -358,35 +357,7 @@ func (h *Handler) loginWithVerifier(w http.ResponseWriter, r *http.Request, veri
 		response.WriteJSON(w, response.OK(map[string]any{"requireTotp": true, "challenge": challenge, "expiresIn": 180}))
 		return
 	}
-	h.issueLogin(w, r, user, requirePasswordChange)
-}
-
-func (h *Handler) issueLogin(w http.ResponseWriter, r *http.Request, user *model.User, requirePasswordChange bool) {
-	tokenName := user.User
-	if !security.ValidUsername(tokenName) {
-		tokenName = ""
-	}
-	if isBrowser(r) {
-		h.loginBrowser(w, r, user.ID, user.RoleID, user.User, user.PasswordChangedAt, requirePasswordChange)
-		return
-	}
-	// Native fetch clients also send Sec-Fetch-Mode. Only browser-origin
-	// requests must use the cookie login route instead of receiving an API JWT.
-	if r.Header.Get("Sec-Fetch-Site") != "" || r.Header.Get("Origin") != "" {
-		response.WriteJSON(w, response.Err(403, "请刷新页面后重新登录"))
-		return
-	}
-	token, err := auth.GenerateSessionToken(user.ID, tokenName, user.RoleID, h.jwtSecret, user.PasswordChangedAt)
-	if err != nil {
-		writeInternalError(w, "user/login:token", err)
-		return
-	}
-	response.WriteJSON(w, response.OK(map[string]interface{}{
-		"token":                 token,
-		"name":                  user.User,
-		"role_id":               user.RoleID,
-		"requirePasswordChange": requirePasswordChange,
-	}))
+	h.loginBrowser(w, r, user.ID, user.RoleID, user.User, user.PasswordChangedAt, requirePasswordChange)
 }
 
 func (h *Handler) getConfigByName(w http.ResponseWriter, r *http.Request) {

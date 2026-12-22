@@ -94,7 +94,7 @@ func (h *Handler) replayableForward(next http.HandlerFunc) http.HandlerFunc {
 			response.WriteJSON(w, response.ErrDefault("无效的转发请求标识"))
 			return
 		}
-		// The JWT middleware revalidates account status and role on every delivery.
+		// The session middleware revalidates account status and role on every delivery.
 		user, role, err := userRoleFromRequest(r)
 		if err != nil {
 			response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))

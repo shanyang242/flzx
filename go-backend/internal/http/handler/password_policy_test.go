@@ -5,14 +5,14 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/security"
 	"go-backend/internal/store/model"
 )
 
 func TestPasswordPolicyUnifiedAcrossUserEndpoints(t *testing.T) {
 	router, _, r, secret := setupUsersTestRouter(t)
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatalf("admin token: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestPasswordPolicyUnifiedAcrossUserEndpoints(t *testing.T) {
 			if err != nil || u == nil {
 				t.Fatalf("reload target user: %v", err)
 			}
-			userTok, err := auth.GenerateSessionToken(u.ID, u.User, u.RoleID, secret, u.PasswordChangedAt)
+			userTok, err := authtest.Session(r, u.ID, secret)
 			if err != nil {
 				t.Fatalf("user token: %v", err)
 			}

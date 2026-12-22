@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/middleware"
 	"go-backend/internal/http/response"
 	"go-backend/internal/store/repo"
@@ -104,12 +105,12 @@ func TestConfigGetRejectsSensitiveKeysWithoutAuth(t *testing.T) {
 
 func TestConfigGetAllowsSensitiveKeysForAdmin(t *testing.T) {
 	router, r := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	adminToken := mustConfigSession(t, r, 1)
 	seedConfigValue(t, r, "jwt_secret", "jwt-secret")
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/get", bytes.NewBufferString(`{"name":"jwt_secret"}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	resp := httptest.NewRecorder()
 
 	router.ServeHTTP(resp, req)
@@ -126,7 +127,7 @@ func TestConfigGetRestrictsNormalUserToExplicitAllowlist(t *testing.T) {
 	if err != nil || bob == nil {
 		t.Fatalf("lookup bob: %v", err)
 	}
-	userToken := mustGenerateConfigAccessToken(t, bob.ID, "bob", 1)
+	userToken := mustConfigSession(t, r, bob.ID)
 
 	seedConfigValue(t, r, "ip", "https://internal-panel.example:6365")
 	seedConfigValue(t, r, "forward_group_order_map", `{"1":{}}`)
@@ -137,7 +138,7 @@ func TestConfigGetRestrictsNormalUserToExplicitAllowlist(t *testing.T) {
 	for _, blocked := range []string{"ip", "forward_group_order_map", "captcha_enabled", "jwt_secret", "cloudflare_secret_key"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/get", bytes.NewBufferString(`{"name":"`+blocked+`"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", userToken)
+		authtest.Browser(req, userToken)
 		resp := httptest.NewRecorder()
 		router.ServeHTTP(resp, req)
 		assertHandlerCodeMsg(t, resp, 403, "禁止访问敏感配置")
@@ -156,7 +157,7 @@ func TestConfigGetRestrictsNormalUserToExplicitAllowlist(t *testing.T) {
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/get", bytes.NewBufferString(`{"name":"`+name+`"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", userToken)
+		authtest.Browser(req, userToken)
 		resp := httptest.NewRecorder()
 		router.ServeHTTP(resp, req)
 		assertHandlerConfigValue(t, resp, name, want)
@@ -164,12 +165,12 @@ func TestConfigGetRestrictsNormalUserToExplicitAllowlist(t *testing.T) {
 }
 
 func TestConfigUpdateAllowsSensitiveKeysForAdmin(t *testing.T) {
-	router, _ := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	router, r := setupConfigAccessTestRouter(t)
+	adminToken := mustConfigSession(t, r, 1)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/update", bytes.NewBufferString(`{"jwt_secret":"rotated-secret"}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	resp := httptest.NewRecorder()
 
 	router.ServeHTTP(resp, req)
@@ -178,12 +179,12 @@ func TestConfigUpdateAllowsSensitiveKeysForAdmin(t *testing.T) {
 }
 
 func TestConfigUpdateSingleAllowsSensitiveKeysForAdmin(t *testing.T) {
-	router, _ := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	router, r := setupConfigAccessTestRouter(t)
+	adminToken := mustConfigSession(t, r, 1)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/update-single", bytes.NewBufferString(`{"name":"jwt_secret","value":"rotated-secret"}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	resp := httptest.NewRecorder()
 
 	router.ServeHTTP(resp, req)
@@ -193,11 +194,11 @@ func TestConfigUpdateSingleAllowsSensitiveKeysForAdmin(t *testing.T) {
 
 func TestConfigUpdateAllowsCloudflareSecretKeyWrite(t *testing.T) {
 	router, r := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	adminToken := mustConfigSession(t, r, 1)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/update", bytes.NewBufferString(`{"cloudflare_secret_key":"turnstile-secret"}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	resp := httptest.NewRecorder()
 
 	router.ServeHTTP(resp, req)
@@ -215,11 +216,11 @@ func TestConfigUpdateAllowsCloudflareSecretKeyWrite(t *testing.T) {
 
 func TestConfigUpdateSingleAllowsCloudflareSecretKeyWrite(t *testing.T) {
 	router, r := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	adminToken := mustConfigSession(t, r, 1)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/config/update-single", bytes.NewBufferString(`{"name":"cloudflare_secret_key","value":"turnstile-secret"}`))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	resp := httptest.NewRecorder()
 
 	router.ServeHTTP(resp, req)
@@ -237,12 +238,12 @@ func TestConfigUpdateSingleAllowsCloudflareSecretKeyWrite(t *testing.T) {
 
 func TestConfigUpdateRejectsCleartextPanelAddress(t *testing.T) {
 	router, r := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	adminToken := mustConfigSession(t, r, 1)
 
 	for _, bad := range []string{"http://panel.example.com:6365", "ws://panel.example.com:6365"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/config/update", bytes.NewBufferString(`{"ip":"`+bad+`"}`))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", adminToken)
+		authtest.Browser(req, adminToken)
 		resp := httptest.NewRecorder()
 		router.ServeHTTP(resp, req)
 		assertHandlerCodeMsg(t, resp, -1, "面板后端地址仅支持 HTTPS/WSS 加密连接，禁止使用明文 HTTP/WS")
@@ -250,7 +251,7 @@ func TestConfigUpdateRejectsCleartextPanelAddress(t *testing.T) {
 
 	okReq := httptest.NewRequest(http.MethodPost, "/api/v1/config/update", bytes.NewBufferString(`{"ip":"panel.example.com:443"}`))
 	okReq.Header.Set("Content-Type", "application/json")
-	okReq.Header.Set("Authorization", adminToken)
+	authtest.Browser(okReq, adminToken)
 	okResp := httptest.NewRecorder()
 	router.ServeHTTP(okResp, okReq)
 	assertHandlerCode(t, okResp, 0)
@@ -276,7 +277,7 @@ func setupConfigAccessTestRouter(t *testing.T) (http.Handler, *repo.Repository) 
 	mux := http.NewServeMux()
 	h.Register(mux)
 	wrapped := middleware.Recover(mux)
-	wrapped = middleware.JWT(middleware.AuthOptions{JWTSecret: "unit-test-secret", GetUserAuthState: h.GetUserAuthState})(wrapped)
+	wrapped = middleware.BrowserSession(middleware.AuthOptions{BrowserClaims: h.BrowserClaims, SessionSecret: "unit-test-secret", GetUserAuthState: h.GetUserAuthState})(wrapped)
 	wrapped = middleware.RequestLog(wrapped)
 	wrapped = middleware.OriginPolicy{}.CORS(wrapped)
 	return wrapped, r
@@ -289,9 +290,9 @@ func seedConfigValue(t *testing.T, r *repo.Repository, name, value string) {
 	}
 }
 
-func mustGenerateConfigAccessToken(t *testing.T, userID int64, username string, roleID int) string {
+func mustConfigSession(t *testing.T, r *repo.Repository, userID int64) string {
 	t.Helper()
-	token, err := auth.GenerateToken(userID, username, roleID, "unit-test-secret")
+	token, err := authtest.Session(r, userID, "unit-test-secret")
 	if err != nil {
 		t.Fatalf("generate token: %v", err)
 	}
@@ -342,7 +343,7 @@ func assertHandlerConfigValue(t *testing.T, rec *httptest.ResponseRecorder, expe
 
 func TestPublicAndAuthEndpointsSanitizeInternalErrors(t *testing.T) {
 	router, r := setupConfigAccessTestRouter(t)
-	adminToken := mustGenerateConfigAccessToken(t, 1, "admin_user", 0)
+	adminToken := mustConfigSession(t, r, 1)
 	seedConfigValue(t, r, "app_name", "FLZX")
 
 	if err := r.Close(); err != nil {
@@ -383,7 +384,7 @@ func TestPublicAndAuthEndpointsSanitizeInternalErrors(t *testing.T) {
 		})
 	}
 
-	// Full router updatePassword hits JWT middleware GetUserAuthState first and returns 401 without leaking SQL text.
+	// Full router updatePassword checks the browser session first and returns 401 without leaking SQL text.
 	t.Run("update_password_via_router_closed_db", func(t *testing.T) {
 		out := postRawJSON(t, router, adminToken, "/api/v1/user/updatePassword",
 			`{"newUsername":"admin_next","currentPassword":"oldPassword1","newPassword":"newPassword1","confirmPassword":"newPassword1"}`)

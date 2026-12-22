@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 )
 
@@ -17,7 +17,7 @@ func TestIssue313_EntryPortCrossTunnelConflictContract(t *testing.T) {
 	router, repo := setupContractRouter(t, secret)
 	now := time.Now().UnixMilli()
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(repo, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -109,7 +109,7 @@ func TestIssue313_EntryPortCrossTunnelConflictContract(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/update", bytes.NewReader(body))
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 

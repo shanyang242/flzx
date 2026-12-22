@@ -12,7 +12,7 @@ export default defineConfig({
     logo: "/logo.png",
     nav: [
       { text: "指南", link: "/guide/getting-started" },
-      { text: "AI Skill", link: "/ai-skill" },
+      { text: "登录与接口权限", link: "/ai-skill" },
       { text: "更新日志", link: "/changelog" },
       { text: "下载", link: "https://github.com/shanyang242/flzx/releases" },
     ],
@@ -38,7 +38,7 @@ export default defineConfig({
         text: "维护与集成",
         items: [
           { text: "数据备份与恢复", link: "/guide/upgrade" },
-          { text: "FLZX AI Skill", link: "/ai-skill" },
+          { text: "登录与接口权限", link: "/ai-skill" },
           { text: "常见问题", link: "/guide/faq" },
           { text: "更新日志", link: "/changelog" },
         ],

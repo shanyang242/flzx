@@ -25,7 +25,7 @@ func confirmedTunnelVersion(t *testing.T, router http.Handler, token string, id 
 func TestTunnelDeletionRequiresUnchangedDependencies(t *testing.T) {
 	const secret = "contract-jwt-secret"
 	router, r := setupContractRouter(t, secret)
-	token := mustAdminToken(t, secret)
+	token := mustAdminSession(t, r, secret)
 	now := time.Now().UnixMilli()
 	id, node := seedTunnelDeleteTunnelWithNode(t, r, now, "guarded", "source", "22000-22010")
 	empty := confirmedTunnelVersion(t, router, token, id)
@@ -56,7 +56,7 @@ func TestTunnelDeletionRequiresUnchangedDependencies(t *testing.T) {
 func TestTunnelDeletePreviewIncludesDependentRulesContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, repo := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	adminToken := mustAdminSession(t, repo, secret)
 	now := time.Now().UnixMilli()
 
 	sourceTunnelID, sourceNodeID := seedTunnelDeleteTunnelWithNode(t, repo, now, "preview-source-tunnel", "preview-source-node", "21000-21010")
@@ -97,7 +97,7 @@ func TestTunnelDeletePreviewIncludesDependentRulesContract(t *testing.T) {
 func TestTunnelDeleteWithForwardsDeleteActionRemovesTunnelAndRulesContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, repo := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	adminToken := mustAdminSession(t, repo, secret)
 	now := time.Now().UnixMilli()
 
 	sourceTunnelID, sourceNodeID := seedTunnelDeleteTunnelWithNode(t, repo, now, "delete-source-tunnel", "delete-source-node", "22000-22010")
@@ -126,7 +126,7 @@ func TestTunnelDeleteWithForwardsDeleteActionRemovesTunnelAndRulesContract(t *te
 func TestTunnelDeleteWithForwardsReplaceReturnsFailureDetailsContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, repo := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	adminToken := mustAdminSession(t, repo, secret)
 	now := time.Now().UnixMilli()
 
 	sourceTunnelID, sourceNodeID := seedTunnelDeleteTunnelWithNode(t, repo, now, "replace-source-tunnel", "replace-source-node", "23000-23010")
@@ -161,7 +161,7 @@ func TestTunnelDeleteWithForwardsReplaceReturnsFailureDetailsContract(t *testing
 func TestTunnelBatchDeletePreviewIncludesTotalsContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, repo := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	adminToken := mustAdminSession(t, repo, secret)
 	now := time.Now().UnixMilli()
 
 	tunnelA, nodeA := seedTunnelDeleteTunnelWithNode(t, repo, now, "batch-preview-a", "batch-preview-node-a", "24000-24010")
@@ -189,7 +189,7 @@ func TestTunnelBatchDeletePreviewIncludesTotalsContract(t *testing.T) {
 func TestTunnelBatchDeleteWithForwardsReturnsTunnelLevelFailuresContract(t *testing.T) {
 	secret := "contract-jwt-secret"
 	router, repo := setupContractRouter(t, secret)
-	adminToken := mustAdminToken(t, secret)
+	adminToken := mustAdminSession(t, repo, secret)
 	now := time.Now().UnixMilli()
 
 	sourceTunnelA, _ := seedTunnelDeleteTunnelWithNode(t, repo, now, "batch-replace-source-a", "batch-replace-source-node-a", "25000-25010")

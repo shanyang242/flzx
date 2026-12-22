@@ -6,6 +6,7 @@ Tests dashboard rendering, sidebar navigation, and user interactions.
 import pytest
 from playwright.sync_api import Page, expect
 
+from utils.api_client import TestUser
 from pages import DashboardPage, LoginPage
 
 
@@ -18,7 +19,7 @@ class TestDashboard:
         """Login before each test."""
         login_page = LoginPage(page, frontend_url)
         login_page.goto()
-        login_page.login("admin_user", "admin_user")
+        login_page.login(*TestUser.DEFAULT_ADMIN)
 
     def test_login_redirects_to_change_password(self, page: Page, frontend_url: str):
         """Test that login with default password redirects to change-password."""
@@ -67,7 +68,7 @@ class TestNavigation:
         """Login before each test."""
         login_page = LoginPage(page, frontend_url)
         login_page.goto()
-        login_page.login("admin_user", "admin_user")
+        login_page.login(*TestUser.DEFAULT_ADMIN)
 
     def test_navigate_to_node_page(self, page: Page, frontend_url: str):
         """Test navigation to node management page."""

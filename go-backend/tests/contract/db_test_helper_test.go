@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/handler"
 	"go-backend/internal/http/response"
 	"go-backend/internal/store/repo"
@@ -166,7 +167,7 @@ func requestContractEnvelope(t *testing.T, router http.Handler, token string, pa
 	}
 
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(payload))
-	req.Header.Set("Authorization", token)
+	authtest.Browser(req, token)
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
@@ -270,7 +271,7 @@ func jsonInt64(v int64) string {
 func kernelContractPost(t *testing.T, router http.Handler, token, path, body string) response.R {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(body))
-	req.Header.Set("Authorization", token)
+	authtest.Browser(req, token)
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)

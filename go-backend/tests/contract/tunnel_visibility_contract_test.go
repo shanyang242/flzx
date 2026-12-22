@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 )
 
@@ -56,14 +56,14 @@ func TestUserTunnelVisibleListContracts(t *testing.T) {
 		t.Fatalf("insert user_tunnel disabledC: %v", err)
 	}
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(repo, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
 
 	t.Run("admin sees all enabled tunnels without user_tunnel rows", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/user/tunnel", nil)
-		req.Header.Set("Authorization", adminToken)
+		authtest.Browser(req, adminToken)
 		res := httptest.NewRecorder()
 
 		router.ServeHTTP(res, req)

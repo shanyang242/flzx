@@ -6,20 +6,22 @@ Reusable test data and setup helpers.
 from typing import Any, Callable, Generator
 
 import pytest
+from playwright.sync_api import APIRequestContext
 
 from utils.api_client import APIClient, TestUser
 
 
 @pytest.fixture
-def api_client(backend_url: str) -> APIClient:
+def api_client(api_context: APIRequestContext) -> APIClient:
     """Create API client instance."""
-    return APIClient(backend_url)
+    return APIClient(api_context)
 
 
 @pytest.fixture
 def authenticated_api(api_client: APIClient) -> APIClient:
     """Create authenticated API client."""
-    api_client.login(*TestUser.DEFAULT_ADMIN)
+    assert api_client.login(*TestUser.DEFAULT_ADMIN)["code"] == 0
+    assert api_client.is_authenticated()
     return api_client
 
 

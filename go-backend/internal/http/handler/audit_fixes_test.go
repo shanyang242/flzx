@@ -17,7 +17,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/middleware"
 	"go-backend/internal/kernel"
 	"go-backend/internal/security"
@@ -64,8 +64,8 @@ func TestInitialAdminRandomPasswordAndMandatoryBackendChange(t *testing.T) {
 	h := New(r, secret)
 	mux := http.NewServeMux()
 	h.Register(mux)
-	router := middleware.JWT(middleware.AuthOptions{
-		JWTSecret:        secret,
+	router := middleware.BrowserSession(middleware.AuthOptions{
+		BrowserClaims: h.BrowserClaims, SessionSecret: secret,
 		GetUserAuthState: h.GetUserAuthState,
 	})(mux)
 
@@ -79,7 +79,7 @@ func TestInitialAdminRandomPasswordAndMandatoryBackendChange(t *testing.T) {
 	}
 
 	// Generated initial password succeeds with requirePasswordChange=true.
-	loginRes := postJSON(t, router, "", "/api/v1/user/login", map[string]string{
+	loginRes, token := postWithSession(t, router, "", "/api/v1/user/login", map[string]string{
 		"username": initUser,
 		"password": initPwd,
 	})
@@ -87,9 +87,8 @@ func TestInitialAdminRandomPasswordAndMandatoryBackendChange(t *testing.T) {
 		t.Fatalf("login with generated password failed: %+v", loginRes)
 	}
 	loginMap, _ := loginRes.Data.(map[string]interface{})
-	token, _ := loginMap["token"].(string)
 	if requireChange, _ := loginMap["requirePasswordChange"].(bool); !requireChange || token == "" {
-		t.Fatalf("expected requirePasswordChange=true and token, got %+v", loginMap)
+		t.Fatalf("expected requirePasswordChange=true and cookie, got %+v", loginMap)
 	}
 
 	// Backend must block admin APIs until password & username are changed.
@@ -125,9 +124,10 @@ func TestInitialAdminRandomPasswordAndMandatoryBackendChange(t *testing.T) {
 		t.Fatalf("expected initial admin credentials file to be deleted after password change, stat err=%v", statErr)
 	}
 
-	// Wait 2ms so new token iat_ms > password_changed_at, then re-login and access admin APIs.
-	time.Sleep(2 * time.Millisecond)
-	login2 := postJSON(t, router, "", "/api/v1/user/login", map[string]string{
+	if res := postJSON(t, router, token, "/api/v1/node/list", nil); res.Code != 401 {
+		t.Fatal("previous session survived initial password change")
+	}
+	login2, token2 := postWithSession(t, router, "", "/api/v1/user/login", map[string]string{
 		"username": "ops_admin",
 		"password": "NewStrongPass123",
 	})
@@ -138,7 +138,6 @@ func TestInitialAdminRandomPasswordAndMandatoryBackendChange(t *testing.T) {
 	if requireChange, _ := login2Map["requirePasswordChange"].(bool); requireChange {
 		t.Fatalf("expected requirePasswordChange=false after change, got %+v", login2Map)
 	}
-	token2, _ := login2Map["token"].(string)
 	nodesRes := postJSON(t, router, token2, "/api/v1/node/list", map[string]any{})
 	if nodesRes.Code != 0 {
 		t.Fatalf("expected node/list to succeed after password change, got %+v", nodesRes)
@@ -164,7 +163,7 @@ func TestRealmRenderIsolatesCrossUserInvalidTargetErrors(t *testing.T) {
 	}
 
 	// User 2 updates their own forward on the same node.
-	user2Token, err := auth.GenerateToken(2, "review", 1, "local-review-key")
+	user2Token, err := authtest.Session(a.h.repo, 2, "local-review-key")
 	if err != nil {
 		t.Fatal(err)
 	}

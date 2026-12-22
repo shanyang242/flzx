@@ -3,48 +3,36 @@ API client for FLZX backend testing.
 """
 
 import json
+import os
 from typing import Any, Optional
 
-import requests
+from playwright.sync_api import APIRequestContext
 
 
 class APIClient:
     """API client for FLZX backend."""
 
-    def __init__(self, base_url: str, jwt_secret: Optional[str] = None):
-        self.base_url = base_url.rstrip("/")
-        self.api_base = f"{self.base_url}/api/v1"
-        self.jwt_secret = jwt_secret
-        self.token: Optional[str] = None
-
-    def set_token(self, token: str):
-        """Set authentication token."""
-        self.token = token
-
-    def _headers(self) -> dict[str, str]:
-        """Get headers for requests."""
-        headers = {"Content-Type": "application/json"}
-        if self.token:
-            headers["Authorization"] = self.token
-        return headers
+    def __init__(self, context: APIRequestContext):
+        self.context = context
 
     def _request(
         self, method: str, endpoint: str, data: Optional[dict] = None, params: Optional[dict] = None
     ) -> dict[str, Any]:
         """Make HTTP request."""
-        url = f"{self.api_base}{endpoint}"
-        response = requests.request(
+        response = self.context.fetch(
+            "/api/v1/" + endpoint.lstrip("/"),
             method=method,
-            url=url,
-            headers=self._headers(),
-            json=data,
+            data=data,
             params=params,
-            timeout=30,
+            max_redirects=0,
+            timeout=30_000,
         )
         try:
             return response.json()
         except json.JSONDecodeError:
-            return {"code": -1, "msg": f"Invalid JSON response: {response.text}", "data": None}
+            return {"code": -1, "msg": "Invalid JSON response", "data": None}
+        finally:
+            response.dispose()
 
     def get(self, endpoint: str, params: Optional[dict] = None) -> dict[str, Any]:
         """GET request."""
@@ -63,25 +51,18 @@ class APIClient:
         return self._request("DELETE", endpoint, data=data)
 
     def login(self, username: str, password: str, captcha_id: str = "") -> dict[str, Any]:
-        """Login and store token."""
-        response = self.post(
+        """The isolated Playwright context manages the session cookie."""
+        return self.post(
             "/user/login",
             {"username": username, "password": password, "captchaId": captcha_id},
         )
-        if response.get("code") == 0 and response.get("data"):
-            self.token = response["data"].get("token")
-        return response
 
     def logout(self):
-        """Clear authentication token."""
-        self.token = None
+        """Revoke this session on the server."""
+        return self.post("/session/logout", {})
 
     def is_authenticated(self) -> bool:
-        """Check if authenticated."""
-        if not self.token:
-            return False
-        response = self.post("/user/package")
-        return response.get("code") == 0
+        return self.post("/session/current", {}).get("code") == 0
 
     def check_captcha(self) -> bool:
         """Check if captcha is enabled."""
@@ -191,6 +172,6 @@ class APIClient:
 
 
 class TestUser:
-    """The panel's only account, the admin, as the tests log in."""
+    """Credentials for the disposable test database only."""
 
-    DEFAULT_ADMIN = ("admin_user", "admin_user")
+    DEFAULT_ADMIN = (os.getenv("E2E_ADMIN_USER", "admin_user"), os.getenv("E2E_ADMIN_PASSWORD", ""))

@@ -18,7 +18,7 @@
 - [快速上手](doc/guide/getting-started.md)
 - [安装面板](doc/guide/install.md) · [安装节点](doc/guide/agent.md)
 - [数据备份与恢复](doc/guide/upgrade.md)
-- [AI Skill](doc/ai-skill.md)
+- [登录与接口权限](doc/ai-skill.md)
 - [版本下载](https://github.com/shanyang242/flzx/releases) · [更新日志](doc/changelog.md)
 
 ## 致谢

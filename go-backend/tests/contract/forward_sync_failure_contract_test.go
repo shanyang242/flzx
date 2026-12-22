@@ -15,7 +15,7 @@ import (
 
 	"github.com/gorilla/websocket"
 
-	"go-backend/internal/auth"
+	"go-backend/internal/authtest"
 	"go-backend/internal/http/response"
 	"go-backend/internal/kernel"
 	"go-backend/internal/security"
@@ -27,7 +27,7 @@ func TestForwardCreateRollbackWhenRealmDispatchReturnsAddressInUseContract(t *te
 	server := httptest.NewServer(router)
 	defer server.Close()
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestForwardCreateRollbackWhenRealmDispatchReturnsAddressInUseContract(t *te
 		t.Fatalf("marshal payload: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/forward/create", bytes.NewReader(body))
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
@@ -97,7 +97,7 @@ func TestTunnelUpdateChangesEntryNodeAndCleansOldRealmRuntimeContract(t *testing
 	server := httptest.NewServer(router)
 	defer server.Close()
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -200,7 +200,7 @@ func TestTunnelUpdateChangesEntryNodeAndCleansOldRealmRuntimeContract(t *testing
 		t.Fatalf("marshal payload: %v", err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/update", bytes.NewReader(body))
-	req.Header.Set("Authorization", adminToken)
+	authtest.Browser(req, adminToken)
 	req.Header.Set("Content-Type", "application/json")
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
@@ -227,7 +227,7 @@ func TestTunnelUpdateEntryTransitionsCleanupRealmRuntimeContract(t *testing.T) {
 	server := httptest.NewServer(router)
 	defer server.Close()
 
-	adminToken, err := auth.GenerateToken(1, "admin_user", 0, secret)
+	adminToken, err := authtest.Session(r, 1, secret)
 	if err != nil {
 		t.Fatalf("generate admin token: %v", err)
 	}
@@ -327,7 +327,7 @@ func TestTunnelUpdateEntryTransitionsCleanupRealmRuntimeContract(t *testing.T) {
 			t.Fatalf("marshal payload: %v", err)
 		}
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/tunnel/update", bytes.NewReader(body))
-		req.Header.Set("Authorization", adminToken)
+		authtest.Browser(req, adminToken)
 		req.Header.Set("Content-Type", "application/json")
 		res := httptest.NewRecorder()
 		router.ServeHTTP(res, req)

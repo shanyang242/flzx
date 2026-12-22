@@ -6,7 +6,7 @@ import json
 import os
 import socket
 from pathlib import Path
-from typing import Any, Callable, Generator, Optional
+from typing import Any, Callable, Generator
 
 import pytest
 from playwright.sync_api import APIRequestContext, BrowserContext, Page, Playwright
@@ -15,9 +15,6 @@ from utils.api_client import APIClient, TestUser
 
 DEFAULT_BACKEND_PORT = 6365
 DEFAULT_FRONTEND_PORT = 3000
-DEFAULT_JWT_SECRET = "test-secret-e2e-key-do-not-use-in-production"
-DEFAULT_ADMIN_USER = "admin_user"
-DEFAULT_ADMIN_PASSWORD = "admin_user"
 
 
 def get_server_info() -> dict:
@@ -29,7 +26,6 @@ def get_server_info() -> dict:
     return {
         "backend_port": int(os.getenv("E2E_BACKEND_PORT", DEFAULT_BACKEND_PORT)),
         "frontend_port": int(os.getenv("E2E_FRONTEND_PORT", DEFAULT_FRONTEND_PORT)),
-        "jwt_secret": os.getenv("E2E_JWT_SECRET", DEFAULT_JWT_SECRET),
     }
 
 
@@ -84,15 +80,16 @@ def page(context: BrowserContext) -> Generator[Page, None, None]:
 
 
 @pytest.fixture
-def api_client(backend_url: str) -> APIClient:
+def api_client(api_context: APIRequestContext) -> APIClient:
     """Create API client instance."""
-    return APIClient(backend_url)
+    return APIClient(api_context)
 
 
 @pytest.fixture
 def authenticated_api(api_client: APIClient) -> APIClient:
     """Create authenticated API client."""
-    api_client.login(*TestUser.DEFAULT_ADMIN)
+    assert api_client.login(*TestUser.DEFAULT_ADMIN)["code"] == 0
+    assert api_client.is_authenticated()
     return api_client
 
 
@@ -119,24 +116,20 @@ def clean_nodes(authenticated_api: APIClient) -> Generator[Callable[..., dict], 
 
 
 @pytest.fixture
-def api_context(playwright: Playwright, api_base_url: str) -> Generator[APIRequestContext, None, None]:
-    """API request context for testing backend directly."""
-    context = playwright.request.new_context(base_url=api_base_url)
-    yield context
-    context.dispose()
-
-
-@pytest.fixture
-def auth_token(api_context: APIRequestContext) -> Optional[str]:
-    """Get authentication token for API calls."""
-    response = api_context.post(
-        "/user/login",
-        data={"username": DEFAULT_ADMIN_USER, "password": DEFAULT_ADMIN_PASSWORD},
+def api_context(playwright: Playwright, backend_url: str) -> Generator[APIRequestContext, None, None]:
+    """One cookie jar per test, tied to the loopback test origin."""
+    context = playwright.request.new_context(
+        base_url=backend_url,
+        extra_http_headers={
+            "Origin": backend_url,
+            "Content-Type": "application/json",
+            "X-FLZX-Browser": "1",
+        },
     )
-    data = response.json()
-    if data.get("code") == 0:
-        return data.get("data", {}).get("token")
-    return None
+    try:
+        yield context
+    finally:
+        context.dispose()
 
 
 @pytest.fixture
