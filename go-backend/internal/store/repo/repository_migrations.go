@@ -39,7 +39,7 @@ func initializeSchema(db *gorm.DB) error {
 			}
 			// These independent tables do not change the v12 session or business
 			// schema. A 1.0.2 rollback can ignore them. Never rebuild existing tables.
-			for _, table := range []any{&model.LoginEvent{}} {
+			for _, table := range []any{&model.LoginEvent{}, &model.TelegramSettings{}} {
 				if !tx.Migrator().HasTable(table) {
 					if err := tx.Migrator().CreateTable(table); err != nil {
 						return err
@@ -58,7 +58,7 @@ func initializeSchema(db *gorm.DB) error {
 		}
 
 		if err := tx.AutoMigrate(
-			&model.LoginEvent{},
+			&model.LoginEvent{}, &model.TelegramSettings{},
 			&model.BrowserSession{}, &model.TOTPFactor{}, &model.RecoveryCode{},
 			&model.User{},
 			&model.Forward{},

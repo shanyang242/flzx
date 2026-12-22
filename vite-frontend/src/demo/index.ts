@@ -158,6 +158,32 @@ async function answer(config: InternalAxiosRequestConfig) {
   const delta = Math.max(0, Date.now() - fixtures.recordedAt);
   const role = getDemoRole();
 
+  if (bare.startsWith("notification/telegram/")) {
+    if (role !== "admin")
+      return { code: 403, msg: "仅限管理员", ts: Date.now() };
+    if (bare !== "notification/telegram/get")
+      return { code: -1, msg: "演示环境不保存渠道或发送消息", ts: Date.now() };
+
+    return {
+      code: 0,
+      msg: "操作成功",
+      data: {
+        revision: 0,
+        enabled: false,
+        configured: false,
+        chatId: "",
+        topicId: 0,
+        success: false,
+        failure: false,
+        threshold: 5,
+        windowMinutes: 5,
+        cooldownMinutes: 15,
+        lastTestAt: 0,
+        lastTestResult: "",
+      },
+      ts: Date.now(),
+    };
+  }
   if (bare === "login/stats") {
     if (role !== "admin")
       return { code: 403, msg: "仅限管理员", ts: Date.now() };

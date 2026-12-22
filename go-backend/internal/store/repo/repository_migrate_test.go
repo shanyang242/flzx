@@ -142,6 +142,7 @@ func TestOpenCreatesOnlyCoreSQLiteTables(t *testing.T) {
 		"recovery_code",
 		"schema_version",
 		"statistics_flow",
+		"telegram_settings",
 		"totp_factor",
 		"tunnel",
 		"user",

@@ -19,7 +19,10 @@ import (
 // Use a context-specific key and authenticate the account ID. Ciphertexts
 // cannot be moved between accounts. Back up the master secret with the DB.
 func factorCipher(master string) (cipher.AEAD, error) {
-	key, err := hkdf.Key(sha256.New, []byte(master), nil, "FLZX/TOTP/v1", 32)
+	return purposeCipher(master, "FLZX/TOTP/v1")
+}
+func purposeCipher(master, purpose string) (cipher.AEAD, error) {
+	key, err := hkdf.Key(sha256.New, []byte(master), nil, purpose, 32)
 	if err != nil {
 		return nil, err
 	}

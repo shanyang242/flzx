@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { Palette, Settings2, Shield } from "lucide-react";
+import { Bell, Palette, Settings2, Shield } from "lucide-react";
 import toast from "react-hot-toast";
 
 import { Button } from "@/shadcn-bridge/heroui/button";
@@ -32,6 +32,7 @@ import {
   ConfigTopNav,
   Field,
 } from "@/pages/config/section";
+import { NotificationSettings } from "@/pages/config/notifications";
 import { LoginStatsCard } from "@/pages/config/login-stats";
 import { isAdmin } from "@/utils/auth";
 import { PUBLIC_BRAND_CONFIG_KEYS } from "@/config/public-cache";
@@ -160,19 +161,21 @@ const getInitialConfigs = (): Record<string, string> => {
   return initialConfigs;
 };
 
-type SectionKey = "basic" | "appearance" | "security";
+type SectionKey = "basic" | "appearance" | "security" | "notifications";
 
 // The groups in page order: desktop tabs, the phone's list.
 const SECTIONS: Array<[SectionKey, string]> = [
   ["basic", "基本"],
   ["appearance", "外观"],
   ["security", "安全"],
+  ["notifications", "通知"],
 ];
 
 const SECTION_ICONS: Record<SectionKey, React.ReactNode> = {
   basic: <Settings2 />,
   appearance: <Palette />,
   security: <Shield />,
+  notifications: <Bell />,
 };
 
 const isSectionKey = (v: string | null): v is SectionKey =>
@@ -182,6 +185,7 @@ const isSectionKey = (v: string | null): v is SectionKey =>
 // drawn by their own components, by the label they show.
 const SEARCH_EXTRA: Array<[SectionKey, string, string?]> = [
   ["appearance", "主题", "配色、浅色 / 深色"],
+  ["notifications", "Telegram 渠道", "登录通知、失败告警、Bot Token、Chat ID"],
   ["security", "登录 IP 统计", "来源 IP、成功和失败次数"],
 ];
 
@@ -918,6 +922,7 @@ export default function ConfigPage() {
     appearance: `${tr(describeBackground(configs.app_bg_image))} · ${tr("规则页面精简模式")} ${onOff(
       "forward_compact_mode",
     )}`,
+    notifications: tr("Telegram 渠道与管理员登录通知"),
     security: `${tr("启用验证码")} ${onOff("captcha_enabled")}`,
   };
 
@@ -967,6 +972,7 @@ export default function ConfigPage() {
     basic: tr("常规"),
     appearance: tr("常规"),
     security: tr("安全"),
+    notifications: tr("安全"),
   };
 
   const navItems = SECTIONS.map(([key, title]) => ({
@@ -1062,6 +1068,15 @@ export default function ConfigPage() {
           {isAdmin() && <LoginStatsCard />}
         </ConfigCardGrid>
       </ConfigSection>
+      <ConfigSection
+        {...sectionProps("notifications")}
+        summary={summaries.notifications}
+        title={tr("通知")}
+      >
+        {isAdmin() && (
+          <NotificationSettings panelName={configs.app_name || "FLZX"} />
+        )}
+      </ConfigSection>
     </div>
   );
 
@@ -1107,7 +1122,7 @@ export default function ConfigPage() {
       {isH5 ? (
         !shown && (
           <PageHeader
-            description={tr("面板名称、外观与安全")}
+            description={tr("面板名称、外观、安全与通知")}
             title={tr("网站配置")}
           />
         )
@@ -1118,7 +1133,7 @@ export default function ConfigPage() {
               {tr("网站配置")}
             </h1>
             <p className="mt-1 truncate text-xs text-default-400">
-              {tr("面板名称、外观与安全")}
+              {tr("面板名称、外观、安全与通知")}
             </p>
           </div>
           <div className="w-full sm:w-64">

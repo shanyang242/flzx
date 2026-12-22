@@ -42,6 +42,7 @@ func (h *Handler) finishLogin(a *loginAttempt, r *http.Request) {
 			log.Print("登录事件记录失败")
 		}
 	}
+	h.enqueueLogin(a, r.UserAgent())
 }
 
 func (h *Handler) loginStats(w http.ResponseWriter, r *http.Request) {

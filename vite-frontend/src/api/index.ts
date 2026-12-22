@@ -266,6 +266,31 @@ export const getFlowStatistics = () =>
   Network.post<StatisticsFlowApiItem[]>("/flow/statistics");
 
 // 网站配置相关接口
+export interface TelegramForm {
+  revision: number;
+  enabled: boolean;
+  success: boolean;
+  failure: boolean;
+  chatId: string;
+  topicId: number;
+  threshold: number;
+  windowMinutes: number;
+  cooldownMinutes: number;
+}
+export interface TelegramStatus extends TelegramForm {
+  configured: boolean;
+  lastTestAt: number;
+  lastTestResult: string;
+}
+
+export const getTelegram = () =>
+  Network.post<TelegramStatus>("/notification/telegram/get", {});
+export const saveTelegram = (
+  data: TelegramForm & { token?: string; clearToken?: boolean },
+) => Network.post<TelegramStatus>("/notification/telegram/save", data);
+export const testTelegram = (revision: number) =>
+  Network.post<TelegramStatus>("/notification/telegram/test", { revision });
+
 export interface LoginStatsQuery {
   from?: number;
   to?: number;

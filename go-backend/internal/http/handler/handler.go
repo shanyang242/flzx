@@ -72,6 +72,7 @@ type Handler struct {
 	loginLimiter       *loginRateLimiter
 	factorLimiter      *loginRateLimiter
 	challenges         factorChallenges
+	telegram           telegramService
 	trustedProxies     []netip.Prefix
 	diagnosisLimiterMu sync.Mutex
 	diagnosisInFlight  map[int64]int
@@ -125,6 +126,7 @@ func New(repo *repo.Repository, jwtSecret string, trusted ...netip.Prefix) *Hand
 		trustedProxies:           trusted,
 		diagnosisInFlight:        make(map[int64]int),
 	}
+	h.initTelegram()
 	h.wsServer.SetNodeOnlineHook(h.onNodeOnline)
 	h.wsServer.SetNodeMetricHook(func(nodeID int64, info ws.SystemInfo) {
 		if info.Host != nil {
@@ -157,6 +159,9 @@ func (h *Handler) GetUserAuthState(userID int64) (*auth.UserAuthState, error) {
 
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/login/stats", h.loginStats)
+	for _, action := range []string{"get", "save", "test"} {
+		mux.HandleFunc("/api/v1/notification/telegram/"+action, h.telegramSettings)
+	}
 	mux.HandleFunc("/api/v1/user/login", h.login)
 	mux.HandleFunc("/api/v1/user/login/totp", h.finishFactorLogin)
 	for _, action := range []string{"status", "begin", "confirm", "cancel", "disable"} {
