@@ -1,113 +1,33 @@
-import { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import type { UserPackageApiData } from "@/api";
+import type { Forward, Node, Tunnel } from "@/pages/forward/types";
+
+import { useCallback, useEffect, useMemo, useState } from "react";
 import toast from "react-hot-toast";
-import {
-  DndContext,
-  pointerWithin,
-  KeyboardSensor,
-  MouseSensor,
-  TouchSensor,
-  useSensor,
-  useSensors,
-  DragEndEvent,
-} from "@dnd-kit/core";
-import {
-  arrayMove,
-  SortableContext,
-  sortableKeyboardCoordinates,
-  rectSortingStrategy,
-  verticalListSortingStrategy,
-} from "@dnd-kit/sortable";
 import { List, Table2 } from "lucide-react";
 
-import { copyWithToast } from "@/utils/clipboard";
-import { ActionSheet } from "@/components/action-sheet";
-import { useI18n } from "@/i18n";
-import { useLocalStorageState } from "@/hooks/use-local-storage-state";
+import {
+  getForwardList,
+  getNodeList,
+  getTunnelList,
+  getUserPackage,
+  userTunnel,
+} from "@/api";
+import { BatchActionResultModal } from "@/components/batch-action-result-modal";
 import {
   EmptyHint,
-  ListGroup,
-  ListRow,
   PageHeader,
   PageToolbar,
   SelectionBar,
   ViewModeSwitch,
-  formatDate,
 } from "@/components/page-kit";
-import { formatTraffic } from "@/utils/traffic";
-import { BatchActionResultModal } from "@/components/batch-action-result-modal";
-import { Button } from "@/shadcn-bridge/heroui/button";
-import { Checkbox } from "@/shadcn-bridge/heroui/checkbox";
-import { Chip } from "@/shadcn-bridge/heroui/chip";
-import { Alert } from "@/shadcn-bridge/heroui/alert";
-import { Progress } from "@/shadcn-bridge/heroui/progress";
-import { Switch } from "@/shadcn-bridge/heroui/switch";
-import {
-  createForward,
-  getForwardList,
-  updateForward,
-  deleteForward,
-  forceDeleteForward,
-  userTunnel,
-  getTunnelList,
-  getNodeList,
-  pauseForwardService,
-  resumeForwardService,
-  resetForwardFlow,
-  diagnoseForward,
-  updateForwardOrder,
-  getConfigByName,
-  updateConfig,
-  getUserPackage,
-  type UserPackageApiData,
-} from "@/api";
-import {
-  type ForwardAddressItem,
-  formatInAddress,
-  formatRemoteAddress,
-  hasMultipleAddresses,
-  resolveForwardAddressAction,
-} from "@/pages/forward/address";
-import {
-  buildForwardDiagnosisFallbackResult,
-  type ForwardDiagnosisResult,
-} from "@/pages/forward/diagnosis";
-import { diagnoseForwardStream } from "@/api/diagnosis-stream";
-import { isForwardTarget } from "@/pages/forward/import-format";
-import { useForwardBatchActions } from "@/pages/forward/use-forward-batch-actions";
-import { useForwardImportExport } from "@/pages/forward/use-forward-import-export";
-import { buildForwardOrder, FORWARD_ORDER_KEY } from "@/pages/forward/order";
 import { PageLoadingState } from "@/components/page-state";
 import {
-  invalidatePageCache,
   markPageCached,
   pageCached,
   useCachedState,
 } from "@/hooks/use-cached-state";
-import {
-  FORWARD_CREATE_DROP_NOTICE,
-  FORWARD_UPDATE_DROP_NOTICE,
-  confirmForwardRemoval,
-  forwardSavedDespiteDrop,
-} from "@/pages/forward/save-recovery";
-import {
-  formatPortRanges,
-  portForSave,
-  tunnelPortRanges,
-} from "@/pages/forward/port-ranges";
-import { saveOrder } from "@/utils/order-storage";
-import { getRoleId, getUserId } from "@/utils/session";
-import {
-  applyDiagnosisFallbackFailure,
-  applyDiagnosisFallbackSuccess,
-  applyDiagnosisStreamDone,
-  applyDiagnosisStreamInterrupted,
-  applyDiagnosisStreamItem,
-  applyDiagnosisStreamStart,
-  createInitialDiagnosisStreamState,
-  pickDiagnosisLabel,
-  type DiagnosisStreamState,
-} from "@/utils/diagnosis";
-import { ForwardFormModal } from "@/pages/forward/forward-form-modal";
+import { useLocalStorageState } from "@/hooks/use-local-storage-state";
+import { useI18n } from "@/i18n";
 import {
   AddressListModal,
   BatchChangeTunnelModal,
@@ -115,54 +35,30 @@ import {
   DeleteForwardModal,
   ResetFlowModal,
 } from "@/pages/forward/confirm-modals";
-import { ExportModal, ImportModal } from "@/pages/forward/import-export";
 import { DiagnosisModal } from "@/pages/forward/diagnosis-modal";
 import { ForwardFilterModal } from "@/pages/forward/filter-modal";
+import { ForwardActionSheet } from "@/pages/forward/forward-action-sheet";
+import { ForwardFormModal } from "@/pages/forward/forward-form-modal";
 import {
-  Forward,
-  Tunnel,
-  Node,
-  ForwardForm,
-  ForwardUserGroup,
-  ForwardTunnelGroup,
-  ForwardGroupOrderMap,
-  ForwardGroupCollapsedMap,
-} from "@/pages/forward/types";
-import {
-  UNKNOWN_FORWARD_USER_NAME,
-  UNCATEGORIZED_FORWARD_TUNNEL_NAME,
-  FORWARD_COMPACT_MODE_CONFIG_KEY,
-  FORWARD_COMPACT_MODE_EVENT,
-  FORWARD_GROUP_ORDER_CONFIG_KEY,
-  FORWARD_GROUP_COLLAPSED_CONFIG_KEY,
-  normalizeForwardUserName,
-  compareForwardUserNameAsc,
-  normalizeForwardTunnelName,
-  buildForwardTunnelGroupKey,
-  compareForwardTunnelNameAsc,
-  normalizeTunnelTrafficRatio,
-  buildForwardGroupOrderLocalKey,
-  buildForwardGroupCollapsedLocalKey,
-  parsePreferenceMap,
-  parseGroupOrderMap,
-  parseGroupCollapsedMap,
-  sanitizeGroupOrderMap,
-  sanitizeGroupCollapsedMap,
-  buildTunnelGroupCollapseKey,
-  buildTunnelGroupSortableId,
-  parseTunnelGroupSortableId,
-  buildAvailableGroupData,
-  isSameGroupOrderMap,
-  isSameGroupCollapsedMap,
-  mapForwardApiItems,
-} from "@/pages/forward/grouping";
-import {
-  SortableTunnelGroup,
-  SortableForwardRow,
-  getForwardRowStatus,
-  ForwardPageShell,
-  getForwardDisplayFlow,
-} from "@/pages/forward/sortable";
+  ForwardCompactListView,
+  ForwardGroupedListView,
+  ForwardQuotaBanner,
+  ForwardTableView,
+  getAddressCount,
+} from "@/pages/forward/forward-views";
+import { mapForwardApiItems } from "@/pages/forward/grouping";
+import { ExportModal, ImportModal } from "@/pages/forward/import-export";
+import { buildForwardOrder, FORWARD_ORDER_KEY } from "@/pages/forward/order";
+import { ForwardPageShell } from "@/pages/forward/sortable";
+import { useForwardBatchActions } from "@/pages/forward/use-forward-batch-actions";
+import { useForwardCrud } from "@/pages/forward/use-forward-crud";
+import { useForwardGrouping } from "@/pages/forward/use-forward-grouping";
+import { useForwardImportExport } from "@/pages/forward/use-forward-import-export";
+import { Alert } from "@/shadcn-bridge/heroui/alert";
+import { Button } from "@/shadcn-bridge/heroui/button";
+import { Progress } from "@/shadcn-bridge/heroui/progress";
+import { saveOrder } from "@/utils/order-storage";
+import { getRoleId, getUserId } from "@/utils/session";
 
 // A revisit shows the last data at once and reloads in the background.
 const PAGE = "forward";
@@ -196,81 +92,6 @@ export default function ForwardPage({
     "forward-view-mode",
     "list",
   );
-
-  const [compactMode, setCompactMode] = useState(false);
-
-  // 在非精简模式下（compactMode=false），管理员默认展示全部用户规则（与 2.1.8-beta9 行为一致）。
-  // 精简模式下默认仅展示管理员本人规则，避免在表格里混看不清所属用户。
-  const defaultSearchUserId = useMemo(() => {
-    if (isAdmin) {
-      if (!compactMode) {
-        return "all";
-      }
-
-      return tokenUserId ? tokenUserId.toString() : "all";
-    }
-
-    return tokenUserId ? tokenUserId.toString() : "all";
-  }, [compactMode, isAdmin, tokenUserId]);
-
-  const [searchParams, setSearchParams] = useState({
-    name: "",
-    userId: defaultSearchUserId,
-    tunnelId: "all",
-    inPort: "",
-    remoteAddr: "",
-  });
-  const [isSearchModalOpen, setIsSearchModalOpen] = useState(false);
-
-  const resetSearchParams = useCallback(() => {
-    setSearchParams({
-      name: "",
-      userId: defaultSearchUserId,
-      tunnelId: "all",
-      inPort: "",
-      remoteAddr: "",
-    });
-  }, [defaultSearchUserId]);
-
-  const lastDefaultSearchUserIdRef = useRef(defaultSearchUserId);
-
-  useEffect(() => {
-    const previousDefault = lastDefaultSearchUserIdRef.current;
-
-    lastDefaultSearchUserIdRef.current = defaultSearchUserId;
-
-    if (!isAdmin || previousDefault === defaultSearchUserId) {
-      return;
-    }
-
-    setSearchParams((prev) => {
-      const hasOtherFilters =
-        Boolean(prev.name.trim()) ||
-        prev.tunnelId !== "all" ||
-        Boolean(prev.inPort.trim()) ||
-        Boolean(prev.remoteAddr.trim());
-
-      if (hasOtherFilters) {
-        return prev;
-      }
-
-      if (prev.userId !== previousDefault) {
-        return prev;
-      }
-
-      return {
-        ...prev,
-        userId: defaultSearchUserId,
-      };
-    });
-  }, [defaultSearchUserId, isAdmin]);
-
-  const activeFilterCount =
-    (searchParams.name.trim() ? 1 : 0) +
-    (searchParams.userId !== defaultSearchUserId ? 1 : 0) +
-    (searchParams.tunnelId !== "all" ? 1 : 0) +
-    (searchParams.inPort.trim() ? 1 : 0) +
-    (searchParams.remoteAddr.trim() ? 1 : 0);
   const [loading, setLoading] = useState(true);
   const [forwards, setForwards] = useCachedState<Forward[]>(
     PAGE,
@@ -284,419 +105,28 @@ export default function ForwardPage({
     [],
   );
   const [nodes, setNodes] = useCachedState<Node[]>(PAGE, "nodes", []);
-  //   const isMobile = useMobileBreakpoint();
-  // searchKeyword removed
-  // isSearchVisible removed
-
-  // 筛选状态
-  // filterUserId removed
-  // filterTunnelId removed
-
-  // 拖拽排序相关状态
   const [forwardOrder, setForwardOrder] = useCachedState<number[]>(
     PAGE,
     "forwardOrder",
     [],
   );
-
-  // 模态框状态
-  const [modalOpen, setModalOpen] = useState(false);
-  // isFilterModalOpen removed
-  const [deleteModalOpen, setDeleteModalOpen] = useState(false);
-  const [resetFlowModalOpen, setResetFlowModalOpen] = useState(false);
-  const [addressModalOpen, setAddressModalOpen] = useState(false);
-  const [diagnosisModalOpen, setDiagnosisModalOpen] = useState(false);
-  const [isEdit, setIsEdit] = useState(false);
-  const [submitLoading, setSubmitLoading] = useState(false);
-  const submittingRef = useRef(false);
-  const deletingRef = useRef(false);
-  const [deleteLoading, setDeleteLoading] = useState(false);
-  const [resetFlowLoading, setResetFlowLoading] = useState(false);
-  const [diagnosisLoading, setDiagnosisLoading] = useState(false);
-  const [forwardToDelete, setForwardToDelete] = useState<Forward | null>(null);
-  const [forwardToResetFlow, setForwardToResetFlow] = useState<Forward | null>(
-    null,
-  );
-  const [currentDiagnosisForward, setCurrentDiagnosisForward] =
-    useState<Forward | null>(null);
-  const [diagnosisState, setDiagnosisState] = useState<
-    DiagnosisStreamState<ForwardDiagnosisResult>
-  >(() => createInitialDiagnosisStreamState());
-  const { result: diagnosisResult, progress: diagnosisProgress } =
-    diagnosisState;
-  const diagnosisAbortRef = useRef<AbortController | null>(null);
-  const [addressModalTitle, setAddressModalTitle] = useState("");
-  const [addressList, setAddressList] = useState<ForwardAddressItem[]>([]);
-
-  // 表单状态
-  const [form, setForm] = useState<ForwardForm>({
-    name: "",
-    tunnelId: null,
-    inPort: null,
-    inIp: "",
-    remoteAddr: "",
-    interfaceName: "",
-    strategy: "round",
-    proxyProtocol: 0,
-    proxyProtocolReceive: 0,
-    proxyProtocolSend: 0,
-  });
-  const [inIpTouched, setInIpTouched] = useState(false);
-
-  // 表单验证错误
-  const [errors, setErrors] = useState<{ [key: string]: string }>({});
-
   const [sheetForwardId, setSheetForwardId] = useState<number | null>(null);
-  const [groupOrderMap, setGroupOrderMap] =
-    useCachedState<ForwardGroupOrderMap>(PAGE, "groupOrderMap", {});
-  const [collapsedTunnelGroups, setCollapsedTunnelGroups] =
-    useCachedState<ForwardGroupCollapsedMap>(PAGE, "collapsedGroups", {});
-  // A revisit keeps the cached grouping on screen while it reloads.
-  const [groupPreferenceHydrated, setGroupPreferenceHydrated] = useState(() =>
-    pageCached(PAGE),
+
+  const applyForwardList = useCallback(
+    (items: Forward[]) => {
+      setForwards(items);
+
+      const currentUserId = getUserId();
+      const { order, fromDatabase } = buildForwardOrder(items, currentUserId);
+
+      setForwardOrder(order);
+
+      if (fromDatabase) {
+        saveOrder(FORWARD_ORDER_KEY, order);
+      }
+    },
+    [setForwardOrder, setForwards],
   );
-
-  const parseNodeIPs = (node?: Node): string[] => {
-    if (!node) {
-      return [];
-    }
-
-    const ips: string[] = [];
-    const add = (value?: string) => {
-      const trimmed = (value || "").trim();
-
-      if (trimmed) {
-        ips.push(trimmed);
-      }
-    };
-
-    add(node.serverIpV4);
-    add(node.serverIpV6);
-    add(node.serverIp);
-
-    (node.extraIPs || "")
-      .split(",")
-      .map((v) => v.trim())
-      .filter((v) => v)
-      .forEach((v) => ips.push(v));
-
-    return Array.from(new Set(ips));
-  };
-
-  const tunnelInIpOptionMap = useMemo(() => {
-    const map = new Map<number, string[]>();
-    const nodeMap = new Map<number, Node>(nodes.map((n) => [n.id, n]));
-
-    for (const tunnel of allTunnels) {
-      const collected: string[] = [];
-      const entryNodes = tunnel.inNodeId || [];
-
-      for (const entry of entryNodes) {
-        collected.push(...parseNodeIPs(nodeMap.get(entry.nodeId)));
-      }
-
-      if (collected.length === 0) {
-        (tunnel.inIp || "")
-          .split(",")
-          .map((v) => v.trim())
-          .filter((v) => v)
-          .forEach((v) => collected.push(v));
-      }
-
-      map.set(tunnel.id, Array.from(new Set(collected)));
-    }
-
-    // Normal users cannot read the admin tunnel and server lists; their
-    // tunnel list carries the choices instead.
-    for (const tunnel of tunnels) {
-      if (!map.has(tunnel.id) && tunnel.inIps) {
-        map.set(tunnel.id, Array.from(new Set(tunnel.inIps)));
-      }
-    }
-
-    return map;
-  }, [allTunnels, tunnels, nodes]);
-
-  const findFormTunnel = useCallback(
-    (id: number) =>
-      allTunnels.find((tunnel) => tunnel.id === id) ??
-      tunnels.find((tunnel) => tunnel.id === id),
-    [allTunnels, tunnels],
-  );
-
-  const currentTunnelIpOptions = useMemo(() => {
-    if (!form.tunnelId) {
-      return [];
-    }
-
-    return tunnelInIpOptionMap.get(form.tunnelId) || [];
-  }, [form.tunnelId, tunnelInIpOptionMap]);
-
-  const isCurrentTunnelMultiEntrance = useMemo(() => {
-    if (!form.tunnelId) {
-      return false;
-    }
-
-    const currentTunnel = findFormTunnel(form.tunnelId);
-    const entries =
-      currentTunnel?.inNodeId?.length ?? currentTunnel?.inNodeNum ?? 0;
-
-    return entries > 1;
-  }, [findFormTunnel, form.tunnelId]);
-
-  const currentTunnelPortRanges = useMemo(
-    () => tunnelPortRanges(tunnels.find((item) => item.id === form.tunnelId)),
-    [tunnels, form.tunnelId],
-  );
-  const portRangeText = formatPortRanges(currentTunnelPortRanges);
-
-  useEffect(() => {
-    return () => {
-      diagnosisAbortRef.current?.abort();
-      diagnosisAbortRef.current = null;
-    };
-  }, []);
-
-  const persistGroupOrderToLocal = (nextOrderMap: ForwardGroupOrderMap) => {
-    if (tokenUserId === null) {
-      return;
-    }
-
-    try {
-      localStorage.setItem(
-        buildForwardGroupOrderLocalKey(tokenUserId),
-        JSON.stringify(nextOrderMap),
-      );
-    } catch {}
-  };
-
-  const persistGroupCollapsedToLocal = (
-    nextCollapsedMap: ForwardGroupCollapsedMap,
-  ) => {
-    if (tokenUserId === null) {
-      return;
-    }
-
-    try {
-      localStorage.setItem(
-        buildForwardGroupCollapsedLocalKey(tokenUserId),
-        JSON.stringify(nextCollapsedMap),
-      );
-    } catch {}
-  };
-
-  const persistGroupOrderToGlobal = async (
-    nextOrderMap: ForwardGroupOrderMap,
-  ): Promise<void> => {
-    if (!isAdmin || tokenUserId === null) {
-      return;
-    }
-
-    try {
-      const currentRes = await getConfigByName(FORWARD_GROUP_ORDER_CONFIG_KEY);
-      const globalMap =
-        parsePreferenceMap<ForwardGroupOrderMap>(
-          currentRes.code === 0 && typeof currentRes.data?.value === "string"
-            ? currentRes.data.value
-            : null,
-        ) || {};
-
-      globalMap[tokenUserId.toString()] = nextOrderMap;
-
-      const saveRes = await updateConfig(
-        FORWARD_GROUP_ORDER_CONFIG_KEY,
-        JSON.stringify(globalMap),
-      );
-
-      if (saveRes.code !== 0) {
-        toast.error(saveRes.msg || "保存分组排序失败");
-      }
-    } catch {
-      toast.error("保存分组排序失败");
-    }
-  };
-
-  const persistGroupCollapsedToGlobal = async (
-    nextCollapsedMap: ForwardGroupCollapsedMap,
-  ): Promise<void> => {
-    if (!isAdmin || tokenUserId === null) {
-      return;
-    }
-
-    try {
-      const currentRes = await getConfigByName(
-        FORWARD_GROUP_COLLAPSED_CONFIG_KEY,
-      );
-      const globalMap =
-        parsePreferenceMap<ForwardGroupCollapsedMap>(
-          currentRes.code === 0 && typeof currentRes.data?.value === "string"
-            ? currentRes.data.value
-            : null,
-        ) || {};
-
-      globalMap[tokenUserId.toString()] = nextCollapsedMap;
-
-      const saveRes = await updateConfig(
-        FORWARD_GROUP_COLLAPSED_CONFIG_KEY,
-        JSON.stringify(globalMap),
-      );
-
-      if (saveRes.code !== 0) {
-        toast.error(saveRes.msg || "保存分组折叠状态失败");
-      }
-    } catch {
-      toast.error("保存分组折叠状态失败");
-    }
-  };
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadGroupPreferences = async () => {
-      if (tokenUserId === null) {
-        if (!cancelled) {
-          setGroupOrderMap({});
-          setCollapsedTunnelGroups({});
-          setGroupPreferenceHydrated(true);
-        }
-
-        return;
-      }
-
-      let localOrderMap: ForwardGroupOrderMap = {};
-      let localCollapsedMap: ForwardGroupCollapsedMap = {};
-
-      try {
-        localOrderMap = parseGroupOrderMap(
-          localStorage.getItem(buildForwardGroupOrderLocalKey(tokenUserId)),
-        );
-      } catch {
-        localOrderMap = {};
-      }
-
-      try {
-        localCollapsedMap = parseGroupCollapsedMap(
-          localStorage.getItem(buildForwardGroupCollapsedLocalKey(tokenUserId)),
-        );
-      } catch {
-        localCollapsedMap = {};
-      }
-
-      if (isAdmin) {
-        try {
-          const [globalOrderRes, globalCollapsedRes] = await Promise.all([
-            getConfigByName(FORWARD_GROUP_ORDER_CONFIG_KEY),
-            getConfigByName(FORWARD_GROUP_COLLAPSED_CONFIG_KEY),
-          ]);
-
-          const globalOrderMap = parsePreferenceMap<ForwardGroupOrderMap>(
-            globalOrderRes.code === 0 &&
-              typeof globalOrderRes.data?.value === "string"
-              ? globalOrderRes.data.value
-              : null,
-          );
-          const globalCollapsedMap =
-            parsePreferenceMap<ForwardGroupCollapsedMap>(
-              globalCollapsedRes.code === 0 &&
-                typeof globalCollapsedRes.data?.value === "string"
-                ? globalCollapsedRes.data.value
-                : null,
-            );
-
-          const globalOrderBucket = globalOrderMap?.[tokenUserId.toString()];
-          const globalCollapsedBucket =
-            globalCollapsedMap?.[tokenUserId.toString()];
-
-          if (
-            globalOrderBucket &&
-            typeof globalOrderBucket === "object" &&
-            !Array.isArray(globalOrderBucket)
-          ) {
-            localOrderMap = parseGroupOrderMap(
-              JSON.stringify(globalOrderBucket),
-            );
-          }
-
-          if (
-            globalCollapsedBucket &&
-            typeof globalCollapsedBucket === "object" &&
-            !Array.isArray(globalCollapsedBucket)
-          ) {
-            localCollapsedMap = parseGroupCollapsedMap(
-              JSON.stringify(globalCollapsedBucket),
-            );
-          }
-        } catch {}
-      }
-
-      if (cancelled) {
-        return;
-      }
-
-      setGroupOrderMap(localOrderMap);
-      setCollapsedTunnelGroups(localCollapsedMap);
-      persistGroupOrderToLocal(localOrderMap);
-      persistGroupCollapsedToLocal(localCollapsedMap);
-      setGroupPreferenceHydrated(true);
-    };
-
-    if (!pageCached(PAGE)) setGroupPreferenceHydrated(false);
-    loadGroupPreferences();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [tokenUserId, isAdmin]);
-
-  useEffect(() => {
-    const loadForwardCompactMode = async () => {
-      try {
-        const response = await getConfigByName(FORWARD_COMPACT_MODE_CONFIG_KEY);
-        const enabled =
-          response.code === 0 &&
-          typeof response.data?.value === "string" &&
-          response.data.value === "true";
-
-        setCompactMode(enabled);
-      } catch {
-        setCompactMode(false);
-      }
-    };
-
-    const handleCompactModeChanged = (event: Event) => {
-      const customEvent = event as CustomEvent<{ enabled?: boolean }>;
-
-      if (typeof customEvent.detail?.enabled === "boolean") {
-        setCompactMode(customEvent.detail.enabled);
-      }
-    };
-
-    loadForwardCompactMode();
-    window.addEventListener(
-      FORWARD_COMPACT_MODE_EVENT,
-      handleCompactModeChanged,
-    );
-
-    return () => {
-      window.removeEventListener(
-        FORWARD_COMPACT_MODE_EVENT,
-        handleCompactModeChanged,
-      );
-    };
-  }, []);
-
-  const applyForwardList = useCallback((items: Forward[]) => {
-    setForwards(items);
-
-    const currentUserId = getUserId();
-    const { order, fromDatabase } = buildForwardOrder(items, currentUserId);
-
-    setForwardOrder(order);
-
-    if (fromDatabase) {
-      saveOrder(FORWARD_ORDER_KEY, order);
-    }
-  }, []);
 
   const refreshForwardList = useCallback(
     async (lod = true) => {
@@ -723,7 +153,6 @@ export default function ForwardPage({
     [applyForwardList],
   );
 
-  // 加载所有数据
   const loadData = useCallback(
     async (lod = true) => {
       setLoading(lod);
@@ -757,12 +186,38 @@ export default function ForwardPage({
         setLoading(false);
       }
     },
-    [refreshForwardList],
+    [refreshForwardList, setAllTunnels, setNodes, setTunnels],
   );
 
   useEffect(() => {
-    loadData();
+    void loadData();
   }, [loadData]);
+
+  const {
+    compactMode,
+    searchParams,
+    setSearchParams,
+    isSearchModalOpen,
+    setIsSearchModalOpen,
+    resetSearchParams,
+    activeFilterCount,
+    groupPreferenceHydrated,
+    sanitizedCollapsedTunnelGroups,
+    groupedForwards,
+    sortedForwards,
+    sortableForwardIds,
+    sensors,
+    handleDragEnd,
+    toggleTunnelGroupCollapsed,
+  } = useForwardGrouping({
+    pageKey: PAGE,
+    isAdmin,
+    tokenUserId,
+    forwards,
+    setForwards,
+    forwardOrder,
+    setForwardOrder,
+  });
 
   const {
     selectMode,
@@ -789,1073 +244,62 @@ export default function ForwardPage({
     handleBatchChangeTunnel,
   } = useForwardBatchActions({ refreshForwardList });
 
-  // 表单验证
-  const validateForm = (port: number | null | undefined): boolean => {
-    const newErrors: { [key: string]: string } = {};
-
-    const trimmedName = form.name.trim();
-
-    if (!trimmedName) {
-      newErrors.name = "请输入规则名称";
-    } else if (trimmedName.length > 100) {
-      newErrors.name = "规则名称长度不能超过100个字符";
-    } else if (/[\r\n|]/.test(trimmedName)) {
-      newErrors.name = "规则名称不能包含换行符或 | 字符";
-    }
-
-    if (!form.tunnelId) {
-      newErrors.tunnelId = "请选择关联隧道";
-    }
-
-    if (port !== undefined && currentTunnelPortRanges?.length === 0) {
-      newErrors.inPort = portRangeText;
-    } else if (port != null) {
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        newErrors.inPort = "请输入 1 到 65535 之间的整数";
-      } else if (
-        currentTunnelPortRanges &&
-        !currentTunnelPortRanges.some(
-          ({ min, max }) => port >= min && port <= max,
-        )
-      ) {
-        newErrors.inPort = `端口 ${port} 超出允许范围 ${portRangeText}`;
-      }
-    }
-
-    if (!form.remoteAddr.trim()) {
-      newErrors.remoteAddr = "请输入落地地址";
-    } else {
-      // 验证地址格式
-      const addresses = form.remoteAddr
-        .split("\n")
-        .map((addr) => addr.trim())
-        .filter((addr) => addr);
-
-      for (let i = 0; i < addresses.length; i++) {
-        if (!isForwardTarget(addresses[i])) {
-          newErrors.remoteAddr = `第${i + 1}行地址格式错误`;
-          break;
-        }
-      }
-    }
-
-    setErrors(newErrors);
-
-    return Object.keys(newErrors).length === 0;
-  };
-
-  // 新增规则
-  const handleAdd = () => {
-    setIsEdit(false);
-    setInIpTouched(false);
-    setForm({
-      name: "",
-      tunnelId: null,
-      inPort: null,
-      inIp: "",
-      remoteAddr: "",
-      interfaceName: "",
-      strategy: "round",
-      proxyProtocol: 0,
-      proxyProtocolReceive: 0,
-      proxyProtocolSend: 0,
-    });
-    setErrors({});
-    setModalOpen(true);
-  };
-
-  // 编辑规则
-  const handleEdit = (forward: Forward) => {
-    setIsEdit(true);
-    setInIpTouched(false);
-    setForm({
-      id: forward.id,
-      userId: forward.userId,
-      name: forward.name,
-      tunnelId: forward.tunnelId,
-      inPort: forward.inPort,
-      inIp: forward.listenIp ?? "",
-      remoteAddr: forward.remoteAddr.split(",").join("\n"),
-      interfaceName: forward.interfaceName || "",
-      strategy: forward.strategy === "hash" ? "hash" : "round",
-      proxyProtocol: forward.proxyProtocol ?? 0,
-      proxyProtocolReceive: forward.proxyProtocolReceive ?? 0,
-      proxyProtocolSend:
-        forward.proxyProtocolSend ?? forward.proxyProtocol ?? 0,
-    });
-    setErrors({});
-    setModalOpen(true);
-  };
-
-  // 显示删除确认
-  const handleDelete = (forward: Forward) => {
-    setForwardToDelete(forward);
-    setDeleteModalOpen(true);
-  };
-
-  const handleResetFlow = (forward: Forward) => {
-    if (!hasForwardFlow(forward)) return;
-
-    setForwardToResetFlow(forward);
-    setResetFlowModalOpen(true);
-  };
-
-  const handleResetFlowModalOpenChange = (isOpen: boolean) => {
-    if (resetFlowLoading) return;
-
-    setResetFlowModalOpen(isOpen);
-    if (!isOpen) {
-      setForwardToResetFlow(null);
-    }
-  };
-
-  const confirmResetFlow = async () => {
-    if (!forwardToResetFlow) return;
-
-    setResetFlowLoading(true);
-    try {
-      const res = await resetForwardFlow(forwardToResetFlow.id);
-
-      if (res.code !== 0) {
-        toast.error(res.msg || "流量清零失败");
-
-        return;
-      }
-
-      toast.success("规则流量已清零");
-      setResetFlowModalOpen(false);
-      setForwardToResetFlow(null);
-      await refreshForwardList(false);
-    } catch {
-      toast.error("流量清零失败");
-    } finally {
-      setResetFlowLoading(false);
-    }
-  };
-
-  // 确认删除规则
-  const confirmDelete = async () => {
-    if (!forwardToDelete || deletingRef.current) return;
-
-    const { id } = forwardToDelete;
-
-    deletingRef.current = true;
-    setDeleteLoading(true);
-    try {
-      const res = await deleteForward(id);
-      let message = "删除成功";
-
-      if (res.code !== 0) {
-        if (
-          res.transportError ||
-          res.msg === "该转发正在保存，请稍后重试" ||
-          res.msg === "转发不存在"
-        ) {
-          const removed = await confirmForwardRemoval(id);
-
-          if (!removed) {
-            toast.error("暂时无法确认删除结果，请刷新列表后再操作");
-
-            return;
-          }
-          message = "已核对列表，转发已移除";
-        } else {
-          if (res.code === 401 || res.code === 403) {
-            toast.error(res.msg || "删除失败");
-
-            return;
-          }
-          const confirmed = window.confirm(
-            `常规删除失败：${res.msg || "删除失败"}\n\n是否需要强制删除？\n\n⚠️ 注意：强制删除不会去验证节点端是否已经删除对应的规则服务。`,
-          );
-
-          if (!confirmed) return;
-          const forceRes = await forceDeleteForward(id);
-
-          if (forceRes.code !== 0) {
-            toast.error(forceRes.msg || "强制删除失败");
-
-            return;
-          }
-          message = "强制删除成功";
-        }
-      }
-      invalidatePageCache("admin-overview");
-      toast.success(message);
-      setDeleteModalOpen(false);
-      setForwardToDelete(null);
-      setForwards((prev) => prev.filter((forward) => forward.id !== id));
-      setForwardOrder((prev) => {
-        const next = prev.filter((entry) => entry !== id);
-
-        saveOrder(FORWARD_ORDER_KEY, next);
-
-        return next;
-      });
-      removeSelectedId(id);
-    } catch {
-      toast.error("删除失败");
-    } finally {
-      deletingRef.current = false;
-      setDeleteLoading(false);
-    }
-  };
-
-  // 处理隧道选择变化
-  const handleTunnelChange = (tunnelId: string) => {
-    const nextTunnelId = parseInt(tunnelId);
-    const options = tunnelInIpOptionMap.get(nextTunnelId) || [];
-
-    setInIpTouched(false);
-
-    setForm((prev) => {
-      const tunnelChanged = prev.tunnelId !== nextTunnelId;
-
-      return {
-        ...prev,
-        tunnelId: nextTunnelId,
-        inIp: tunnelChanged ? "" : options.includes(prev.inIp) ? prev.inIp : "",
-      };
-    });
-  };
-
-  // 提交表单
-  const handleSubmit = async () => {
-    if (submittingRef.current) return;
-    const original = isEdit
-      ? forwards.find((f) => f.id === form.id)
-      : undefined;
-    const inPort = portForSave(original, form);
-
-    if (!validateForm(inPort)) return;
-
-    submittingRef.current = true;
-    setSubmitLoading(true);
-    try {
-      const trimmedName = form.name.trim();
-      const processedRemoteAddr = form.remoteAddr
-        .split("\n")
-        .map((addr) => addr.trim())
-        .filter((addr) => addr)
-        .join(",");
-
-      const addressCount = processedRemoteAddr.split(",").length;
-      const prevMaxId = forwards.reduce((max, f) => Math.max(max, f.id), 0);
-      const payload = {
-        ...(isEdit ? { id: form.id } : {}),
-        name: trimmedName,
-        tunnelId: form.tunnelId,
-        ...(inPort !== undefined ? { inPort } : {}),
-        ...(isEdit
-          ? inIpTouched
-            ? { inIp: form.inIp }
-            : {}
-          : { inIp: form.inIp || undefined }),
-        remoteAddr: processedRemoteAddr,
-        strategy: addressCount > 1 ? form.strategy : "round",
-        proxyProtocol: form.proxyProtocolSend,
-        proxyProtocolReceive: form.proxyProtocolReceive,
-        proxyProtocolSend: form.proxyProtocolSend,
-      };
-
-      const res = isEdit
-        ? await updateForward(payload)
-        : await createForward(payload);
-
-      if (res.code === 0) {
-        const warningItems = Array.isArray((res as any).data?.warnings)
-          ? (res as any).data.warnings
-              .map((item: unknown) =>
-                typeof item === "string" ? item.trim() : "",
-              )
-              .filter((item: string) => item)
-          : [];
-
-        warningItems.forEach((warning: string) => {
-          toast(warning, {
-            icon: "⚠️",
-            duration: 5000,
-          });
-        });
-        invalidatePageCache("admin-overview");
-        toast.success(isEdit ? "修改成功" : "创建成功");
-        setModalOpen(false);
-        await refreshForwardList(false);
-      } else {
-        const recovered = await forwardSavedDespiteDrop(
-          res,
-          payload,
-          prevMaxId,
-          original?.updatedTime,
-        );
-
-        if (recovered) {
-          invalidatePageCache("admin-overview");
-          toast.success(
-            isEdit ? FORWARD_UPDATE_DROP_NOTICE : FORWARD_CREATE_DROP_NOTICE,
-            { duration: 6000 },
-          );
-          setModalOpen(false);
-          await refreshForwardList(false);
-        } else {
-          toast.error(res.msg || "操作失败");
-        }
-      }
-    } catch {
-      toast.error("操作失败");
-    } finally {
-      submittingRef.current = false;
-      setSubmitLoading(false);
-    }
-  };
-
-  // 处理服务开关
-  const handleServiceToggle = async (forward: Forward) => {
-    if (forward.status !== 1 && forward.status !== 0) {
-      toast.error("规则状态异常，无法操作");
-
-      return;
-    }
-
-    const targetState = !forward.serviceRunning;
-
-    try {
-      // 乐观更新UI
-      setForwards((prev) =>
-        prev.map((f) =>
-          f.id === forward.id ? { ...f, serviceRunning: targetState } : f,
-        ),
-      );
-
-      let res: { code: number; msg: string };
-
-      if (targetState) {
-        res = await resumeForwardService(forward.id);
-      } else {
-        res = await pauseForwardService(forward.id);
-      }
-
-      if (res.code === 0) {
-        invalidatePageCache("admin-overview");
-        toast.success(targetState ? "服务已启动" : "服务已暂停");
-        // 更新规则状态
-        setForwards((prev) =>
-          prev.map((f) =>
-            f.id === forward.id ? { ...f, status: targetState ? 1 : 0 } : f,
-          ),
-        );
-      } else {
-        // 操作失败，恢复UI状态
-        setForwards((prev) =>
-          prev.map((f) =>
-            f.id === forward.id ? { ...f, serviceRunning: !targetState } : f,
-          ),
-        );
-        toast.error(res.msg || "操作失败");
-      }
-    } catch {
-      // 操作失败，恢复UI状态
-      setForwards((prev) =>
-        prev.map((f) =>
-          f.id === forward.id ? { ...f, serviceRunning: !targetState } : f,
-        ),
-      );
-      toast.error("网络错误，操作失败");
-    }
-  };
-
-  // 诊断规则
-  const handleDiagnose = async (forward: Forward) => {
-    diagnosisAbortRef.current?.abort();
-    const abortController = new AbortController();
-    const createEmptyResult = (timestamp: number): ForwardDiagnosisResult => ({
-      forwardName: forward.name,
-      timestamp,
-      results: [],
-    });
-
-    diagnosisAbortRef.current = abortController;
-
-    setCurrentDiagnosisForward(forward);
-    setDiagnosisModalOpen(true);
-    setDiagnosisLoading(true);
-    setDiagnosisState(
-      createInitialDiagnosisStreamState(createEmptyResult(Date.now())),
-    );
-
-    try {
-      let streamErrorMessage = "";
-      const streamResult = await diagnoseForwardStream(
-        forward.id,
-        {
-          onStart: (payload) => {
-            if (abortController.signal.aborted) {
-              return;
-            }
-            setDiagnosisState((prev) =>
-              applyDiagnosisStreamStart(
-                prev,
-                payload,
-                (_prevResult, startPayload, results, timestamp) => ({
-                  forwardName: pickDiagnosisLabel(
-                    startPayload.forwardName,
-                    forward.name,
-                  ),
-                  timestamp,
-                  results,
-                }),
-              ),
-            );
-          },
-          onItem: ({ result, progress }) => {
-            if (abortController.signal.aborted) {
-              return;
-            }
-            setDiagnosisState((prev) =>
-              applyDiagnosisStreamItem(
-                prev,
-                result,
-                progress,
-                createEmptyResult,
-              ),
-            );
-          },
-          onDone: (progress) => {
-            if (abortController.signal.aborted) {
-              return;
-            }
-            setDiagnosisState((prev) =>
-              applyDiagnosisStreamDone(prev, progress),
-            );
-          },
-          onError: (message) => {
-            streamErrorMessage = message;
-          },
-        },
-        abortController.signal,
-      );
-
-      if (abortController.signal.aborted) {
-        return;
-      }
-
-      if (streamResult.fallback) {
-        const response = await diagnoseForward(forward.id);
-
-        if (abortController.signal.aborted) {
-          return;
-        }
-
-        if (response.code === 0) {
-          setDiagnosisState(
-            applyDiagnosisFallbackSuccess(
-              response.data as ForwardDiagnosisResult,
-            ),
-          );
-        } else {
-          toast.error(response.msg || "诊断失败");
-          setDiagnosisState(
-            applyDiagnosisFallbackFailure(
-              buildForwardDiagnosisFallbackResult({
-                forwardName: forward.name,
-                remoteAddr: forward.remoteAddr,
-                description: "诊断失败",
-                message: response.msg || "诊断过程中发生错误",
-              }),
-            ),
-          );
-        }
-
-        return;
-      }
-
-      if (!streamResult.completed) {
-        const interruptedMessage =
-          streamErrorMessage ||
-          (streamResult.timedOut ? "诊断超时" : "诊断连接已中断");
-
-        setDiagnosisState((prev) =>
-          applyDiagnosisStreamInterrupted(
-            prev,
-            interruptedMessage,
-            streamResult.timedOut,
-          ),
-        );
-      }
-
-      if (streamErrorMessage) {
-        toast.error(streamErrorMessage);
-      }
-      if (streamResult.timedOut) {
-        toast.error("诊断超时（单条30秒 / 整体2分钟），已返回当前结果");
-      }
-    } catch {
-      if (abortController.signal.aborted) {
-        return;
-      }
-      toast.error("网络错误，请重试");
-      setDiagnosisState(
-        applyDiagnosisFallbackFailure(
-          buildForwardDiagnosisFallbackResult({
-            forwardName: forward.name,
-            remoteAddr: forward.remoteAddr,
-            description: "网络错误",
-            message: "无法连接到服务器",
-          }),
-        ),
-      );
-    } finally {
-      if (diagnosisAbortRef.current === abortController) {
-        diagnosisAbortRef.current = null;
-        setDiagnosisLoading(false);
-      }
-    }
-  };
-
-  // 格式化流量
-  const formatFlow = (value: number): string => {
-    return formatTraffic(value);
-  };
-
-  // 显示地址列表弹窗
-  const showAddressModal = (
-    addressString: string,
-    port: number | null,
-    title: string,
-  ) => {
-    const action = resolveForwardAddressAction(addressString, port, title);
-
-    if (action.type === "none") {
-      return;
-    }
-
-    if (action.type === "copy") {
-      copyToClipboard(action.text, action.label);
-
-      return;
-    }
-
-    setAddressList(action.items);
-    setAddressModalTitle(action.title);
-    setAddressModalOpen(true);
-  };
-
-  // 复制到剪贴板
-  const copyToClipboard = async (text: string, label: string = "内容") => {
-    await copyWithToast(text, `已复制${label}`);
-  };
-
-  // 复制地址
-  const copyAddress = async (addressItem: ForwardAddressItem) => {
-    try {
-      setAddressList((prev) =>
-        prev.map((item) =>
-          item.id === addressItem.id ? { ...item, copying: true } : item,
-        ),
-      );
-      await copyToClipboard(addressItem.address, "地址");
-    } catch {
-      toast.error("复制失败");
-    } finally {
-      setAddressList((prev) =>
-        prev.map((item) =>
-          item.id === addressItem.id ? { ...item, copying: false } : item,
-        ),
-      );
-    }
-  };
-
-  // 复制所有地址
-  const copyAllAddresses = async () => {
-    if (addressList.length === 0) return;
-    const allAddresses = addressList.map((item) => item.address).join("\n");
-
-    await copyToClipboard(allAddresses, "所有地址");
-  };
-
-  // 获取状态显示
-  const getStatusDisplay = (status: number) => {
-    switch (status) {
-      case 1:
-        return { color: "success", text: "正常" };
-      case 0:
-        return { color: "warning", text: "暂停" };
-      case -1:
-        return { color: "danger", text: "异常" };
-      default:
-        return { color: "default", text: "未知" };
-    }
-  };
-
-  // 获取策略显示
-  const getStrategyDisplay = (strategy: string) => {
-    switch (strategy) {
-      case "hash":
-        return { color: "primary", text: "IP 哈希" };
-      case "round":
-      default:
-        return { color: "success", text: "轮询" };
-    }
-  };
-
-  // 获取地址数量
-  const getAddressCount = (addressString: string): number => {
-    if (!addressString) return 0;
-    const addresses = addressString
-      .split("\n")
-      .map((addr) => addr.trim())
-      .filter((addr) => addr);
-
-    return addresses.length;
-  };
-
-  // 处理拖拽结束
-  const handleDragEnd = async (event: DragEndEvent) => {
-    const { active, over } = event;
-
-    if (!active || !over || active.id === over.id) return;
-
-    const activeGroup = parseTunnelGroupSortableId(active.id);
-    const overGroup = parseTunnelGroupSortableId(over.id);
-
-    if (activeGroup && overGroup) {
-      if (compactMode || !groupPreferenceHydrated) {
-        return;
-      }
-
-      if (activeGroup.userId !== overGroup.userId) {
-        return;
-      }
-
-      const userIdKey = activeGroup.userId.toString();
-      const currentOrder = groupOrderMap[userIdKey] || [];
-      const oldIndex = currentOrder.indexOf(activeGroup.tunnelKey);
-      const newIndex = currentOrder.indexOf(overGroup.tunnelKey);
-
-      if (oldIndex < 0 || newIndex < 0 || oldIndex === newIndex) {
-        return;
-      }
-
-      const moved = arrayMove(currentOrder, oldIndex, newIndex);
-      const nextOrderMap: ForwardGroupOrderMap = {
-        ...groupOrderMap,
-        [userIdKey]: moved,
-      };
-
-      setGroupOrderMap(nextOrderMap);
-      persistGroupOrderToLocal(nextOrderMap);
-      void persistGroupOrderToGlobal(nextOrderMap);
-
-      return;
-    }
-
-    // 确保 forwardOrder 存在且有效
-    if (!forwardOrder || forwardOrder.length === 0) return;
-
-    const activeId = Number(active.id);
-    const overId = Number(over.id);
-
-    // 检查 ID 是否有效
-    if (isNaN(activeId) || isNaN(overId)) return;
-
-    const activeForward = forwards.find((forward) => forward.id === activeId);
-    const overForward = forwards.find((forward) => forward.id === overId);
-    const activeUserId = activeForward?.userId ?? 0;
-    const overUserId = overForward?.userId ?? 0;
-    const activeTunnelGroupKey = buildForwardTunnelGroupKey(
-      activeForward?.tunnelName,
-    );
-    const overTunnelGroupKey = buildForwardTunnelGroupKey(
-      overForward?.tunnelName,
-    );
-
-    // 非精简模式仅允许在同一用户+隧道分组内拖拽，避免混排
-    if (!compactMode) {
-      if (
-        activeUserId !== overUserId ||
-        activeTunnelGroupKey !== overTunnelGroupKey
-      ) {
-        return;
-      }
-    }
-
-    let oldIndex: number;
-    let newIndex: number;
-    let currentOrder: number[];
-
-    if (compactMode) {
-      currentOrder = sortedForwards.map((f) => f.id);
-      oldIndex = currentOrder.indexOf(activeId);
-      newIndex = currentOrder.indexOf(overId);
-    } else {
-      currentOrder = forwardOrder;
-      oldIndex = forwardOrder.indexOf(activeId);
-      newIndex = forwardOrder.indexOf(overId);
-    }
-
-    if (oldIndex !== -1 && newIndex !== -1 && oldIndex !== newIndex) {
-      const newOrder = arrayMove(currentOrder, oldIndex, newIndex);
-
-      if (!compactMode) {
-        setForwardOrder(newOrder);
-        saveOrder(FORWARD_ORDER_KEY, newOrder);
-      }
-
-      // 持久化到数据库
-      try {
-        const forwardsToUpdate = newOrder.map((id, index) => ({
-          id,
-          inx: index,
-        }));
-
-        const response = await updateForwardOrder({
-          forwards: forwardsToUpdate,
-        });
-
-        if (response.code === 0) {
-          // 更新本地数据中的 inx 字段
-          setForwards((prev) =>
-            prev.map((forward) => {
-              const updatedForward = forwardsToUpdate.find(
-                (f) => f.id === forward.id,
-              );
-
-              if (updatedForward) {
-                return { ...forward, inx: updatedForward.inx };
-              }
-
-              return forward;
-            }),
-          );
-        } else {
-          toast.error("保存排序失败：" + (response.msg || "未知错误"));
-        }
-      } catch {
-        toast.error("保存排序失败，请重试");
-      }
-    }
-  };
-
-  // 传感器配置 - 使用默认配置避免错误
-  const sensors = useSensors(
-    useSensor(MouseSensor, {
-      activationConstraint: {
-        distance: 8,
-      },
-    }),
-    useSensor(TouchSensor, {
-      activationConstraint: {
-        delay: 250,
-        tolerance: 8,
-      },
-    }),
-    useSensor(KeyboardSensor, {
-      coordinateGetter: sortableKeyboardCoordinates,
-    }),
-  );
-
-  // 根据排序顺序获取规则列表
-  const orderedForwards = useMemo((): Forward[] => {
-    // 确保 forwards 数组存在且有效
-    if (!forwards || forwards.length === 0) {
-      return [];
-    }
-
-    let filteredForwards = forwards;
-
-    if (searchParams.userId !== "all") {
-      const targetUserId = parseInt(searchParams.userId);
-
-      filteredForwards = filteredForwards.filter(
-        (f) => f.userId === targetUserId || (targetUserId === 0 && !f.userId),
-      );
-    }
-    if (searchParams.tunnelId !== "all") {
-      const targetTunnelId = parseInt(searchParams.tunnelId);
-
-      filteredForwards = filteredForwards.filter(
-        (f) => f.tunnelId === targetTunnelId,
-      );
-    }
-    if (searchParams.name.trim()) {
-      const lowerName = searchParams.name.toLowerCase();
-
-      filteredForwards = filteredForwards.filter(
-        (f) => f.name && f.name.toLowerCase().includes(lowerName),
-      );
-    }
-    if (searchParams.inPort.trim()) {
-      const targetPort = parseInt(searchParams.inPort.trim());
-
-      if (!isNaN(targetPort)) {
-        filteredForwards = filteredForwards.filter(
-          (f) => f.inPort === targetPort,
-        );
-      }
-    }
-    if (searchParams.remoteAddr.trim()) {
-      const lowerAddr = searchParams.remoteAddr.toLowerCase();
-
-      filteredForwards = filteredForwards.filter(
-        (f) => f.remoteAddr && f.remoteAddr.toLowerCase().includes(lowerAddr),
-      );
-    }
-
-    // 确保过滤后的规则列表有效
-    if (!filteredForwards || filteredForwards.length === 0) {
-      return [];
-    }
-
-    // 优先使用数据库中的 inx 字段进行排序
-    const sortedByDb = [...filteredForwards].sort((a, b) => {
-      const aInx = a.inx ?? 0;
-      const bInx = b.inx ?? 0;
-
-      if (aInx !== bInx) {
-        return aInx - bInx;
-      }
-
-      return (a.id ?? 0) - (b.id ?? 0);
-    });
-
-    // 如果数据库中没有排序信息，则使用本地存储的顺序
-    if (
-      forwardOrder &&
-      forwardOrder.length > 0 &&
-      sortedByDb.every((f) => f.inx === undefined || f.inx === 0)
-    ) {
-      const forwardMap = new Map(filteredForwards.map((f) => [f.id, f]));
-      const localSortedForwards: Forward[] = [];
-
-      forwardOrder.forEach((id) => {
-        const forward = forwardMap.get(id);
-
-        if (forward) {
-          localSortedForwards.push(forward);
-        }
-      });
-
-      // 添加不在排序列表中的规则（新添加的）
-      filteredForwards.forEach((forward) => {
-        if (!forwardOrder.includes(forward.id)) {
-          localSortedForwards.push(forward);
-        }
-      });
-
-      return localSortedForwards;
-    }
-
-    return sortedByDb;
-  }, [forwards, forwardOrder, searchParams]);
-
-  const availableGroupData = useMemo(
-    () => buildAvailableGroupData(forwards),
-    [forwards],
-  );
-
-  const sanitizedGroupOrderMap = useMemo(
-    () =>
-      sanitizeGroupOrderMap(
-        groupOrderMap,
-        availableGroupData.availableTunnelKeysByUser,
-      ),
-    [groupOrderMap, availableGroupData],
-  );
-
-  const sanitizedCollapsedTunnelGroups = useMemo(
-    () =>
-      sanitizeGroupCollapsedMap(
-        collapsedTunnelGroups,
-        availableGroupData.availableCollapseKeys,
-      ),
-    [collapsedTunnelGroups, availableGroupData],
-  );
-
-  useEffect(() => {
-    if (!groupPreferenceHydrated || tokenUserId === null) {
-      return;
-    }
-
-    if (forwards.length === 0) {
-      return;
-    }
-
-    if (!isSameGroupOrderMap(groupOrderMap, sanitizedGroupOrderMap)) {
-      setGroupOrderMap(sanitizedGroupOrderMap);
-      persistGroupOrderToLocal(sanitizedGroupOrderMap);
-      void persistGroupOrderToGlobal(sanitizedGroupOrderMap);
-    }
-
-    if (
-      !isSameGroupCollapsedMap(
-        collapsedTunnelGroups,
-        sanitizedCollapsedTunnelGroups,
-      )
-    ) {
-      setCollapsedTunnelGroups(sanitizedCollapsedTunnelGroups);
-      persistGroupCollapsedToLocal(sanitizedCollapsedTunnelGroups);
-      void persistGroupCollapsedToGlobal(sanitizedCollapsedTunnelGroups);
-    }
-  }, [
-    groupPreferenceHydrated,
-    tokenUserId,
+  const {
+    modalOpen,
+    setModalOpen,
+    deleteModalOpen,
+    setDeleteModalOpen,
+    resetFlowModalOpen,
+    addressModalOpen,
+    setAddressModalOpen,
+    diagnosisModalOpen,
+    setDiagnosisModalOpen,
+    isEdit,
+    submitLoading,
+    deleteLoading,
+    resetFlowLoading,
+    diagnosisLoading,
+    setDiagnosisLoading,
+    forwardToDelete,
+    forwardToResetFlow,
+    currentDiagnosisForward,
+    diagnosisResult,
+    diagnosisProgress,
+    diagnosisAbortRef,
+    addressModalTitle,
+    addressList,
+    form,
+    setForm,
+    setInIpTouched,
+    errors,
+    currentTunnelIpOptions,
+    isCurrentTunnelMultiEntrance,
+    portRangeText,
+    handleAdd,
+    handleEdit,
+    handleDelete,
+    handleResetFlow,
+    handleResetFlowModalOpenChange,
+    confirmResetFlow,
+    confirmDelete,
+    handleTunnelChange,
+    handleSubmit,
+    handleServiceToggle,
+    handleDiagnose,
+    showAddressModal,
+    copyToClipboard,
+    copyAddress,
+    copyAllAddresses,
+  } = useForwardCrud({
     forwards,
-    groupOrderMap,
-    sanitizedGroupOrderMap,
-    collapsedTunnelGroups,
-    sanitizedCollapsedTunnelGroups,
-  ]);
-
-  const groupedForwards = useMemo((): ForwardUserGroup[] => {
-    if (orderedForwards.length === 0) {
-      return [];
-    }
-
-    type MutableForwardUserGroup = {
-      userId: number;
-      userName: string;
-      tunnelMap: Map<string, ForwardTunnelGroup>;
-    };
-
-    const userGroupMap = new Map<number, MutableForwardUserGroup>();
-
-    orderedForwards.forEach((forward) => {
-      const userId = forward.userId ?? 0;
-      const userName = normalizeForwardUserName(forward.userName);
-      const tunnelName = normalizeForwardTunnelName(forward.tunnelName);
-      const tunnelKey = buildForwardTunnelGroupKey(forward.tunnelName);
-
-      let existingGroup = userGroupMap.get(userId);
-
-      if (!existingGroup) {
-        existingGroup = {
-          userId,
-          userName,
-          tunnelMap: new Map<string, ForwardTunnelGroup>(),
-        };
-        userGroupMap.set(userId, existingGroup);
-      } else if (
-        existingGroup.userName === UNKNOWN_FORWARD_USER_NAME &&
-        userName !== UNKNOWN_FORWARD_USER_NAME
-      ) {
-        existingGroup.userName = userName;
-      }
-
-      const existingTunnelGroup = existingGroup.tunnelMap.get(tunnelKey);
-
-      if (!existingTunnelGroup) {
-        existingGroup.tunnelMap.set(tunnelKey, {
-          tunnelKey,
-          tunnelName,
-          tunnelTrafficRatio: normalizeTunnelTrafficRatio(
-            forward.tunnelTrafficRatio,
-          ),
-          items: [forward],
-        });
-
-        return;
-      }
-
-      existingTunnelGroup.items.push(forward);
-
-      if (
-        existingTunnelGroup.tunnelName === UNCATEGORIZED_FORWARD_TUNNEL_NAME &&
-        tunnelName !== UNCATEGORIZED_FORWARD_TUNNEL_NAME
-      ) {
-        existingTunnelGroup.tunnelName = tunnelName;
-      }
-
-      if (
-        normalizeTunnelTrafficRatio(existingTunnelGroup.tunnelTrafficRatio) ===
-          1 &&
-        normalizeTunnelTrafficRatio(forward.tunnelTrafficRatio) !== 1
-      ) {
-        existingTunnelGroup.tunnelTrafficRatio = normalizeTunnelTrafficRatio(
-          forward.tunnelTrafficRatio,
-        );
-      }
-    });
-
-    const groups = Array.from(userGroupMap.values()).map((group) => {
-      const tunnels = Array.from(group.tunnelMap.values());
-      const tunnelOrder = sanitizedGroupOrderMap[group.userId.toString()] || [];
-      const tunnelOrderIndex = new Map<string, number>();
-
-      tunnelOrder.forEach((key, index) => {
-        tunnelOrderIndex.set(key, index);
-      });
-
-      tunnels.sort((a, b) => {
-        const aIndex = tunnelOrderIndex.get(a.tunnelKey);
-        const bIndex = tunnelOrderIndex.get(b.tunnelKey);
-
-        if (aIndex !== undefined || bIndex !== undefined) {
-          if (aIndex === undefined) {
-            return 1;
-          }
-
-          if (bIndex === undefined) {
-            return -1;
-          }
-
-          return aIndex - bIndex;
-        }
-
-        const nameCompare = compareForwardTunnelNameAsc(
-          a.tunnelName,
-          b.tunnelName,
-        );
-
-        if (nameCompare !== 0) {
-          return nameCompare;
-        }
-
-        return compareForwardTunnelNameAsc(a.tunnelKey, b.tunnelKey);
-      });
-
-      return {
-        userId: group.userId,
-        userName: group.userName,
-        tunnels,
-      };
-    });
-
-    groups.sort((a, b) => {
-      if (isAdmin && tokenUserId !== null) {
-        const aIsSelf = a.userId === tokenUserId;
-        const bIsSelf = b.userId === tokenUserId;
-
-        if (aIsSelf !== bIsSelf) {
-          return aIsSelf ? -1 : 1;
-        }
-      }
-
-      const nameCompare = compareForwardUserNameAsc(a.userName, b.userName);
-
-      if (nameCompare !== 0) {
-        return nameCompare;
-      }
-
-      return a.userId - b.userId;
-    });
-
-    return groups;
-  }, [orderedForwards, isAdmin, tokenUserId, sanitizedGroupOrderMap]);
-
-  const sortedForwards = useMemo(() => {
-    if (compactMode) {
-      return orderedForwards;
-    }
-
-    return groupedForwards.flatMap((group) =>
-      group.tunnels.flatMap((tunnel) => tunnel.items),
-    );
-  }, [compactMode, orderedForwards, groupedForwards]);
-
-  const sortableForwardIds = useMemo(
-    () => sortedForwards.map((f) => f.id).filter((id) => id > 0),
-    [sortedForwards],
-  );
+    setForwards,
+    setForwardOrder,
+    tunnels,
+    allTunnels,
+    nodes,
+    refreshForwardList,
+    removeSelectedId,
+  });
 
   const {
     exportModalOpen,
@@ -1890,102 +334,19 @@ export default function ForwardPage({
     selectAllIds(sortedForwards.map((f) => f.id));
   };
 
-  const isAllSelected = useMemo(() => {
-    return (
-      sortedForwards &&
-      sortedForwards.length > 0 &&
-      selectedIds.size === sortedForwards.length
-    );
-  }, [sortedForwards, selectedIds]);
+  const isAllSelected = useMemo(
+    () =>
+      sortedForwards.length > 0 && selectedIds.size === sortedForwards.length,
+    [sortedForwards, selectedIds],
+  );
 
-  const toggleTunnelGroupCollapsed = (userId: number, tunnelKey: string) => {
-    const collapseKey = buildTunnelGroupCollapseKey(userId, tunnelKey);
-    const nextCollapsedMap: ForwardGroupCollapsedMap = {
-      ...sanitizedCollapsedTunnelGroups,
-    };
-
-    if (nextCollapsedMap[collapseKey] === true) {
-      delete nextCollapsedMap[collapseKey];
-    } else {
-      nextCollapsedMap[collapseKey] = true;
-    }
-
-    setCollapsedTunnelGroups(nextCollapsedMap);
-    persistGroupCollapsedToLocal(nextCollapsedMap);
-    void persistGroupCollapsedToGlobal(nextCollapsedMap);
-  };
+  const sheetForward = useMemo(
+    () => forwards.find((f) => f.id === sheetForwardId) ?? null,
+    [forwards, sheetForwardId],
+  );
 
   const addAction = { key: "add", label: tr("新建规则"), onPress: handleAdd };
   const filterCount = activeFilterCount - (searchParams.name.trim() ? 1 : 0);
-
-  const hasForwardFlow = (forward: Forward) =>
-    getForwardDisplayFlow(forward) > 0 || forward.inFlow + forward.outFlow > 0;
-
-  const getForwardFlowText = (incoming = 0, outgoing = 0): string =>
-    incoming + outgoing > 0
-      ? `↑${formatFlow(outgoing)} ↓${formatFlow(incoming)}`
-      : formatFlow(0);
-
-  // 渲染规则行
-  const renderForwardRow = (forward: Forward, showTunnel: boolean) => {
-    const statusDisplay = getStatusDisplay(forward.status);
-    const canToggle = forward.status === 1 || forward.status === 0;
-    const meta = [
-      `${formatInAddress(forward.inIp, forward.inPort) || "-"} → ${
-        formatRemoteAddress(forward.remoteAddr) || "-"
-      }`,
-      showTunnel ? forward.tunnelName : "",
-      formatFlow(getForwardDisplayFlow(forward)),
-    ];
-
-    return (
-      <SortableForwardRow key={forward.id} id={forward.id}>
-        {(handle) => (
-          <ListRow
-            badges={
-              <>
-                {forward.status !== 1 && (
-                  <Chip
-                    className="shrink-0"
-                    color={forward.status === -1 ? "danger" : "default"}
-                    size="sm"
-                    variant="flat"
-                  >
-                    {statusDisplay.text}
-                  </Chip>
-                )}
-                {hasMultipleAddresses(forward.remoteAddr) && (
-                  <Chip className="shrink-0" size="sm" variant="flat">
-                    {getStrategyDisplay(forward.strategy).text}
-                  </Chip>
-                )}
-              </>
-            }
-            meta={meta.filter(Boolean).join(" · ")}
-            right={
-              <>
-                {canToggle && (
-                  <Switch
-                    isSelected={Boolean(forward.serviceRunning)}
-                    size="sm"
-                    onValueChange={() => void handleServiceToggle(forward)}
-                  />
-                )}
-                {handle}
-              </>
-            }
-            selectMode={selectMode}
-            selected={selectedIds.has(forward.id)}
-            status={getForwardRowStatus(forward.status)}
-            statusTitle={statusDisplay.text}
-            title={forward.name}
-            onPress={() => setSheetForwardId(forward.id)}
-            onSelect={() => toggleSelect(forward.id)}
-          />
-        )}
-      </SortableForwardRow>
-    );
-  };
 
   if ((loading && !pageCached(PAGE)) || !groupPreferenceHydrated) {
     return <PageLoadingState message="正在加载..." />;
@@ -2002,49 +363,10 @@ export default function ForwardPage({
       )}
 
       {!isAdmin && userQuota && (
-        <div className="mb-4 rounded-xl border border-divider bg-default-50/60 px-4 py-3 text-xs text-default-600 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <span>
-              {tr("中转流量：")}
-              <strong className="text-foreground">
-                {formatTraffic(userQuota.inFlow + userQuota.outFlow)}
-              </strong>{" "}
-              /{" "}
-              {userQuota.flowLimitBytes > 0
-                ? formatTraffic(userQuota.flowLimitBytes)
-                : tr("不限")}
-            </span>
-            <span>
-              {tr("规则数：")}
-              <strong className="text-foreground">
-                {forwards.length}
-              </strong> / {userQuota.num > 0 ? userQuota.num : tr("不限")}
-            </span>
-            <span>
-              {tr("到期：")}
-              {userQuota.expTime > 0
-                ? formatDate(userQuota.expTime)
-                : tr("永不过期")}
-            </span>
-            {userQuota.flowResetTime > 0 && (
-              <span>
-                {tr("每月 {day} 号重置", { day: userQuota.flowResetTime })}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5">
-            {userQuota.expired && (
-              <Chip color="danger" size="sm" variant="flat">
-                {tr("已到期")}
-              </Chip>
-            )}
-            {userQuota.overQuota && (
-              <Chip color="warning" size="sm" variant="flat">
-                {tr("流量已用完")}
-              </Chip>
-            )}
-          </div>
-        </div>
+        <ForwardQuotaBanner
+          forwardCount={forwards.length}
+          userQuota={userQuota}
+        />
       )}
 
       {selectMode ? (
@@ -2174,324 +496,54 @@ export default function ForwardPage({
           text={tr("没有匹配的规则")}
         />
       ) : viewMode === "table" ? (
-        <div className="phone-card phone-card-fill overflow-x-auto rounded-xl border border-divider bg-content1">
-          <table className="w-full min-w-[740px] text-left text-xs">
-            <thead className="border-b border-divider bg-default-50/70 text-default-500">
-              <tr>
-                {selectMode && <th className="w-9 px-3 py-2.5" />}
-                <th className="px-3 py-2.5 font-medium">{tr("规则名称")}</th>
-                <th className="px-3 py-2.5 font-medium">{tr("所属隧道")}</th>
-                <th className="px-3 py-2.5 font-medium">{tr("入口 → 目标")}</th>
-                <th className="px-3 py-2.5 text-right font-medium">
-                  {tr("流量")}
-                </th>
-                {!selectMode && (
-                  <th className="px-3 py-2.5 text-right font-medium">
-                    {tr("状态")}
-                  </th>
-                )}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-divider">
-              {sortedForwards.map((forward) => {
-                const statusDisplay = getStatusDisplay(forward.status);
-                const canToggle = forward.status === 1 || forward.status === 0;
-                const selected = selectMode && selectedIds.has(forward.id);
-                const rowStatus = getForwardRowStatus(forward.status);
-
-                return (
-                  <tr
-                    key={forward.id}
-                    className={`cursor-pointer transition-colors ${
-                      selected ? "bg-default-100" : "hover:bg-default-50"
-                    }`}
-                    onClick={() =>
-                      selectMode
-                        ? toggleSelect(forward.id)
-                        : setSheetForwardId(forward.id)
-                    }
-                  >
-                    {selectMode && (
-                      <td
-                        className="px-3 py-2.5"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <Checkbox
-                          isSelected={selected}
-                          onValueChange={() => toggleSelect(forward.id)}
-                        />
-                      </td>
-                    )}
-                    <td className="max-w-[14rem] px-3 py-2.5">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className={`h-2 w-2 shrink-0 rounded-full ${
-                            rowStatus === "ok"
-                              ? "bg-success"
-                              : rowStatus === "bad"
-                                ? "bg-danger"
-                                : rowStatus === "warn"
-                                  ? "bg-warning"
-                                  : "bg-default-300"
-                          }`}
-                          title={statusDisplay.text}
-                        />
-                        <span className="truncate font-medium text-foreground">
-                          {forward.name}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="max-w-[10rem] truncate px-3 py-2.5 text-default-500">
-                      {forward.tunnelName || UNCATEGORIZED_FORWARD_TUNNEL_NAME}
-                    </td>
-                    <td className="max-w-[18rem] truncate px-3 py-2.5 font-mono text-default-500">
-                      {formatInAddress(forward.inIp, forward.inPort) || "-"} →{" "}
-                      {formatRemoteAddress(forward.remoteAddr) || "-"}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-foreground">
-                      {formatFlow(getForwardDisplayFlow(forward))}
-                    </td>
-                    {!selectMode && (
-                      <td
-                        className="whitespace-nowrap px-3 py-2.5 text-right"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        {canToggle ? (
-                          <Switch
-                            isSelected={Boolean(forward.serviceRunning)}
-                            size="sm"
-                            onValueChange={() =>
-                              void handleServiceToggle(forward)
-                            }
-                          />
-                        ) : (
-                          <span className="text-default-400">
-                            {statusDisplay.text}
-                          </span>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <ForwardTableView
+          forwards={sortedForwards}
+          selectMode={selectMode}
+          selectedIds={selectedIds}
+          onOpenSheet={setSheetForwardId}
+          onToggleSelect={toggleSelect}
+          onToggleService={handleServiceToggle}
+        />
       ) : compactMode ? (
-        <DndContext
-          collisionDetection={pointerWithin}
+        <ForwardCompactListView
+          forwards={sortedForwards}
+          selectMode={selectMode}
+          selectedIds={selectedIds}
           sensors={sensors}
+          sortableForwardIds={sortableForwardIds}
           onDragEnd={handleDragEnd}
-        >
-          <SortableContext
-            items={sortableForwardIds}
-            strategy={rectSortingStrategy}
-          >
-            <ListGroup>
-              {sortedForwards.map((forward) => renderForwardRow(forward, true))}
-            </ListGroup>
-          </SortableContext>
-        </DndContext>
+          onOpenSheet={setSheetForwardId}
+          onToggleSelect={toggleSelect}
+          onToggleService={handleServiceToggle}
+        />
       ) : (
-        <div className="space-y-6">
-          {groupedForwards.map((group) => {
-            const isSelfGroup =
-              isAdmin && tokenUserId !== null && group.userId === tokenUserId;
-            const groupForwardCount = group.tunnels.reduce(
-              (total, tunnel) => total + tunnel.items.length,
-              0,
-            );
-
-            return (
-              <section
-                key={`group-${group.userId}-${group.userName}`}
-                className="space-y-4"
-              >
-                {groupedForwards.length > 1 && (
-                  <div className="flex items-center gap-2 px-1">
-                    <span className="text-sm font-semibold">
-                      {group.userName}
-                    </span>
-                    {isSelfGroup && (
-                      <Chip size="sm" variant="flat">
-                        {tr("我的")}
-                      </Chip>
-                    )}
-                    <span className="text-xs text-default-400">
-                      {tr("{count} 条规则", { count: groupForwardCount })}
-                    </span>
-                  </div>
-                )}
-                <DndContext
-                  collisionDetection={pointerWithin}
-                  sensors={sensors}
-                  onDragEnd={handleDragEnd}
-                >
-                  <SortableContext
-                    items={group.tunnels.map((tunnel) =>
-                      buildTunnelGroupSortableId(
-                        group.userId,
-                        tunnel.tunnelKey,
-                      ),
-                    )}
-                    strategy={verticalListSortingStrategy}
-                  >
-                    <div className="space-y-4">
-                      {group.tunnels.map((tunnel) => (
-                        <SortableTunnelGroup
-                          key={`group-${group.userId}-${tunnel.tunnelKey}`}
-                          collapsed={
-                            sanitizedCollapsedTunnelGroups[
-                              buildTunnelGroupCollapseKey(
-                                group.userId,
-                                tunnel.tunnelKey,
-                              )
-                            ] === true
-                          }
-                          groupUserId={group.userId}
-                          sensors={sensors}
-                          tunnel={tunnel}
-                          onDragEnd={handleDragEnd}
-                          onToggleCollapsed={() =>
-                            toggleTunnelGroupCollapsed(
-                              group.userId,
-                              tunnel.tunnelKey,
-                            )
-                          }
-                        >
-                          {tunnel.items.map((forward) =>
-                            renderForwardRow(forward, false),
-                          )}
-                        </SortableTunnelGroup>
-                      ))}
-                    </div>
-                  </SortableContext>
-                </DndContext>
-              </section>
-            );
-          })}
-        </div>
+        <ForwardGroupedListView
+          collapsedTunnelGroups={sanitizedCollapsedTunnelGroups}
+          groupedForwards={groupedForwards}
+          isAdmin={isAdmin}
+          selectMode={selectMode}
+          selectedIds={selectedIds}
+          sensors={sensors}
+          tokenUserId={tokenUserId}
+          onDragEnd={handleDragEnd}
+          onOpenSheet={setSheetForwardId}
+          onToggleGroupCollapsed={toggleTunnelGroupCollapsed}
+          onToggleSelect={toggleSelect}
+          onToggleService={handleServiceToggle}
+        />
       )}
 
-      {(() => {
-        const forward = forwards.find((f) => f.id === sheetForwardId) ?? null;
-        const close = () => setSheetForwardId(null);
-        const rows: Array<[string, React.ReactNode]> = forward
-          ? ([
-              [
-                "入口",
-                forward.inIp
-                  .split(",")
-                  .map((ip) => ip.trim())
-                  .filter(Boolean)
-                  .map((ip) => formatInAddress(ip, forward.inPort))
-                  .join("\n") || "-",
-              ],
-              [
-                "目标",
-                forward.remoteAddr
-                  .split(",")
-                  .map((addr) => addr.trim())
-                  .filter(Boolean)
-                  .join("\n") || "-",
-              ],
-              ["隧道", forward.tunnelName || UNCATEGORIZED_FORWARD_TUNNEL_NAME],
-              hasMultipleAddresses(forward.remoteAddr)
-                ? ["策略", getStrategyDisplay(forward.strategy).text]
-                : null,
-              forward.rawInFlow != null
-                ? [
-                    "原始流量",
-                    getForwardFlowText(forward.rawInFlow, forward.rawOutFlow),
-                  ]
-                : null,
-              ["计费流量", getForwardFlowText(forward.inFlow, forward.outFlow)],
-              formatDate(forward.createdTime, true)
-                ? ["创建时间", formatDate(forward.createdTime, true)]
-                : null,
-            ].filter(Boolean) as Array<[string, React.ReactNode]>)
-          : [];
-
-        return (
-          <ActionSheet
-            actions={
-              !forward
-                ? []
-                : [
-                    {
-                      key: "edit",
-                      label: "编辑",
-                      color: "primary" as const,
-                      onPress: () => handleEdit(forward),
-                    },
-                    {
-                      key: "toggle",
-                      label: forward.serviceRunning ? "暂停" : "启用",
-                      disabled: forward.status !== 1 && forward.status !== 0,
-                      onPress: () => handleServiceToggle(forward),
-                    },
-                    {
-                      key: "diagnose",
-                      label: "诊断",
-                      onPress: () => handleDiagnose(forward),
-                    },
-                    {
-                      key: "copy-in",
-                      label: "复制入口",
-                      disabled: !formatInAddress(forward.inIp, forward.inPort),
-                      onPress: () =>
-                        showAddressModal(
-                          forward.inIp,
-                          forward.inPort,
-                          "入口端口",
-                        ),
-                    },
-                    {
-                      key: "copy-target",
-                      label: "复制目标",
-                      disabled: !forward.remoteAddr,
-                      onPress: () =>
-                        showAddressModal(forward.remoteAddr, null, "目标地址"),
-                    },
-                    {
-                      key: "copy-name",
-                      label: "复制名称",
-                      onPress: () => copyToClipboard(forward.name, "规则名"),
-                    },
-                    {
-                      key: "reset-flow",
-                      label: "流量清零",
-                      disabled: !hasForwardFlow(forward),
-                      onPress: () => handleResetFlow(forward),
-                    },
-                    {
-                      key: "delete",
-                      label: "删除",
-                      color: "danger" as const,
-                      onPress: () => handleDelete(forward),
-                    },
-                  ]
-            }
-            isOpen={Boolean(forward)}
-            subtitle={forward && getStatusDisplay(forward.status).text}
-            title={forward?.name ?? ""}
-            onClose={close}
-          >
-            {forward && (
-              <div className="space-y-2 text-sm">
-                {rows.map(([k, v]) => (
-                  <div key={k} className="flex justify-between gap-3">
-                    <span className="shrink-0 text-default-500">{k}</span>
-                    <span className="min-w-0 whitespace-pre-line break-all text-right tabular-nums text-xs leading-5">
-                      {v}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </ActionSheet>
-        );
-      })()}
+      <ForwardActionSheet
+        forward={sheetForward}
+        onClose={() => setSheetForwardId(null)}
+        onCopyToClipboard={copyToClipboard}
+        onDelete={handleDelete}
+        onDiagnose={handleDiagnose}
+        onEdit={handleEdit}
+        onResetFlow={handleResetFlow}
+        onShowAddressModal={showAddressModal}
+        onToggleService={handleServiceToggle}
+      />
 
       {/* 新增/编辑模态框 */}
       <ForwardFormModal
