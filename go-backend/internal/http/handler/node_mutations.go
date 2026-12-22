@@ -23,6 +23,80 @@ import (
 
 var errNodeDeleteBusy = errors.New("该服务器存在正在保存或迁移中的转发规则，请稍后重试")
 
+const (
+	defaultNodePortSpec   = "1000-65535"
+	defaultNodeListenAddr = "[::]"
+)
+
+type nodeMutationInput struct {
+	Name          string
+	ServerIP      string
+	ServerIPV4    interface{}
+	ServerIPV6    interface{}
+	PortSpec      string
+	InterfaceName string
+	ExtraIPs      interface{}
+	Remark        interface{}
+	ExpiryTime    sql.NullInt64
+	RenewalCycle  interface{}
+	TCPListenAddr string
+	UDPListenAddr string
+}
+
+// parseNodeMutationInput parses and validates the fields shared by nodeCreate
+// and nodeUpdate. When existing is nil (create), name and serverIp are required
+// and an omitted expiryTime defaults to NULL; when existing is non-nil (update),
+// omitted name, serverIp, and expiryTime preserve the existing values while
+// explicit empty or invalid values are rejected.
+func parseNodeMutationInput(req map[string]interface{}, existing *model.Node) (nodeMutationInput, error) {
+	var out nodeMutationInput
+
+	rawName, hasName := req["name"]
+	rawServerIP, hasServerIP := req["serverIp"]
+	if existing == nil || hasName {
+		out.Name = asString(rawName)
+	} else {
+		out.Name = strings.TrimSpace(existing.Name)
+	}
+	if existing == nil || hasServerIP {
+		out.ServerIP = asString(rawServerIP)
+	} else {
+		out.ServerIP = strings.TrimSpace(existing.ServerIP)
+	}
+	if out.Name == "" || out.ServerIP == "" {
+		return out, errors.New("服务器名称和地址不能为空")
+	}
+	if err := IsValidNodeAddress(out.ServerIP); err != nil {
+		return out, err
+	}
+
+	portSpec := defaultString(asString(req["port"]), defaultNodePortSpec)
+	if len(portrange.Parse(portSpec)) == 0 {
+		return out, errors.New("端口格式错误，应为 1-65535 范围内的端口或区间")
+	}
+	out.PortSpec = portSpec
+
+	expiryFallback := sql.NullInt64{}
+	if existing != nil {
+		expiryFallback = existing.ExpiryTime
+	}
+	expiryTime, err := parseOptionalExpiryTime(req, expiryFallback)
+	if err != nil {
+		return out, err
+	}
+	out.ExpiryTime = expiryTime
+
+	out.ServerIPV4 = nullableText(asString(req["serverIpV4"]))
+	out.ServerIPV6 = nullableText(asString(req["serverIpV6"]))
+	out.InterfaceName = strings.TrimSpace(asString(req["interfaceName"]))
+	out.ExtraIPs = nullableText(asString(req["extraIPs"]))
+	out.Remark = nullableText(strings.TrimSpace(asString(req["remark"])))
+	out.RenewalCycle = nullableText(normalizeNodeRenewalCycle(asString(req["renewalCycle"])))
+	out.TCPListenAddr = defaultString(asString(req["tcpListenAddr"]), defaultNodeListenAddr)
+	out.UDPListenAddr = defaultString(asString(req["udpListenAddr"]), defaultNodeListenAddr)
+	return out, nil
+}
+
 func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
@@ -33,22 +107,7 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
-	name := asString(req["name"])
-	serverIP := asString(req["serverIp"])
-	if name == "" || serverIP == "" {
-		response.WriteJSON(w, response.ErrDefault("服务器名称和地址不能为空"))
-		return
-	}
-	if err := IsValidNodeAddress(serverIP); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
-		return
-	}
-	portSpec := defaultString(asString(req["port"]), "1000-65535")
-	if len(portrange.Parse(portSpec)) == 0 {
-		response.WriteJSON(w, response.ErrDefault("端口格式错误，应为 1-65535 范围内的端口或区间"))
-		return
-	}
-	expiryTime, err := parseOptionalExpiryTime(req, sql.NullInt64{})
+	input, err := parseNodeMutationInput(req, nil)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
@@ -58,23 +117,23 @@ func (h *Handler) nodeCreate(w http.ResponseWriter, r *http.Request) {
 	inx := h.repo.NextIndex("node")
 	status := 0
 	if err := h.repo.CreateNode(
-		name,
+		input.Name,
 		randomToken(16),
-		serverIP,
-		nullableText(asString(req["serverIpV4"])),
-		nullableText(asString(req["serverIpV6"])),
-		portSpec,
-		nullableText(asString(req["interfaceName"])),
+		input.ServerIP,
+		input.ServerIPV4,
+		input.ServerIPV6,
+		input.PortSpec,
+		nullableText(input.InterfaceName),
 		nullableText(""),
-		nullableText(strings.TrimSpace(asString(req["remark"]))),
-		expiryTime,
-		nullableText(normalizeNodeRenewalCycle(asString(req["renewalCycle"]))),
+		input.Remark,
+		input.ExpiryTime,
+		input.RenewalCycle,
 		now,
 		status,
-		defaultString(asString(req["tcpListenAddr"]), "[::]"),
-		defaultString(asString(req["udpListenAddr"]), "[::]"),
+		input.TCPListenAddr,
+		input.UDPListenAddr,
 		inx,
-		nullableText(asString(req["extraIPs"])),
+		input.ExtraIPs,
 	); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
@@ -108,40 +167,19 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	serverIP := asString(req["serverIp"])
-	if serverIP != "" {
-		if err := IsValidNodeAddress(serverIP); err != nil {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
-			return
-		}
-	}
-	portSpec := defaultString(asString(req["port"]), "1000-65535")
-	if len(portrange.Parse(portSpec)) == 0 {
-		response.WriteJSON(w, response.ErrDefault("端口格式错误，应为 1-65535 范围内的端口或区间"))
-		return
-	}
-	expiryTime, err := parseOptionalExpiryTime(req, oldNode.ExpiryTime)
+	input, err := parseNodeMutationInput(req, oldNode)
 	if err != nil {
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
-	tcpListenAddr := defaultString(asString(req["tcpListenAddr"]), "[::]")
-	udpListenAddr := defaultString(asString(req["udpListenAddr"]), "[::]")
-	interfaceName := strings.TrimSpace(asString(req["interfaceName"]))
 
-	oldTCP := strings.TrimSpace(oldNode.TCPListenAddr)
-	if oldTCP == "" {
-		oldTCP = "[::]"
-	}
-	oldUDP := strings.TrimSpace(oldNode.UDPListenAddr)
-	if oldUDP == "" {
-		oldUDP = "[::]"
-	}
+	oldTCP := defaultString(strings.TrimSpace(oldNode.TCPListenAddr), defaultNodeListenAddr)
+	oldUDP := defaultString(strings.TrimSpace(oldNode.UDPListenAddr), defaultNodeListenAddr)
 	oldIface := ""
 	if oldNode.InterfaceName.Valid {
 		oldIface = strings.TrimSpace(oldNode.InterfaceName.String)
 	}
-	needRealmSync := oldTCP != tcpListenAddr || oldUDP != udpListenAddr || oldIface != interfaceName
+	needRealmSync := oldTCP != input.TCPListenAddr || oldUDP != input.UDPListenAddr || oldIface != input.InterfaceName
 	if !needRealmSync {
 		if k, kErr := h.repo.GetNodeKernelByType(id, kernel.TypeRealm); kErr == nil && k != nil {
 			if k.Status == kernelStatusError || k.Status == kernelStatusPending || k.AppliedHash != k.ConfigHash {
@@ -152,18 +190,18 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 
 	now := time.Now().UnixMilli()
 	if err := h.repo.UpdateNode(id,
-		asString(req["name"]),
-		serverIP,
-		nullableText(asString(req["serverIpV4"])),
-		nullableText(asString(req["serverIpV6"])),
-		portSpec,
-		nullableText(interfaceName),
-		nullableText(asString(req["extraIPs"])),
-		nullableText(strings.TrimSpace(asString(req["remark"]))),
-		expiryTime,
-		nullableText(normalizeNodeRenewalCycle(asString(req["renewalCycle"]))),
-		tcpListenAddr,
-		udpListenAddr,
+		input.Name,
+		input.ServerIP,
+		input.ServerIPV4,
+		input.ServerIPV6,
+		input.PortSpec,
+		nullableText(input.InterfaceName),
+		input.ExtraIPs,
+		input.Remark,
+		input.ExpiryTime,
+		input.RenewalCycle,
+		input.TCPListenAddr,
+		input.UDPListenAddr,
 		now,
 	); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
