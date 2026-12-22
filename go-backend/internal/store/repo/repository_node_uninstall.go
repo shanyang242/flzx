@@ -14,8 +14,8 @@ import (
 const nodeUninstallRetention = 180 * 24 * time.Hour
 
 func (r *Repository) AddNodeUninstall(secret, nodeName string, now time.Time) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	secret = strings.TrimSpace(secret)
 	if secret == "" {
@@ -31,8 +31,8 @@ func (r *Repository) AddNodeUninstall(secret, nodeName string, now time.Time) er
 
 // GetNodeUninstallBySecret returns nil when the secret has nothing pending.
 func (r *Repository) GetNodeUninstallBySecret(secret string) (*model.NodeUninstall, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(secret) == "" {
 		return nil, nil
@@ -49,8 +49,8 @@ func (r *Repository) GetNodeUninstallBySecret(secret string) (*model.NodeUninsta
 }
 
 func (r *Repository) DeleteNodeUninstall(secret string) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Where("secret = ?", secret).Delete(&model.NodeUninstall{}).Error
 }

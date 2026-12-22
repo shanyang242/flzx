@@ -26,8 +26,8 @@ func optionalFlowMiB(values []int64) int64 {
 }
 
 func (r *Repository) CreateUser(username, pwdHash string, roleID int, expTime, flow, flowResetTime int64, num, status int, now int64, flowMiB ...int64) (int64, error) {
-	if r == nil || r.db == nil {
-		return 0, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return 0, err
 	}
 	user := model.User{
 		User:              username,
@@ -53,8 +53,8 @@ func (r *Repository) CreateUser(username, pwdHash string, roleID int, expTime, f
 }
 
 func (r *Repository) ResetForwardFlow(forwardID int64, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Model(&model.Forward{}).
 		Where("id = ?", forwardID).
@@ -68,7 +68,7 @@ func (r *Repository) ResetForwardFlow(forwardID int64, now int64) error {
 }
 
 func (r *Repository) GetUsernameByID(userID int64) string {
-	if r == nil || r.db == nil {
+	if r.ensureReady() != nil {
 		return ""
 	}
 	var user model.User
@@ -79,8 +79,8 @@ func (r *Repository) GetUsernameByID(userID int64) string {
 }
 
 func (r *Repository) CreateNode(name, secret, serverIP string, serverIPV4, serverIPV6, port, interfaceName, version, remark, expiryTime, renewalCycle interface{}, now int64, status int, tcpAddr, udpAddr string, inx int, extraIPs interface{}) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	node := model.Node{
 		Name:          name,
@@ -106,8 +106,8 @@ func (r *Repository) CreateNode(name, secret, serverIP string, serverIPV4, serve
 }
 
 func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, serverIPV6, port, interfaceName, extraIPs, remark, expiryTime, renewalCycle interface{}, tcpAddr, udpAddr string, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	updates := map[string]interface{}{
 		"name":                      name,
@@ -131,8 +131,8 @@ func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, ser
 }
 
 func (r *Repository) RestoreNode(old *model.Node) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	if old == nil || old.ID <= 0 {
 		return errors.New("invalid node snapshot")
@@ -159,8 +159,8 @@ func (r *Repository) RestoreNode(old *model.Node) error {
 }
 
 func (r *Repository) GetNodeSecret(nodeID int64) (string, error) {
-	if r == nil || r.db == nil {
-		return "", errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return "", err
 	}
 	var node model.Node
 	err := r.db.Select("secret").Where("id = ?", nodeID).First(&node).Error
@@ -171,8 +171,8 @@ func (r *Repository) GetNodeSecret(nodeID int64) (string, error) {
 }
 
 func (r *Repository) GetViteConfigValue(name string) (string, error) {
-	if r == nil || r.db == nil {
-		return "", errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return "", err
 	}
 	var cfg model.ViteConfig
 	err := r.db.Select("value").Where("name = ?", name).First(&cfg).Error
@@ -188,8 +188,8 @@ type NodeOrderUpdate struct {
 }
 
 func (r *Repository) UpdateNodeOrders(items []NodeOrderUpdate, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		for _, item := range items {
@@ -214,8 +214,8 @@ func (r *Repository) UpdateNodeOrders(items []NodeOrderUpdate, now int64) error 
 }
 
 func (r *Repository) UpdateNodeExpiryReminderDismissed(nodeID int64, dismissed int) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Model(&model.Node{}).
 		Where("id = ?", nodeID).
@@ -240,8 +240,8 @@ func (e *NodeDeleteBlockedError) Unwrap() error {
 }
 
 func (r *Repository) CheckNodeDeletable(nodeID int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return checkNodeDeletableTx(r.db, nodeID)
 }
@@ -331,8 +331,8 @@ func checkNodeDeletableTx(tx *gorm.DB, nodeID int64) error {
 }
 
 func (r *Repository) DeleteNodeCascade(nodeID int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := checkNodeDeletableTx(tx, nodeID); err != nil {
@@ -364,8 +364,8 @@ func (r *Repository) DeleteNodeCascade(nodeID int64) error {
 }
 
 func (r *Repository) GetNodePortRange(nodeID int64) (string, error) {
-	if r == nil || r.db == nil {
-		return "", errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return "", err
 	}
 	var node model.Node
 	err := r.db.Select("port").Where("id = ?", nodeID).First(&node).Error
@@ -376,8 +376,8 @@ func (r *Repository) GetNodePortRange(nodeID int64) (string, error) {
 }
 
 func (r *Repository) TunnelNameExists(name string) (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return false, err
 	}
 	var cnt int64
 	err := r.db.Model(&model.Tunnel{}).Where("name = ?", name).Count(&cnt).Error
@@ -385,7 +385,7 @@ func (r *Repository) TunnelNameExists(name string) (bool, error) {
 }
 
 func (r *Repository) BeginTx() *gorm.DB {
-	if r == nil || r.db == nil {
+	if r.ensureReady() != nil {
 		return nil
 	}
 	return r.db.Begin()
@@ -397,8 +397,8 @@ type TunnelOrderUpdate struct {
 }
 
 func (r *Repository) UpdateTunnelOrders(items []TunnelOrderUpdate, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		for _, item := range items {
@@ -465,8 +465,8 @@ func (r *Repository) CreateChainTunnelTx(tx *gorm.DB, tunnelID int64, chainType 
 }
 
 func (r *Repository) RollbackTunnelUpdate(oldTunnel *model.Tunnel, oldChains []model.ChainTunnel, oldForwardPorts map[int64][]model.ForwardPortRecord) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	if oldTunnel == nil {
 		return nil
@@ -548,8 +548,8 @@ func (r *Repository) RollbackTunnelUpdate(oldTunnel *model.Tunnel, oldChains []m
 }
 
 func (r *Repository) DeleteTunnelCascade(tunnelID int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := deleteTunnelForwardsTx(tx, tunnelID, 0); err != nil {
@@ -566,8 +566,8 @@ func (r *Repository) DeleteTunnelCascade(tunnelID int64) error {
 }
 
 func (r *Repository) TunnelEntryNodeIDs(tunnelID int64) ([]int64, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var ids []int64
 	err := r.db.Model(&model.ChainTunnel{}).
@@ -582,8 +582,8 @@ func (r *Repository) TunnelEntryNodeIDs(tunnelID int64) ([]int64, error) {
 
 // UpdateForward saves a forward's editable fields.
 func (r *Repository) UpdateForward(id int64, name string, tunnelID int64, remoteAddr, strategy string, now int64, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	_, proxyProtocolSend = NormalizeForwardProxyProtocol(proxyProtocol, proxyProtocolReceive, proxyProtocolSend)
 	return r.db.Model(&model.Forward{}).
@@ -610,8 +610,8 @@ var ErrForwardOrderForbidden = errors.New("无权修改该转发的排序")
 // Check every owner and update the batch in one transaction, so a forbidden
 // item cannot leave earlier items partially reordered.
 func (r *Repository) UpdateForwardOrdersForActor(items []ForwardOrderUpdate, userID int64, role int, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		for _, item := range items {
@@ -632,8 +632,8 @@ func (r *Repository) UpdateForwardOrdersForActor(items []ForwardOrderUpdate, use
 }
 
 func (r *Repository) UpdateForwardTunnel(forwardID, tunnelID int64, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Model(&model.Forward{}).
 		Where("id = ?", forwardID).
@@ -641,8 +641,8 @@ func (r *Repository) UpdateForwardTunnel(forwardID, tunnelID int64, now int64) e
 }
 
 func (r *Repository) DeleteForwardCascade(forwardID int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		// A normal, confirmed delete already reset the realm counters. A
@@ -664,8 +664,8 @@ func (r *Repository) ReplaceForwardPorts(forwardID int64, entries []struct {
 	Port   int
 	InIP   string
 }) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		for _, e := range entries {
@@ -700,8 +700,8 @@ func (r *Repository) ReplaceForwardPorts(forwardID int64, entries []struct {
 }
 
 func (r *Repository) RollbackForwardFields(id, userID int64, userName, name string, tunnelID int64, remoteAddr, strategy string, status int, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	_, proxyProtocolSend = NormalizeForwardProxyProtocol(proxyProtocol, proxyProtocolReceive, proxyProtocolSend)
 	return r.db.Model(&model.Forward{}).
@@ -722,8 +722,8 @@ func (r *Repository) RollbackForwardFields(id, userID int64, userName, name stri
 }
 
 func (r *Repository) GetUsedPortsOnNodeAsMap(nodeID int64) (map[int]bool, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	used := make(map[int]bool)
 	var forwardPorts []int
@@ -737,8 +737,8 @@ func (r *Repository) GetUsedPortsOnNodeAsMap(nodeID int64) (map[int]bool, error)
 }
 
 func (r *Repository) CreateForwardTx(userID int64, userName, name string, tunnelID int64, remoteAddr, strategy string, now int64, inx int, entryNodeIDs []int64, port int, inIp string, proxyProtocol int, proxyProtocolReceive int, proxyProtocolSend int) (int64, error) {
-	if r == nil || r.db == nil {
-		return 0, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return 0, err
 	}
 	_, proxyProtocolSend = NormalizeForwardProxyProtocol(proxyProtocol, proxyProtocolReceive, proxyProtocolSend)
 	var forwardID int64
@@ -912,8 +912,8 @@ func stringFromInterface(v interface{}) string {
 }
 
 func (r *Repository) AdvanceNodeRenewalCycles(now int64) (int, error) {
-	if r == nil || r.db == nil {
-		return 0, nil
+	if err := r.ensureReady(); err != nil {
+		return 0, err
 	}
 
 	var nodes []model.Node
@@ -961,7 +961,7 @@ func advanceByMonths(timestamp int64, months int) int64 {
 }
 
 func (r *Repository) NextIndex(table string) int {
-	if r == nil || r.db == nil {
+	if r.ensureReady() != nil {
 		return 0
 	}
 	var modelRef interface{}

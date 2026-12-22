@@ -8,6 +8,9 @@ import (
 )
 
 func (r *Repository) GetTOTP(id int64) (*model.TOTPFactor, error) {
+	if err := r.ensureReady(); err != nil {
+		return nil, err
+	}
 	var f model.TOTPFactor
 	err := r.db.Where("user_id = ?", id).Take(&f).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -22,11 +25,17 @@ func (r *Repository) GetTOTP(id int64) (*model.TOTPFactor, error) {
 // The write, not the preceding code comparison, decides which concurrent
 // attempt can consume this time step or recovery code.
 func (r *Repository) UseTOTPStep(f *model.TOTPFactor, step int64) bool {
+	if r.ensureReady() != nil || f == nil {
+		return false
+	}
 	q := r.db.Model(&model.TOTPFactor{}).Where("user_id = ? AND encrypted_secret = ? AND last_step < ?", f.UserID, f.EncryptedSecret, step).Update("last_step", step)
 	return q.Error == nil && q.RowsAffected == 1
 }
 
 func (r *Repository) UseRecovery(id int64, digest string) bool {
+	if r.ensureReady() != nil {
+		return false
+	}
 	q := r.db.Where("user_id = ? AND digest = ?", id, digest).Delete(&model.RecoveryCode{})
 	return q.Error == nil && q.RowsAffected == 1
 }
@@ -41,6 +50,9 @@ func deleteFactor(tx *gorm.DB, id int64) error {
 // Keep the verified device, but invalidate credentials issued before the change.
 // A concurrent password reset, logout, timeout or rebind aborts the transaction.
 func (r *Repository) ReplaceTOTP(id, version int64, hash, nextHash string, factor *model.TOTPFactor, digests []string) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UnixMilli()
 		res := tx.Model(&model.User{}).Where("id = ? AND status = 1 AND password_changed_at = ?", id, version).Update("password_changed_at", nextCredentialVersion(now))

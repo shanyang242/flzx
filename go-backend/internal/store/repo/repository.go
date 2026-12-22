@@ -3,6 +3,7 @@ package repo
 import (
 	"crypto/rand"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -21,6 +22,22 @@ import (
 
 // ─── Repository ──────────────────────────────────────────────────────
 
+// ErrRepositoryNotInitialized is returned when a DB-backed Repository method
+// is called on a nil or zero-value receiver not created by Open / WithTx.
+var ErrRepositoryNotInitialized = errors.New("repository not initialized")
+
+// Repository wraps the SQLite *gorm.DB handle opened by Open (or a scoped
+// transaction handle from WithTx).
+//
+// Nil / uninitialized receiver convention:
+//   - Lifecycle & metadata methods (DB, Close, WithTx, InitialAdminCredentials*)
+//     handle nil receivers without returning an error.
+//   - Explicit *Tx methods accepting a *gorm.DB parameter and private helpers
+//     (seedData, lockCounterStream) rely on the caller's live handle.
+//   - All other exported DB-backed methods guard through ensureReady (directly,
+//     via Transaction, or via a guarded delegate) so uninitialized calls return
+//     ErrRepositoryNotInitialized (or a safe zero value when error is absent)
+//     instead of panicking or succeeding silently.
 type Repository struct {
 	db                   *gorm.DB
 	dbPath               string
@@ -28,6 +45,13 @@ type Repository struct {
 	initialAdminPassword string
 	initialAdminCredPath string
 	initialAdminSeeded   bool
+}
+
+func (r *Repository) ensureReady() error {
+	if r == nil || r.db == nil {
+		return ErrRepositoryNotInitialized
+	}
+	return nil
 }
 
 // InitialAdminCredentials returns the initial admin username and password

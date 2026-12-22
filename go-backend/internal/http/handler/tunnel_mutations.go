@@ -820,7 +820,7 @@ func (h *Handler) tunnelBatchRedeploy(w http.ResponseWriter, r *http.Request) {
 // cascade in one transaction, serializing with new port allocations.
 func (h *Handler) deleteTunnelByID(id int64, version string) error {
 	if h == nil || h.repo == nil {
-		return errors.New("repository not initialized")
+		return repo.ErrRepositoryNotInitialized
 	}
 	err := func() error {
 		h.forwardPortMu.Lock()

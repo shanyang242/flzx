@@ -12,8 +12,8 @@ import (
 // ─── Config Queries ──────────────────────────────────────────────────
 
 func (r *Repository) GetConfigByName(name string) (*model.ViteConfig, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var cfg model.ViteConfig
 	err := r.db.Where("name = ?", name).First(&cfg).Error
@@ -27,8 +27,8 @@ func (r *Repository) GetConfigByName(name string) (*model.ViteConfig, error) {
 }
 
 func (r *Repository) ListConfigs() (map[string]string, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var configs []model.ViteConfig
 	if err := r.db.Find(&configs).Error; err != nil {
@@ -42,8 +42,8 @@ func (r *Repository) ListConfigs() (map[string]string, error) {
 }
 
 func (r *Repository) UpsertConfig(name, value string, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "name"}},
@@ -52,8 +52,8 @@ func (r *Repository) UpsertConfig(name, value string, now int64) error {
 }
 
 func (r *Repository) UpsertConfigs(values map[string]string, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		for name, value := range values {

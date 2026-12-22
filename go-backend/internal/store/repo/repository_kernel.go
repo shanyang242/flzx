@@ -10,8 +10,8 @@ import (
 )
 
 func (r *Repository) ListNodeKernels(nodeID int64) ([]model.NodeKernel, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var rows []model.NodeKernel
 	q := r.db.Order("node_id ASC, id ASC")
@@ -22,8 +22,8 @@ func (r *Repository) ListNodeKernels(nodeID int64) ([]model.NodeKernel, error) {
 }
 
 func (r *Repository) ListKernelNodeIDs() ([]int64, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var kernelIDs []int64
 	if err := r.db.Model(&model.NodeKernel{}).Distinct("node_id").Order("node_id ASC").Pluck("node_id", &kernelIDs).Error; err != nil {
@@ -33,8 +33,8 @@ func (r *Repository) ListKernelNodeIDs() ([]int64, error) {
 }
 
 func (r *Repository) GetNodeKernel(id int64) (*model.NodeKernel, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var k model.NodeKernel
 	err := r.db.Where("id = ?", id).First(&k).Error
@@ -45,8 +45,8 @@ func (r *Repository) GetNodeKernel(id int64) (*model.NodeKernel, error) {
 }
 
 func (r *Repository) GetNodeKernelByType(nodeID int64, kernelType string) (*model.NodeKernel, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var k model.NodeKernel
 	err := r.db.Where("node_id = ? AND kernel_type = ?", nodeID, kernelType).First(&k).Error
@@ -57,16 +57,16 @@ func (r *Repository) GetNodeKernelByType(nodeID int64, kernelType string) (*mode
 }
 
 func (r *Repository) CreateNodeKernel(k *model.NodeKernel) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Create(k).Error
 }
 
 // UpdateNodeKernelFields updates selected columns; zero values are written.
 func (r *Repository) UpdateNodeKernelFields(id int64, fields map[string]interface{}) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Model(&model.NodeKernel{}).Where("id = ?", id).Updates(fields).Error
 }
@@ -78,8 +78,8 @@ func deleteNodeKernelsTx(tx *gorm.DB, nodeID int64) error {
 // ListRealmForwardsByNode lists all forwards (paused ones included) that have
 // an entry port on nodeID.
 func (r *Repository) ListRealmForwardsByNode(nodeID int64) ([]model.ForwardRecord, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var forwards []model.Forward
 	err := r.db.Model(&model.Forward{}).
@@ -96,8 +96,8 @@ func (r *Repository) ListRealmForwardsByNode(nodeID int64) ([]model.ForwardRecor
 
 // ListRealmGrantsByNode loads only account/tunnel pairs used on this node.
 func (r *Repository) ListRealmGrantsByNode(nodeID int64) ([]model.UserTunnel, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var grants []model.UserTunnel
 	err := r.db.Model(&model.UserTunnel{}).
@@ -135,8 +135,8 @@ type NodeHostFacts struct {
 // SetNodeHostFacts stores what the node's agent reports about its machine,
 // writing only when something changed.
 func (r *Repository) SetNodeHostFacts(nodeID int64, f NodeHostFacts) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Model(&model.Node{}).
 		Where("id = ? AND (host_os <> ? OR host_kernel <> ? OR host_arch <> ? OR host_cpu_name <> ? OR host_virtualization <> ?)",
@@ -149,8 +149,8 @@ func (r *Repository) SetNodeHostFacts(nodeID int64, f NodeHostFacts) error {
 
 // SetNodeNftError records why a node's agent cannot count per-port traffic.
 func (r *Repository) SetNodeNftError(nodeID int64, msg string) (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return false, err
 	}
 	res := r.db.Model(&model.Node{}).Where("id = ? AND nft_error <> ?", nodeID, msg).
 		Update("nft_error", msg)

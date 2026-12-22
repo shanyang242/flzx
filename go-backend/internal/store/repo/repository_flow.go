@@ -41,6 +41,9 @@ func (r *Repository) GetFlowUploadForwardMetas(forwardIDs []int64) (map[int64]Fl
 }
 
 func (r *Repository) GetFlowUploadForwardMetasForNode(nodeID int64, forwardIDs []int64) (map[int64]FlowUploadForwardMeta, error) {
+	if err := r.ensureReady(); err != nil {
+		return nil, err
+	}
 	if nodeID <= 0 {
 		return map[int64]FlowUploadForwardMeta{}, nil
 	}
@@ -48,8 +51,8 @@ func (r *Repository) GetFlowUploadForwardMetasForNode(nodeID int64, forwardIDs [
 }
 
 func (r *Repository) getFlowUploadForwardMetas(nodeID int64, forwardIDs []int64) (map[int64]FlowUploadForwardMeta, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	if len(forwardIDs) == 0 {
 		return map[int64]FlowUploadForwardMeta{}, nil
@@ -110,8 +113,8 @@ func (r *Repository) getFlowUploadForwardMetas(nodeID int64, forwardIDs []int64)
 }
 
 func (r *Repository) UpdateForwardStatusWithReason(forwardID int64, status int, pauseReason string, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	if status == 1 {
 		pauseReason = model.ForwardPauseReasonNone
@@ -122,8 +125,8 @@ func (r *Repository) UpdateForwardStatusWithReason(forwardID int64, status int, 
 }
 
 func (r *Repository) RestoreForwardControlState(forwardID int64, status int, pauseReason string, pausePending, resumePending int, updatedTime int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Model(&model.Forward{}).Where("id = ?", forwardID).Updates(map[string]interface{}{
 		"status":         status,
@@ -135,8 +138,8 @@ func (r *Repository) RestoreForwardControlState(forwardID int64, status int, pau
 }
 
 func (r *Repository) MarkForwardPausePending(forwardID int64, pauseReason string, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Model(&model.Forward{}).Where("id = ?", forwardID).Updates(map[string]interface{}{
 		"pause_reason": pauseReason, "pause_pending": 1, "resume_pending": 0, "updated_time": now,
@@ -144,6 +147,9 @@ func (r *Repository) MarkForwardPausePending(forwardID int64, pauseReason string
 }
 
 func (r *Repository) MarkForwardResumePending(forwardID int64, now int64) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
 	return r.db.Model(&model.Forward{}).
 		Where("id = ? AND (pause_pending = 1 OR (status = 0 AND pause_reason = ?))", forwardID, model.ForwardPauseReasonQuota).
 		Updates(map[string]any{
@@ -153,8 +159,8 @@ func (r *Repository) MarkForwardResumePending(forwardID int64, now int64) error 
 }
 
 func (r *Repository) MarkUserActiveForwardsPausePending(userID int64, pauseReason string, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Model(&model.Forward{}).
 		Where("user_id = ? AND pause_reason <> ? AND (status = 1 OR resume_pending = 1 OR pause_pending = 1)", userID, model.ForwardPauseReasonManual).
@@ -167,8 +173,8 @@ func (r *Repository) MarkUserActiveForwardsPausePending(userID int64, pauseReaso
 }
 
 func (r *Repository) ListActiveForwardsByUserTunnel(userID, tunnelID int64) ([]model.ForwardRecord, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var forwards []model.Forward
 	query := r.db.Where("user_id = ? AND (status = 1 OR resume_pending = 1 OR pause_pending = 1)", userID)
@@ -183,8 +189,8 @@ func (r *Repository) ListActiveForwardsByUserTunnel(userID, tunnelID int64) ([]m
 }
 
 func (r *Repository) GetForwardRecord(forwardID int64) (*model.ForwardRecord, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var f model.Forward
 	err := r.db.Where("id = ?", forwardID).First(&f).Error
@@ -199,8 +205,8 @@ func (r *Repository) GetForwardRecord(forwardID int64) (*model.ForwardRecord, er
 }
 
 func (r *Repository) GetTunnelRecord(tunnelID int64) (*model.TunnelRecord, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var t model.Tunnel
 	err := r.db.Where("id = ?", tunnelID).First(&t).Error
@@ -227,8 +233,8 @@ func (r *Repository) GetTunnelRecord(tunnelID int64) (*model.TunnelRecord, error
 }
 
 func (r *Repository) TunnelExists(tunnelID int64) (bool, error) {
-	if r == nil || r.db == nil {
-		return false, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return false, err
 	}
 	var count int64
 	err := r.db.Model(&model.Tunnel{}).Where("id = ?", tunnelID).Count(&count).Error
@@ -251,8 +257,8 @@ func sortedFlowUploadTargetIDs[T any](totals map[int64]T) []int64 {
 // the cycle boundary together. Only a committed reset can trigger a resume.
 func (r *Repository) ApplyTrafficAccounting(deltas []FlowUploadCounterDelta, states []NftCounterStateInput, now time.Time) (FlowResetTargets, error) {
 	var resets FlowResetTargets
-	if r == nil || r.db == nil {
-		return resets, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return resets, err
 	}
 	if len(deltas) == 0 && len(states) == 0 {
 		return resets, nil
@@ -396,8 +402,8 @@ func recordStatisticsFlowDeltaTx(tx *gorm.DB, userID int64, deltaBytes int64, no
 }
 
 func (r *Repository) ListStatisticsFlowsByUserSince(userID int64, sinceMs int64) ([]model.StatisticsFlow, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var rows []model.StatisticsFlow
 	err := r.db.Where("user_id = ? AND created_time >= ?", userID, sinceMs).
@@ -410,8 +416,8 @@ func (r *Repository) ListStatisticsFlowsByUserSince(userID int64, sinceMs int64)
 }
 
 func (r *Repository) ListStatisticsFlowsSince(sinceMs int64) ([]model.StatisticsFlow, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var rows []model.StatisticsFlow
 	err := r.db.Where("created_time >= ?", sinceMs).
@@ -424,8 +430,8 @@ func (r *Repository) ListStatisticsFlowsSince(sinceMs int64) ([]model.Statistics
 }
 
 func (r *Repository) DeleteStatisticsFlowsBefore(cutoffMs int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Where("created_time < ?", cutoffMs).Delete(&model.StatisticsFlow{}).Error
 }

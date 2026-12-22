@@ -1,15 +1,13 @@
 package repo
 
 import (
-	"errors"
-
 	"go-backend/internal/auth"
 	"go-backend/internal/store/model"
 )
 
 func (r *Repository) GetUserAuthState(userID int64) (*auth.UserAuthState, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var user struct {
 		ID                 int64 `gorm:"column:id"`

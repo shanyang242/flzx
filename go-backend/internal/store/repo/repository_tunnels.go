@@ -1,7 +1,6 @@
 package repo
 
 import (
-	"errors"
 	"strings"
 
 	"go-backend/internal/portrange"
@@ -18,8 +17,8 @@ type TunnelListenOption struct {
 
 // TunnelListenOptions returns the listen choices of the given tunnels.
 func (r *Repository) TunnelListenOptions(tunnelIDs []int64) (map[int64]TunnelListenOption, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	out := make(map[int64]TunnelListenOption, len(tunnelIDs))
 	if len(tunnelIDs) == 0 {
@@ -104,8 +103,8 @@ func (r *Repository) ListEnabledTunnelSummaries() ([]map[string]interface{}, err
 }
 
 func (r *Repository) ListEnabledTunnelSummariesForUser(userID int64) ([]map[string]interface{}, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	query := r.db.Model(&model.Tunnel{}).Where("tunnel.status = 1")
 	if userID != 0 {
@@ -156,8 +155,8 @@ func (r *Repository) ListEnabledTunnelSummariesForUser(userID int64) ([]map[stri
 }
 
 func (r *Repository) ListTunnels() ([]map[string]interface{}, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 
 	var tunnels []model.Tunnel

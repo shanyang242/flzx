@@ -2,7 +2,6 @@ package repo
 
 import (
 	"database/sql"
-	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -14,8 +13,8 @@ import (
 
 // ListForwards scopes the query before loading ingress data. Zero selects the admin view.
 func (r *Repository) ListForwards(userID int64) ([]map[string]interface{}, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 
 	type fwdRow struct {

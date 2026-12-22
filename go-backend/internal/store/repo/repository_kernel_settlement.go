@@ -34,12 +34,18 @@ func (r *Repository) NodeAccountingMetas(nodeID int64, ids []int64) (map[int64]F
 // Capture this bound before rendering. A migration started during an RPC
 // must retain its own billing context until a later apply.
 func (r *Repository) PendingMigrationBound(nodeID int64) (int64, error) {
+	if err := r.ensureReady(); err != nil {
+		return 0, err
+	}
 	var id int64
 	err := r.db.Model(&model.PendingForwardCleanup{}).Select("COALESCE(MAX(id), 0)").Where("node_id = ? AND previous_user_id > 0", nodeID).Scan(&id).Error
 	return id, err
 }
 
 func (r *Repository) SettleMigrations(nodeID, throughID int64, snapshotWarning string) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
 	if throughID == 0 {
 		return nil
 	}
@@ -55,10 +61,16 @@ func (r *Repository) SettleMigrations(nodeID, throughID int64, snapshotWarning s
 }
 
 func (r *Repository) QueueKernelSettlement(row *model.PendingKernelSettlement) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
 	return r.db.Create(row).Error
 }
 
 func (r *Repository) OldestKernelSettlement(nodeID int64) (*model.PendingKernelSettlement, error) {
+	if err := r.ensureReady(); err != nil {
+		return nil, err
+	}
 	var row model.PendingKernelSettlement
 	res := r.db.Where("node_id = ?", nodeID).Order("id ASC").Limit(1).Find(&row)
 	if res.Error != nil || res.RowsAffected == 0 {
@@ -68,5 +80,8 @@ func (r *Repository) OldestKernelSettlement(nodeID int64) (*model.PendingKernelS
 }
 
 func (r *Repository) FinishKernelSettlement(id int64) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
 	return r.db.Delete(&model.PendingKernelSettlement{}, id).Error
 }

@@ -17,6 +17,9 @@ func liveSessions(tx *gorm.DB, now int64) *gorm.DB {
 }
 
 func (r *Repository) CreateBrowserSession(s *model.BrowserSession, oldHash string) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		var user model.User
 		if err := tx.Select("id", "role_id", "status", "password_changed_at").Where("id = ?", s.UserID).Take(&user).Error; err != nil {
@@ -35,7 +38,7 @@ func (r *Repository) CreateBrowserSession(s *model.BrowserSession, oldHash strin
 }
 
 func (r *Repository) BrowserClaims(hash string) (auth.Claims, bool) {
-	if hash == "" {
+	if r.ensureReady() != nil || hash == "" {
 		return auth.Claims{}, false
 	}
 	var row struct {
@@ -54,12 +57,18 @@ func (r *Repository) BrowserClaims(hash string) (auth.Claims, bool) {
 }
 
 func (r *Repository) ListBrowserSessions(userID, version, now int64) ([]model.BrowserSession, error) {
+	if err := r.ensureReady(); err != nil {
+		return nil, err
+	}
 	var devices []model.BrowserSession
 	err := liveSessions(r.db, now).Where("user_id = ? AND version = ?", userID, version).Order("active_at_ms DESC").Find(&devices).Error
 	return devices, err
 }
 
 func (r *Repository) TouchBrowserSession(hash string, now int64) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
 	result := liveSessions(r.db, now).Where("hash = ?", hash).Update("active_at_ms", gorm.Expr("MAX(active_at_ms, ?)", now))
 	if result.Error != nil {
 		return result.Error
@@ -71,6 +80,9 @@ func (r *Repository) TouchBrowserSession(hash string, now int64) error {
 }
 
 func (r *Repository) RevokeBrowserSession(userID int64, hash, device string, all bool) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
 	q := r.db.Where("user_id = ?", userID)
 	if !all {
 		if device != "" {
@@ -83,5 +95,8 @@ func (r *Repository) RevokeBrowserSession(userID int64, hash, device string, all
 }
 
 func (r *Repository) PruneBrowserSessions(now int64) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
 	return r.db.Where("expires_at_ms <= ? OR (role_id = 0 AND active_at_ms <= ?)", now, now-auth.AdminIdle.Milliseconds()).Delete(&model.BrowserSession{}).Error
 }

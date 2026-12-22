@@ -31,8 +31,8 @@ type NftCounterStateInput struct {
 }
 
 func (r *Repository) GetNftCounterStatesByNode(nodeID int64) ([]model.NftCounterState, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var rows []model.NftCounterState
 	err := r.db.Where("node_id = ?", nodeID).
@@ -42,8 +42,8 @@ func (r *Repository) GetNftCounterStatesByNode(nodeID int64) ([]model.NftCounter
 }
 
 func (r *Repository) UpsertNftCounterStates(inputs []NftCounterStateInput, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	if len(inputs) == 0 {
 		return nil
@@ -88,8 +88,8 @@ func upsertNftCounterStatesTx(tx *gorm.DB, inputs []NftCounterStateInput, now in
 // no longer present in a node's applied port set, so re-adding a paused rule
 // within the same table epoch counts from zero without disturbing surviving rules.
 func (r *Repository) ResetRemovedNftCounterStates(nodeID int64, activeForwardIDs []int64, now int64) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	if nodeID <= 0 {
 		return nil

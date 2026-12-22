@@ -20,6 +20,12 @@ func queueForwardCleanupTx(tx, forwardIDs *gorm.DB) error {
 // QueueForwardMigration snapshots the former entry nodes before the caller
 // changes the tunnel and ports in the same transaction.
 func (r *Repository) QueueForwardMigration(f *model.ForwardRecord) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
+	if f == nil {
+		return nil
+	}
 	ids := r.db.Model(&model.Forward{}).Select("id").
 		Where("id = ? AND tunnel_id = ? AND user_id = ?", f.ID, f.TunnelID, f.UserID)
 	return queueForwardAccountingTx(r.db, ids)
@@ -76,18 +82,27 @@ func deleteForwardRowsTx(tx, query *gorm.DB) error {
 }
 
 func (r *Repository) PendingForwardCleanupNodes() ([]int64, error) {
+	if err := r.ensureReady(); err != nil {
+		return nil, err
+	}
 	var ids []int64
 	err := r.db.Model(&model.PendingForwardCleanup{}).Distinct("node_id").Pluck("node_id", &ids).Error
 	return ids, err
 }
 
 func (r *Repository) PendingForwardCleanups(nodeID int64) ([]model.PendingForwardCleanup, error) {
+	if err := r.ensureReady(); err != nil {
+		return nil, err
+	}
 	var rows []model.PendingForwardCleanup
 	err := r.db.Where("node_id = ?", nodeID).Order("id ASC").Limit(200).Find(&rows).Error
 	return rows, err
 }
 
 func (r *Repository) FinishForwardCleanups(nodeID, throughID int64) error {
+	if err := r.ensureReady(); err != nil {
+		return err
+	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		var pending int64
 		if err := tx.Model(&model.PendingForwardCleanup{}).Where("node_id = ? AND id <= ? AND previous_user_id > 0", nodeID, throughID).Count(&pending).Error; err != nil {

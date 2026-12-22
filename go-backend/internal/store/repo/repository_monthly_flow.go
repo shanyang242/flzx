@@ -93,6 +93,9 @@ type FlowResetTargets struct {
 }
 
 func (r *Repository) RollMonthlyFlows(now time.Time) (FlowResetTargets, error) {
+	if err := r.ensureReady(); err != nil {
+		return FlowResetTargets{}, err
+	}
 	var targets FlowResetTargets
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		return targets.rollTx(tx, nil, nil, now)

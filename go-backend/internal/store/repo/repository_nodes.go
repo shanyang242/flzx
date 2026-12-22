@@ -11,8 +11,8 @@ import (
 // ─── Node Queries ────────────────────────────────────────────────────
 
 func (r *Repository) GetNodeBySecret(secret string) (*model.Node, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var n model.Node
 	err := r.db.Where("secret = ?", secret).First(&n).Error
@@ -26,8 +26,8 @@ func (r *Repository) GetNodeBySecret(secret string) (*model.Node, error) {
 }
 
 func (r *Repository) GetNodeByID(id int64) (*model.Node, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var n model.Node
 	err := r.db.Where("id = ?", id).First(&n).Error
@@ -41,8 +41,8 @@ func (r *Repository) GetNodeByID(id int64) (*model.Node, error) {
 }
 
 func (r *Repository) UpdateNodeOnline(nodeID int64, status int, version string) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Model(&model.Node{}).Where("id = ?", nodeID).Updates(map[string]interface{}{
 		"status": status, "version": version, "updated_time": unixMilliNow(),
@@ -50,8 +50,8 @@ func (r *Repository) UpdateNodeOnline(nodeID int64, status int, version string) 
 }
 
 func (r *Repository) UpdateNodeStatus(nodeID int64, status int) error {
-	if r == nil || r.db == nil {
-		return errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return err
 	}
 	return r.db.Model(&model.Node{}).Where("id = ?", nodeID).Updates(map[string]interface{}{
 		"status": status, "updated_time": unixMilliNow(),
@@ -61,8 +61,8 @@ func (r *Repository) UpdateNodeStatus(nodeID int64, status int) error {
 // ─── List Methods (return map[string]interface{}) ────────────────────
 
 func (r *Repository) ListNodes() ([]map[string]interface{}, error) {
-	if r == nil || r.db == nil {
-		return nil, errors.New("repository not initialized")
+	if err := r.ensureReady(); err != nil {
+		return nil, err
 	}
 	var nodes []model.Node
 	if err := r.db.Order("inx ASC, id ASC").Find(&nodes).Error; err != nil {
