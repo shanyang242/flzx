@@ -188,7 +188,6 @@ function App() {
           : "custom";
 
       root.classList.toggle("has-custom-bg", mode === "custom");
-      root.classList.remove("has-theme-bg");
       if (mode === "custom") {
         root.style.setProperty(
           "--custom-bg-image",

@@ -9,16 +9,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
   ChevronRight,
   Clock,
   GitBranch,
   Link2,
-  RefreshCw,
   Server,
   Settings,
 } from "lucide-react";
+
+import {
+  OverviewCard,
+  OverviewHeader,
+  ForwardSummary,
+  MoreLink,
+} from "./overview-parts";
 
 import { useVisiblePolling } from "@/hooks/use-visible-polling";
 import {
@@ -111,92 +115,42 @@ function MetricCell({
 
   return (
     <button
-      className="group flex flex-col justify-between bg-content1 px-4 py-3.5 text-left transition-colors duration-150 hover:bg-default-50/80 active:bg-default-100/60"
+      className="group flex min-w-0 flex-col gap-1 px-2.5 py-3 text-left transition-colors hover:bg-content1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring active:bg-default-100 min-[360px]:px-3.5 sm:gap-1.5 sm:px-5 sm:py-2"
       type="button"
       onClick={onPress}
     >
-      <div className="flex items-center justify-between gap-2">
-        <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-default-500">
-          <span className="text-default-400 transition-colors group-hover:text-foreground">
-            {icon}
-          </span>
-          <span className="truncate">{label}</span>
-        </span>
-        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-default-300 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-foreground" />
-      </div>
+      <span className="flex items-center gap-1 text-xs font-medium text-default-700 sm:gap-2 sm:text-sm">
+        <span className="hidden text-muted-data sm:inline">{icon}</span>
+        {label}
+        <ChevronRight className="ml-auto h-3.5 w-3.5 shrink-0 text-muted-data transition-transform motion-safe:group-hover:translate-x-0.5" />
+      </span>
 
-      <div className="mt-2 flex items-baseline gap-1">
-        <span className="text-2xl font-semibold tabular-nums tracking-tight text-foreground">
+      <span className="flex flex-wrap items-baseline gap-x-1 tabular-nums">
+        <span className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
           {value}
         </span>
         {total !== undefined && (
-          <span className="text-sm font-normal tabular-nums text-default-400">
+          <span className="whitespace-nowrap text-xs text-muted-data sm:text-sm">
             / {total}
           </span>
         )}
-      </div>
+      </span>
 
-      <div className="mt-2 flex items-center justify-between gap-2 text-xs">
+      <span className="flex flex-wrap items-center justify-between gap-x-1 text-xs tabular-nums text-muted-data">
         <span
-          className={`flex min-w-0 items-center gap-1.5 truncate ${
+          className={`flex items-center gap-1 sm:gap-1.5 ${
             footTone === "danger"
-              ? "text-danger"
+              ? "text-danger-700 dark:text-danger-400"
               : footTone === "warning"
-                ? "text-warning-600 dark:text-warning"
-                : "text-default-400"
+                ? "text-warning-700 dark:text-warning"
+                : ""
           }`}
         >
           <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotTone}`} />
-          <span className="truncate">{foot}</span>
+          {foot}
         </span>
-        {footRight && (
-          <span className="shrink-0 tabular-nums text-default-400">
-            {footRight}
-          </span>
-        )}
-      </div>
-    </button>
-  );
-}
-
-function BentoCard({
-  title,
-  badge,
-  action,
-  children,
-  className = "",
-}: {
-  title: string;
-  badge?: React.ReactNode;
-  action?: React.ReactNode;
-  children: React.ReactNode;
-  className?: string;
-}) {
-  return (
-    <section
-      className={`phone-card phone-card-fill overflow-hidden rounded-xl border border-divider/80 bg-content1 shadow-[0_1px_2px_rgba(15,23,42,0.03)] ${className}`}
-    >
-      <div className="flex items-center gap-2 border-b border-divider/70 px-4 py-3">
-        <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-        {badge}
-        {action && <div className="ml-auto">{action}</div>}
-      </div>
-      <div className="p-4">{children}</div>
-    </section>
-  );
-}
-
-function MoreLink({ onPress }: { onPress: () => void }) {
-  const { t } = useI18n();
-
-  return (
-    <button
-      className="flex items-center gap-0.5 text-xs text-default-500 transition-colors hover:text-foreground"
-      type="button"
-      onClick={onPress}
-    >
-      {t("全部")}
-      <ChevronRight className="h-3.5 w-3.5" />
+        {footRight && <span>{footRight}</span>}
+      </span>
     </button>
   );
 }
@@ -206,7 +160,7 @@ const PAGE = "admin-overview";
 /** The admin's overview: health of servers → tunnels → forwards. */
 export function AdminOverview() {
   const navigate = useNavigate();
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const [loading, setLoading] = useState(() => !pageCached(PAGE));
   const [refreshing, setRefreshing] = useState(false);
   const [nodes, setNodes] = useCachedState<NodeApiItem[]>(PAGE, "nodes", []);
@@ -353,88 +307,28 @@ export function AdminOverview() {
     .slice(0, 6);
 
   const shownNodes = [...nodes].sort((a, b) => a.status - b.status).slice(0, 8);
-  const shownForwards = [...forwards]
-    .sort((a, b) => a.status - b.status)
-    .slice(0, 6);
 
   return (
-    <AnimatedPage className="space-y-5 px-4 py-6 lg:px-10 lg:py-8">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="page-title text-xl font-semibold tracking-tight">
-            {t("概览")}
-          </h1>
-          <p className="mt-0.5 text-xs text-default-400">
-            {new Date().toLocaleDateString(locale, {
-              month: "long",
-              day: "numeric",
-              weekday: "long",
-            })}
-            {` · ${t("每 30 秒自动刷新")}`}
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
+    <AnimatedPage className="space-y-4 px-4 py-6 lg:px-10 lg:py-8">
+      <OverviewHeader
+        action={
           <Button
-            className="h-8 gap-1.5 text-xs"
-            isLoading={refreshing}
-            size="sm"
-            variant="flat"
-            onPress={() => void load()}
-          >
-            {!refreshing && <RefreshCw className="h-3.5 w-3.5" />}
-            {t("刷新")}
-          </Button>
-          <Button
-            className="h-8 gap-1.5 text-xs"
+            aria-label={t("设置")}
+            className="h-10 gap-1.5 rounded-lg text-[0.8125rem] max-sm:w-10 max-sm:p-0 sm:h-9"
             size="sm"
             variant="bordered"
             onPress={() => navigate("/config")}
           >
-            <Settings className="h-3.5 w-3.5" />
-            {t("设置")}
+            <Settings className="h-4 w-4" />
+            <span className="hidden sm:inline">{t("设置")}</span>
           </Button>
-        </div>
-      </div>
+        }
+        refreshing={refreshing}
+        onRefresh={() => void load()}
+      />
 
-      {/* Health Status Banner */}
-      {groups.length === 0 ? (
-        <div className="phone-card phone-card-fill flex flex-wrap items-center justify-between gap-3 rounded-xl border border-divider/80 bg-content1 px-4 py-2.5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <CheckCircle2 className="h-4 w-4 shrink-0 text-success" />
-            <span className="text-sm font-medium text-foreground">
-              {t("一切正常")}
-            </span>
-            <span className="hidden text-xs text-default-400 sm:inline">
-              {t("所有服务器、隧道和转发规则状态均健康")}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-1 text-xs">
-            <button
-              className="rounded-md px-2.5 py-1 text-default-600 transition-colors hover:bg-default-100 hover:text-foreground"
-              type="button"
-              onClick={() => navigate("/node")}
-            >
-              {t("服务器")}
-            </button>
-            <button
-              className="rounded-md px-2.5 py-1 text-default-600 transition-colors hover:bg-default-100 hover:text-foreground"
-              type="button"
-              onClick={() => navigate("/tunnel")}
-            >
-              {t("隧道")}
-            </button>
-            <button
-              className="rounded-md px-2.5 py-1 text-default-600 transition-colors hover:bg-default-100 hover:text-foreground"
-              type="button"
-              onClick={() => navigate("/forward")}
-            >
-              {t("转发")}
-            </button>
-          </div>
-        </div>
-      ) : (
-        <section className="phone-card phone-card-fill overflow-hidden rounded-xl border border-warning-200 bg-content1 shadow-[0_1px_2px_rgba(15,23,42,0.03)] dark:border-warning-900/50">
+      {groups.length > 0 && (
+        <section className="phone-card phone-card-fill overflow-hidden rounded-xl border border-warning-200 bg-content1 dark:border-warning-900/50">
           <div className="flex items-center gap-2 border-b border-divider/80 bg-warning-50/70 px-4 py-2.5 dark:bg-warning-950/25">
             <AlertTriangle className="h-4 w-4 shrink-0 text-warning-600 dark:text-warning" />
             <h2 className="text-sm font-semibold text-foreground">
@@ -465,7 +359,7 @@ export function AdminOverview() {
                     <span className="block text-sm font-medium text-foreground">
                       {t(meta.labelKey, { count: g.items.length })}
                     </span>
-                    <span className="block truncate text-xs text-default-400">
+                    <span className="block truncate text-xs text-muted-data">
                       {names.join("、")}
                       {g.items.length > names.length &&
                         ` ${t("等 {count} 个", { count: g.items.length })}`}
@@ -480,18 +374,20 @@ export function AdminOverview() {
       )}
 
       {/* Unified Horizontal Metric Bar */}
-      <div className="phone-card phone-card-fill grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-divider/80 bg-divider/70 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:grid-cols-3">
+      <div className="phone-card phone-card-fill grid grid-cols-3 divide-x divide-border overflow-hidden rounded-xl">
         <MetricCell
           foot={
             nodes.length === 0
-              ? t("还没有服务器")
+              ? t("暂无服务器")
               : online === nodes.length
-                ? t("全部在线")
+                ? t("100% 在线")
                 : t("{count} 个离线", { count: nodes.length - online })
           }
           footRight={
-            nodes.length
-              ? `${Math.round((online / nodes.length) * 100)}%`
+            online < nodes.length
+              ? t("{rate}% 在线", {
+                  rate: Math.round((online / nodes.length) * 100),
+                })
               : undefined
           }
           footTone={
@@ -502,13 +398,13 @@ export function AdminOverview() {
                 : undefined
           }
           icon={<Server className="h-3.5 w-3.5" />}
-          label={t("服务器在线")}
+          label={t("服务器")}
           total={nodes.length}
           value={online}
           onPress={() => navigate("/node")}
         />
         <MetricCell
-          foot={tunnels.length === 0 ? t("还没有隧道") : t("全部运行中")}
+          foot={tunnels.length === 0 ? t("暂无隧道") : t("全部运行中")}
           footTone={tunnels.length > 0 ? "success" : undefined}
           icon={<GitBranch className="h-3.5 w-3.5" />}
           label={t("隧道")}
@@ -518,7 +414,7 @@ export function AdminOverview() {
         <MetricCell
           foot={
             forwards.length === 0
-              ? t("还没有转发规则")
+              ? t("暂无规则")
               : pausedForwards === 0
                 ? t("全部正常")
                 : t("{count} 条已暂停", { count: pausedForwards })
@@ -543,21 +439,21 @@ export function AdminOverview() {
         {/* Left Main Column */}
         <div className="space-y-4 lg:col-span-7">
           {/* Servers Mini Grid */}
-          <BentoCard
+          <OverviewCard
             action={<MoreLink onPress={() => navigate("/node")} />}
             badge={
-              <span className="text-xs tabular-nums text-default-400">
+              <span className="text-xs tabular-nums text-muted-data">
                 {online}/{nodes.length}
               </span>
             }
             title={t("服务器")}
           >
             {nodes.length === 0 ? (
-              <p className="py-4 text-center text-xs text-default-400">
+              <p className="py-4 text-center text-sm text-muted-data">
                 {t("还没有服务器")}
               </p>
             ) : (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
                 {shownNodes.map((n) => {
                   const upStatus = n.status === 1;
                   const ip = String(n.serverIpV4 || n.serverIp || "");
@@ -566,139 +462,88 @@ export function AdminOverview() {
                   return (
                     <div
                       key={n.id}
-                      className="group flex cursor-pointer flex-col justify-between gap-2 rounded-lg border border-divider/80 bg-default-50/50 p-3 text-left transition-colors hover:border-default-400 hover:bg-default-50 dark:bg-default-100/20"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => navigate("/node")}
-                      onKeyDown={(e) => {
-                        if (e.target !== e.currentTarget) return;
-                        if (e.key === "Enter" || e.key === " ") {
-                          e.preventDefault();
-                          navigate("/node");
-                        }
-                      }}
+                      className="flex items-center gap-1 border-t border-divider/80"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className={`h-2 w-2 shrink-0 rounded-full ${
-                              upStatus
-                                ? "bg-success ring-[3px] ring-success/20"
-                                : "bg-danger ring-[3px] ring-danger/20"
-                            }`}
-                          />
-                          <span className="truncate text-sm font-medium text-foreground">
-                            {n.name}
-                          </span>
-                        </div>
+                      <button
+                        className="flex min-w-0 flex-1 items-start gap-2 rounded-md py-2.5 text-left transition-colors hover:bg-default-50"
+                        title={`${n.name} · ${ip || "-"}`}
+                        type="button"
+                        onClick={() => navigate("/node")}
+                      >
                         <span
-                          className={`shrink-0 font-mono text-xs tabular-nums ${
-                            upStatus ? "text-success" : "text-danger"
+                          className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${
+                            upStatus ? "bg-success" : "bg-danger"
                           }`}
-                        >
-                          {upStatus ? t("在线") : t("离线")}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 text-xs text-default-400">
-                        <span className="truncate font-mono">{ip || "-"}</span>
-                        <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                          {tunCount > 0 && (
-                            <button
-                              className="rounded bg-content1 px-1.5 py-0.5 text-[11px] text-default-600 transition-colors hover:bg-default-200 hover:text-foreground"
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                navigate("/tunnel", {
-                                  state: { query: n.name },
-                                });
-                              }}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-2 text-sm font-medium">
+                            <span className="truncate">{n.name}</span>
+                            <span
+                              className={
+                                upStatus
+                                  ? "sr-only"
+                                  : "shrink-0 text-xs text-danger-700 dark:text-danger-400"
+                              }
                             >
-                              {t("{count} 隧道", { count: tunCount })}
-                            </button>
-                          )}
-                        </div>
-                      </div>
+                              {upStatus ? t("在线") : t("离线")}
+                            </span>
+                          </span>
+                          <span className="mt-0.5 block truncate font-mono text-xs text-muted-data">
+                            {ip || "-"}
+                          </span>
+                        </span>
+                      </button>
+                      {tunCount > 0 && (
+                        <button
+                          aria-label={t("{name} 的 {count} 条隧道", {
+                            name: n.name,
+                            count: tunCount,
+                          })}
+                          className="flex min-h-10 shrink-0 items-center gap-0.5 rounded-md px-1 text-xs tabular-nums text-muted-data transition-colors hover:bg-default-100 hover:text-foreground"
+                          type="button"
+                          onClick={() =>
+                            navigate("/tunnel", { state: { query: n.name } })
+                          }
+                        >
+                          {t("{count} 隧道", { count: tunCount })}
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   );
                 })}
               </div>
             )}
-          </BentoCard>
+          </OverviewCard>
 
           {/* Forwards Snapshot */}
-          <BentoCard
-            action={<MoreLink onPress={() => navigate("/forward")} />}
-            badge={
-              forwards.length > 0 && (
-                <span className="text-xs tabular-nums text-default-400">
-                  {activeForwards.length}/{forwards.length}
-                </span>
-              )
-            }
+          <ForwardSummary
+            activeCount={activeForwards.length}
+            forwards={forwards}
             title={t("转发规则")}
-          >
-            {shownForwards.length === 0 ? (
-              <p className="py-4 text-center text-xs text-default-400">
-                {t("还没有转发规则")}
-              </p>
-            ) : (
-              <div className="divide-y divide-divider/80">
-                {shownForwards.map((f) => {
-                  const ok = f.status === 1;
-                  const total = (f.inFlow ?? 0) + (f.outFlow ?? 0);
-
-                  return (
-                    <button
-                      key={f.id}
-                      className="flex w-full items-center gap-2.5 py-2.5 text-left text-xs transition-colors first:pt-0 last:pb-0 hover:text-foreground"
-                      type="button"
-                      onClick={() => navigate("/forward")}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          ok ? "bg-success" : "bg-warning"
-                        }`}
-                      />
-                      <span className="min-w-0 max-w-[35%] truncate font-medium text-foreground">
-                        {f.name}
-                      </span>
-                      <ArrowRight className="h-3 w-3 shrink-0 text-default-400" />
-                      <span className="min-w-0 flex-1 truncate font-mono text-default-500">
-                        {f.remoteAddr || f.tunnelName || "-"}
-                      </span>
-                      <span className="shrink-0 font-mono tabular-nums text-default-400">
-                        {!ok
-                          ? t("已暂停")
-                          : total > 0
-                            ? formatTraffic(total)
-                            : "—"}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </BentoCard>
+          />
         </div>
 
         {/* Right Side Column */}
         <div className="space-y-4 lg:col-span-5">
           {/* Traffic Summary + 24h Chart + Top Forwards */}
-          <BentoCard
+          <OverviewCard
             action={<MoreLink onPress={() => navigate("/forward")} />}
             title={t("流量统计")}
           >
-            <div className="mb-3.5 rounded-lg bg-default-50 px-3 py-2.5 dark:bg-default-100/30">
-              <div className="text-[11px] text-default-400">
-                {t("转发累计流量")}
-              </div>
-              <div className="mt-0.5 flex items-baseline justify-between gap-2">
-                <div className="text-base font-semibold tabular-nums text-foreground">
+            <div className="mb-4 border-t border-divider/80 pt-3">
+              <div className="text-xs text-muted-data">{t("转发累计流量")}</div>
+              <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 tabular-nums">
+                <div className="text-xl font-semibold tracking-tight text-foreground">
                   {formatTraffic(forwardIn + forwardOut)}
                 </div>
-                <div className="truncate text-[11px] tabular-nums text-default-400">
-                  ↑ {formatTraffic(forwardIn)} · ↓ {formatTraffic(forwardOut)}
+                <div className="flex flex-wrap gap-x-3 text-xs text-muted-data">
+                  <span className="whitespace-nowrap">
+                    ↑ {formatTraffic(forwardIn)}
+                  </span>
+                  <span className="whitespace-nowrap">
+                    ↓ {formatTraffic(forwardOut)}
+                  </span>
                 </div>
               </div>
             </div>
@@ -708,37 +553,38 @@ export function AdminOverview() {
             </div>
 
             {topForwards.length === 0 ? (
-              <p className="py-3 text-center text-xs text-default-400">
+              <p className="py-3 text-center text-sm text-muted-data">
                 {t("还没有转发流量数据")}
               </p>
             ) : (
-              <div className="space-y-3">
+              <div className="-my-1.5">
                 {topForwards.map((f) => {
                   const total = (f.inFlow ?? 0) + (f.outFlow ?? 0);
 
                   return (
                     <button
                       key={f.id}
-                      className="block w-full text-left transition-opacity hover:opacity-80"
+                      className="group block w-full py-1.5 text-left"
+                      title={f.name}
                       type="button"
                       onClick={() => navigate("/forward")}
                     >
-                      <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center justify-between gap-2 text-[13px]">
                         <span className="min-w-0 truncate font-medium text-foreground">
                           {f.name}
                           {f.tunnelName && (
-                            <span className="ml-1.5 font-normal text-default-400">
+                            <span className="ml-1.5 text-xs font-normal text-muted-data">
                               {f.tunnelName}
                             </span>
                           )}
                         </span>
-                        <span className="shrink-0 tabular-nums text-default-500">
+                        <span className="shrink-0 tabular-nums text-default-700">
                           {formatTraffic(total)}
                         </span>
                       </div>
-                      <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-default-100">
+                      <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-default-100">
                         <div
-                          className="h-full rounded-full bg-foreground/80"
+                          className="h-full rounded-full bg-foreground/60 transition-colors group-hover:bg-foreground group-focus-visible:bg-foreground"
                           style={{
                             width: `${Math.max(4, (total / topMax) * 100)}%`,
                           }}
@@ -749,13 +595,13 @@ export function AdminOverview() {
                 })}
               </div>
             )}
-          </BentoCard>
+          </OverviewCard>
 
           {/* Expiring Soon */}
           {expiring.length > 0 && (
-            <BentoCard
+            <OverviewCard
               badge={
-                <span className="inline-flex items-center gap-1 text-xs tabular-nums text-default-400">
+                <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-data">
                   <Clock className="h-3 w-3" />
                   {expiring.length}
                 </span>
@@ -769,23 +615,23 @@ export function AdminOverview() {
                   return (
                     <button
                       key={e.key}
-                      className="flex w-full items-center gap-2.5 py-2.5 text-left text-xs transition-colors first:pt-0 last:pb-0 hover:text-foreground"
+                      className="flex w-full items-center gap-2.5 py-2.5 text-left text-[13px] transition-colors hover:bg-default-50"
                       type="button"
                       onClick={() => navigate(e.path)}
                     >
                       <span className="min-w-0 flex-1 truncate font-medium text-foreground">
                         {e.name}
                       </span>
-                      <span className="shrink-0 rounded bg-default-100 px-1.5 py-0.5 text-[11px] text-default-500">
+                      <span className="shrink-0 rounded bg-default-100 px-1.5 py-0.5 text-xs text-default-600">
                         {e.kind}
                       </span>
                       <span
-                        className={`w-16 shrink-0 text-right tabular-nums ${
+                        className={`shrink-0 text-right tabular-nums ${
                           days <= 0
-                            ? "font-medium text-danger"
+                            ? "font-medium text-danger-700 dark:text-danger-400"
                             : days <= 3
-                              ? "font-medium text-warning-600 dark:text-warning"
-                              : "text-default-500"
+                              ? "font-medium text-warning-700 dark:text-warning"
+                              : "text-muted-data"
                         }`}
                       >
                         {daysLeft(e.at)}
@@ -794,7 +640,7 @@ export function AdminOverview() {
                   );
                 })}
               </div>
-            </BentoCard>
+            </OverviewCard>
           )}
         </div>
       </div>

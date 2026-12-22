@@ -7,14 +7,14 @@ import toast from "react-hot-toast";
 import {
   Activity,
   AlertTriangle,
-  ArrowRight,
   CalendarClock,
   ChevronRight,
   Gauge,
   GitBranch,
   Link2,
-  RefreshCw,
 } from "lucide-react";
+
+import { OverviewCard, OverviewHeader, ForwardSummary } from "./overview-parts";
 
 import { getForwardList, getUserPackage } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
@@ -77,29 +77,6 @@ function formatResetDay(day: number): string {
   if (!day || day <= 0) return translateStatic("不自动重置");
 
   return translateStatic("每月 {day} 日重置", { day });
-}
-
-function BentoCard({
-  title,
-  badge,
-  action,
-  children,
-}: {
-  title: string;
-  badge?: React.ReactNode;
-  action?: React.ReactNode;
-  children: React.ReactNode;
-}) {
-  return (
-    <section className="phone-card phone-card-fill overflow-hidden rounded-xl border border-divider/80 bg-content1 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-      <div className="flex items-center gap-2 border-b border-divider/70 px-4 py-3">
-        <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-        {badge}
-        {action && <div className="ml-auto">{action}</div>}
-      </div>
-      <div className="p-4">{children}</div>
-    </section>
-  );
 }
 
 /** Normal user overview: package quota, 24h traffic chart, tunnels, and forwards. */
@@ -259,57 +236,25 @@ export function UserOverview() {
     }
   }
 
-  const shownForwards = [...forwards]
-    .sort((a, b) => a.status - b.status)
-    .slice(0, 6);
-
   return (
-    <AnimatedPage className="space-y-5 px-4 py-6 lg:px-10 lg:py-8">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="page-title text-xl font-semibold tracking-tight">
-              {t("概览")}
-            </h1>
-            {userInfo?.name && (
-              <span className="rounded-md bg-default-100 px-2 py-0.5 text-xs font-medium text-default-600">
-                {userInfo.name}
-              </span>
-            )}
-          </div>
-          <p className="mt-0.5 text-xs text-default-400">
-            {new Date().toLocaleDateString(locale, {
-              month: "long",
-              day: "numeric",
-              weekday: "long",
-            })}
-            {` · ${t("每 30 秒自动刷新")}`}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
+    <AnimatedPage className="space-y-4 px-4 py-6 lg:px-10 lg:py-8">
+      <OverviewHeader
+        action={
           <Button
-            className="h-8 gap-1.5 text-xs"
-            isLoading={refreshing}
-            size="sm"
-            variant="flat"
-            onPress={() => void load()}
-          >
-            {!refreshing && <RefreshCw className="h-3.5 w-3.5" />}
-            {t("刷新")}
-          </Button>
-          <Button
-            className="h-8 gap-1.5 text-xs"
+            aria-label={t("管理转发")}
+            className="h-10 gap-1.5 rounded-lg text-[0.8125rem] max-[360px]:w-10 max-[360px]:p-0 sm:h-9"
             size="sm"
             variant="bordered"
             onPress={() => navigate("/forward")}
           >
-            <Link2 className="h-3.5 w-3.5" />
-            {t("管理转发")}
+            <Link2 className="h-4 w-4" />
+            <span className="hidden min-[360px]:inline">{t("管理转发")}</span>
           </Button>
-        </div>
-      </div>
+        }
+        refreshing={refreshing}
+        username={userInfo?.name}
+        onRefresh={() => void load()}
+      />
 
       {/* Account Alert Banner */}
       {alerts.length > 0 && (
@@ -328,23 +273,23 @@ export function UserOverview() {
       )}
 
       {/* Package KPI Bar */}
-      <div className="phone-card phone-card-fill grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-divider/80 bg-divider/70 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:grid-cols-2 lg:grid-cols-4">
+      <div className="phone-card grid grid-cols-2 gap-px overflow-hidden rounded-xl bg-divider lg:grid-cols-4">
         {/* Traffic Quota */}
-        <div className="flex flex-col justify-between bg-content1 px-4 py-3.5">
+        <div className="flex min-w-0 flex-col justify-between bg-content1 px-3 py-3 sm:px-4 sm:py-3.5">
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-default-500">
             <span className="flex items-center gap-1.5">
-              <Gauge className="h-3.5 w-3.5 text-default-400" />
+              <Gauge className="h-3.5 w-3.5 text-muted-data" />
               {t("套餐流量")}
             </span>
             {!unlimitedFlow && (
-              <span className="tabular-nums text-default-400">{flowPct}%</span>
+              <span className="tabular-nums text-muted-data">{flowPct}%</span>
             )}
           </div>
-          <div className="mt-2 flex items-baseline gap-1.5">
-            <span className="text-xl font-semibold tabular-nums tracking-tight text-foreground">
+          <div className="mt-2 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+            <span className="text-lg font-semibold tabular-nums tracking-tight text-foreground sm:text-xl">
               {formatTrafficCompact(usedFlow)}
             </span>
-            <span className="text-xs tabular-nums text-default-400">
+            <span className="text-xs tabular-nums text-muted-data">
               / {unlimitedFlow ? t("无限制") : formatTrafficCompact(limitBytes)}
             </span>
           </div>
@@ -365,7 +310,7 @@ export function UserOverview() {
                 />
               </div>
             )}
-            <div className="text-xs text-default-400">
+            <div className="text-xs text-muted-data">
               {formatResetDay(userInfo?.flowResetTime ?? 0)}
             </div>
           </div>
@@ -373,22 +318,22 @@ export function UserOverview() {
 
         {/* Forward Quota */}
         <button
-          className="group flex flex-col justify-between bg-content1 px-4 py-3.5 text-left transition-colors hover:bg-default-50/80"
+          className="group flex min-w-0 flex-col justify-between bg-content1 px-3 py-3 sm:px-4 sm:py-3.5 text-left transition-colors hover:bg-default-50/80"
           type="button"
           onClick={() => navigate("/forward")}
         >
           <div className="flex items-center justify-between gap-2 text-xs font-medium text-default-500">
             <span className="flex items-center gap-1.5">
-              <Link2 className="h-3.5 w-3.5 text-default-400 group-hover:text-foreground" />
+              <Link2 className="h-3.5 w-3.5 text-muted-data group-hover:text-foreground" />
               {t("转发规则")}
             </span>
             <ChevronRight className="h-3.5 w-3.5 text-default-300 transition-transform group-hover:translate-x-0.5 group-hover:text-foreground" />
           </div>
-          <div className="mt-2 flex items-baseline gap-1.5">
-            <span className="text-xl font-semibold tabular-nums tracking-tight text-foreground">
+          <div className="mt-2 flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+            <span className="text-lg font-semibold tabular-nums tracking-tight text-foreground sm:text-xl">
               {forwardCount}
             </span>
-            <span className="text-xs tabular-nums text-default-400">
+            <span className="text-xs tabular-nums text-muted-data">
               / {unlimitedForwards ? t("无限制") : forwardQuota}
             </span>
           </div>
@@ -405,7 +350,7 @@ export function UserOverview() {
                 />
               </div>
             )}
-            <div className="text-xs text-default-400">
+            <div className="text-xs text-muted-data">
               {forwards.length === 0
                 ? t("还没有转发规则")
                 : pausedForwards > 0
@@ -416,15 +361,15 @@ export function UserOverview() {
         </button>
 
         {/* 24h Traffic */}
-        <div className="flex flex-col justify-between bg-content1 px-4 py-3.5">
+        <div className="flex min-w-0 flex-col justify-between bg-content1 px-3 py-3 sm:px-4 sm:py-3.5">
           <div className="flex items-center gap-1.5 text-xs font-medium text-default-500">
-            <Activity className="h-3.5 w-3.5 text-default-400" />
+            <Activity className="h-3.5 w-3.5 text-muted-data" />
             {t("近 24 小时")}
           </div>
-          <div className="mt-2 text-xl font-semibold tabular-nums tracking-tight text-foreground">
+          <div className="mt-2 text-lg font-semibold tabular-nums tracking-tight text-foreground sm:text-xl">
             {formatTrafficCompact(total24h)}
           </div>
-          <div className="mt-2 truncate text-xs tabular-nums text-default-400">
+          <div className="mt-2 text-xs tabular-nums text-muted-data">
             {peak24hFlow > 0
               ? `${t("峰值")} ${formatTrafficCompact(peak24hFlow)}${peak24hLabel ? ` (${peak24hLabel})` : ""}`
               : t("近 24 小时暂无流量记录")}
@@ -432,12 +377,12 @@ export function UserOverview() {
         </div>
 
         {/* Expiry */}
-        <div className="flex flex-col justify-between bg-content1 px-4 py-3.5">
+        <div className="flex min-w-0 flex-col justify-between bg-content1 px-3 py-3 sm:px-4 sm:py-3.5">
           <div className="flex items-center gap-1.5 text-xs font-medium text-default-500">
-            <CalendarClock className="h-3.5 w-3.5 text-default-400" />
+            <CalendarClock className="h-3.5 w-3.5 text-muted-data" />
             {t("套餐有效期")}
           </div>
-          <div className="mt-2 text-xl font-semibold tabular-nums tracking-tight text-foreground">
+          <div className="mt-2 text-lg font-semibold tabular-nums tracking-tight text-foreground sm:text-xl">
             {expiry.value}
           </div>
           <div className="mt-2 flex items-center gap-1.5 text-xs">
@@ -450,7 +395,7 @@ export function UserOverview() {
                     : "bg-success"
               }`}
             />
-            <span className="truncate text-default-400">{expiry.foot}</span>
+            <span className="truncate text-muted-data">{expiry.foot}</span>
           </div>
         </div>
       </div>
@@ -458,78 +403,21 @@ export function UserOverview() {
       {/* Main 2-Column Bento */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
         <div className="space-y-4 lg:col-span-7">
-          <BentoCard title={t("24 小时流量统计")}>
+          <OverviewCard title={t("24 小时流量统计")}>
             <HourlyFlowChart flows={statisticsFlows} height={144} />
-          </BentoCard>
+          </OverviewCard>
 
-          <BentoCard
-            action={
-              <button
-                className="flex items-center gap-0.5 text-xs text-default-500 transition-colors hover:text-foreground"
-                type="button"
-                onClick={() => navigate("/forward")}
-              >
-                {t("全部")}
-                <ChevronRight className="h-3.5 w-3.5" />
-              </button>
-            }
-            badge={
-              forwards.length > 0 && (
-                <span className="text-xs tabular-nums text-default-400">
-                  {activeForwards.length}/{forwards.length}
-                </span>
-              )
-            }
+          <ForwardSummary
+            activeCount={activeForwards.length}
+            forwards={forwards}
             title={t("我的转发")}
-          >
-            {shownForwards.length === 0 ? (
-              <p className="py-4 text-center text-xs text-default-400">
-                {t("还没有转发规则")}
-              </p>
-            ) : (
-              <div className="divide-y divide-divider/80">
-                {shownForwards.map((f) => {
-                  const ok = f.status === 1;
-                  const total = (f.inFlow ?? 0) + (f.outFlow ?? 0);
-
-                  return (
-                    <button
-                      key={f.id}
-                      className="flex w-full items-center gap-2.5 py-2.5 text-left text-xs transition-colors first:pt-0 last:pb-0 hover:text-foreground"
-                      type="button"
-                      onClick={() => navigate("/forward")}
-                    >
-                      <span
-                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                          ok ? "bg-success" : "bg-warning"
-                        }`}
-                      />
-                      <span className="min-w-0 max-w-[35%] truncate font-medium text-foreground">
-                        {f.name}
-                      </span>
-                      <ArrowRight className="h-3 w-3 shrink-0 text-default-400" />
-                      <span className="min-w-0 flex-1 truncate font-mono text-default-500">
-                        {f.remoteAddr || f.tunnelName || "-"}
-                      </span>
-                      <span className="shrink-0 font-mono tabular-nums text-default-400">
-                        {!ok
-                          ? t("已暂停")
-                          : total > 0
-                            ? formatTraffic(total)
-                            : "—"}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </BentoCard>
+          />
         </div>
 
         <div className="space-y-4 lg:col-span-5">
-          <BentoCard
+          <OverviewCard
             badge={
-              <span className="text-xs tabular-nums text-default-400">
+              <span className="text-xs tabular-nums text-muted-data">
                 {tunnelPermissions.length > 0
                   ? tunnelPermissions.length
                   : tunnels.length}
@@ -573,17 +461,17 @@ export function UserOverview() {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
-                          <GitBranch className="h-3.5 w-3.5 shrink-0 text-default-400" />
+                          <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-data" />
                           <span className="truncate">{perm.tunnelName}</span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
-                          <span className="rounded bg-content1 px-1.5 py-0.5 text-[10px] text-default-500">
+                          <span className="rounded bg-content1 px-1.5 py-0.5 text-xs text-default-500">
                             {perm.tunnelFlow === 2 ? t("双向") : t("单向")}
                           </span>
                           {(perm.status === 0 ||
                             perm.expired ||
                             perm.overQuota) && (
-                            <span className="rounded bg-danger/10 px-1.5 py-0.5 text-[10px] font-medium text-danger">
+                            <span className="rounded bg-danger/10 px-1.5 py-0.5 text-xs font-medium text-danger">
                               {perm.status === 0
                                 ? t("已停用")
                                 : perm.expired
@@ -595,7 +483,7 @@ export function UserOverview() {
                       </div>
 
                       <div className="space-y-1">
-                        <div className="flex items-center justify-between text-[11px] tabular-nums text-default-500">
+                        <div className="flex items-center justify-between text-xs tabular-nums text-default-500">
                           <span>
                             {formatTrafficCompact(permUsed)} /{" "}
                             {permLimitBytes > 0
@@ -626,7 +514,7 @@ export function UserOverview() {
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-default-400">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-data">
                         <span>
                           {ports
                             ? `${t("端口")} ${ports}`
@@ -639,7 +527,7 @@ export function UserOverview() {
                 })}
               </div>
             ) : tunnels.length === 0 ? (
-              <p className="py-4 text-center text-xs text-default-400">
+              <p className="py-4 text-center text-xs text-muted-data">
                 {t("暂未分配可用隧道")}
               </p>
             ) : (
@@ -659,16 +547,16 @@ export function UserOverview() {
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                          <GitBranch className="h-3.5 w-3.5 shrink-0 text-default-400" />
+                          <GitBranch className="h-3.5 w-3.5 shrink-0 text-muted-data" />
                           <span className="truncate">{label}</span>
                         </div>
                         {ports && (
-                          <div className="mt-0.5 font-mono text-[11px] tabular-nums text-default-400">
+                          <div className="mt-0.5 font-mono text-xs tabular-nums text-muted-data">
                             {t("端口")} {ports}
                           </div>
                         )}
                       </div>
-                      <span className="shrink-0 rounded bg-content1 px-1.5 py-0.5 text-[11px] tabular-nums text-default-500">
+                      <span className="shrink-0 rounded bg-content1 px-1.5 py-0.5 text-xs tabular-nums text-default-500">
                         {t("{count} 条转发", { count: usedCount })}
                       </span>
                     </button>
@@ -676,12 +564,12 @@ export function UserOverview() {
                 })}
               </div>
             )}
-          </BentoCard>
+          </OverviewCard>
 
-          <BentoCard title={t("套餐详情")}>
+          <OverviewCard title={t("套餐详情")}>
             <dl className="divide-y divide-divider/70 text-xs">
               <div className="flex items-center justify-between gap-3 py-2 first:pt-0">
-                <dt className="text-default-400">{t("账号状态")}</dt>
+                <dt className="text-muted-data">{t("账号状态")}</dt>
                 <dd className="font-medium text-foreground">
                   {userInfo?.status === 0
                     ? t("已停用")
@@ -693,23 +581,23 @@ export function UserOverview() {
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-3 py-2">
-                <dt className="text-default-400">{t("入站 / 出站")}</dt>
+                <dt className="text-muted-data">{t("入站 / 出站")}</dt>
                 <dd className="font-mono tabular-nums text-foreground">
                   {formatTraffic(inFlow)} / {formatTraffic(outFlow)}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-3 py-2">
-                <dt className="text-default-400">{t("流量重置周期")}</dt>
+                <dt className="text-muted-data">{t("流量重置周期")}</dt>
                 <dd className="text-foreground">
                   {formatResetDay(userInfo?.flowResetTime ?? 0)}
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-3 py-2 last:pb-0">
-                <dt className="text-default-400">{t("到期时间")}</dt>
+                <dt className="text-muted-data">{t("到期时间")}</dt>
                 <dd className="tabular-nums text-foreground">{expiry.foot}</dd>
               </div>
             </dl>
-          </BentoCard>
+          </OverviewCard>
         </div>
       </div>
     </AnimatedPage>

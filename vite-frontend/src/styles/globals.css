@@ -24,6 +24,7 @@
 
   --content1: #ffffff;
   --divider: #ededed;
+  --muted-data: #626973;
 
   --default-50: #fafafa;
   --default-100: #f5f5f5;
@@ -113,6 +114,7 @@
 
   --content1: #181a1e;
   --divider: #25282e;
+  --muted-data: #a3abb9;
 
   --default-50: #1d2025;
   --default-100: #25282f;
@@ -393,23 +395,6 @@ body {
   pointer-events: none;
 }
 
-.dark .bg-mesh-gradient {
-  background-color: var(--background);
-}
-
-:root.has-theme-bg .bg-mesh-gradient {
-  background-image: none !important;
-  background-color: var(--background) !important;
-}
-
-:root.dark.has-theme-bg .bg-mesh-gradient {
-  background-color: var(--background) !important;
-}
-
-:root.has-theme-bg .bg-mesh-gradient::before {
-  background-image: none !important;
-}
-
 :root.has-custom-bg .bg-mesh-gradient {
   background-image: none !important;
   background-color: var(--custom-bg-color, transparent) !important;
@@ -422,10 +407,16 @@ body {
   background-repeat: no-repeat !important;
 }
 
+/* The navigation and workspace share type sizes across all overview pages. */
+.desktop-shell .page-title {
+  font-size: 1.5rem;
+  line-height: 2rem;
+}
+
 /* Subtle neutral desktop canvas tint in light mode so white cards separate cleanly */
 @media (min-width: 768px) {
-  :root:not(.dark):not(.has-custom-bg):not(.has-theme-bg) .admin-canvas {
-    background-color: #f8f9fb;
+  :root:not(.dark):not(.has-custom-bg) .admin-canvas {
+    background-color: #f6f7f9;
   }
 }
 
@@ -457,8 +448,8 @@ body {
 }
 
 .h5-shell .page-title {
-  font-size: 1.75rem;
-  line-height: 2.25rem;
+  font-size: 1.625rem;
+  line-height: 2rem;
   font-weight: 700;
 }
 
@@ -466,8 +457,7 @@ body {
    anything else between rows, starts a new group. */
 .h5-shell .list-row {
   background-color: var(--content1);
-  padding-left: 1rem;
-  padding-right: 1rem;
+  padding-inline: 0.75rem;
   border-color: var(--divider);
   -webkit-tap-highlight-color: transparent;
 }
@@ -507,6 +497,11 @@ body {
   border-bottom-color: transparent;
 }
 
+/* Each sortable item is the only child of its wrapper. */
+.list-row-wrap:not(:last-child) > .list-row {
+  border-bottom-width: 1px;
+}
+
 .h5-shell .list-row:is(button, [role="button"]):active,
 .h5-shell .list-row[data-selected="true"] {
   background-color: var(--default-200);
@@ -519,14 +514,18 @@ body {
 
 .h5-shell .list-group-title {
   border-bottom-color: transparent;
-  padding-left: 1rem;
-  padding-bottom: 0.5rem;
+  padding-inline: 0.75rem;
+  padding-bottom: 0.25rem;
 }
 
 /* A block that is one white rounded card (stat grids, empty states). */
 .h5-shell .phone-card {
   border-color: transparent;
   border-radius: 1rem;
+}
+
+/* Table views need to keep their own horizontal scroll area. */
+.h5-shell .phone-card:not(.overflow-x-auto) {
   overflow: hidden;
 }
 
@@ -622,9 +621,13 @@ body {
 
 .h5-shell .page-search {
   height: 2.5rem;
-  border-color: transparent;
+  border-color: var(--divider);
   border-radius: 0.75rem;
   background-color: var(--content1);
+}
+
+.h5-shell .page-search:focus-within {
+  border-color: var(--muted-data);
 }
 
 .dark .h5-shell .page-search {
@@ -709,7 +712,7 @@ body {
   right: 0;
   top: 0;
   border-radius: 0.5rem;
-  background-color: var(--default-200);
+  background-color: var(--default-100);
   pointer-events: none;
   z-index: 0;
 }

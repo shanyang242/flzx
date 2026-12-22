@@ -354,13 +354,7 @@ export default function ForwardPage({
 
   return (
     <ForwardPageShell embedded={embedded}>
-      {!embedded && (
-        <PageHeader
-          description={tr("把入口端口收到的流量经隧道转发到目标地址")}
-          primary={addAction}
-          title={tr("转发规则")}
-        />
-      )}
+      {!embedded && <PageHeader primary={addAction} title={tr("转发规则")} />}
 
       {!isAdmin && userQuota && (
         <ForwardQuotaBanner
@@ -432,7 +426,7 @@ export default function ForwardPage({
           onSearch={(name) => setSearchParams((prev) => ({ ...prev, name }))}
         >
           <Button
-            className="shrink-0"
+            className="h-9 shrink-0 rounded-lg text-[0.8125rem]"
             color={filterCount > 0 ? "primary" : "default"}
             size="sm"
             variant="flat"

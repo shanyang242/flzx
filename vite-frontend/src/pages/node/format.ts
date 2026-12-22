@@ -1,11 +1,18 @@
 import { formatTraffic } from "@/utils/traffic";
 // 格式化速度
 export const formatSpeed = (bytesPerSecond: number): string => {
+  if (!Number.isFinite(bytesPerSecond) || bytesPerSecond < 0) return "—";
   if (bytesPerSecond === 0) return "0 B/s";
 
   const k = 1024;
   const sizes = ["B/s", "KB/s", "MB/s", "GB/s", "TB/s"];
-  const i = Math.floor(Math.log(bytesPerSecond) / Math.log(k));
+  const i = Math.max(
+    0,
+    Math.min(
+      sizes.length - 1,
+      Math.floor(Math.log(bytesPerSecond) / Math.log(k)),
+    ),
+  );
 
   return (
     parseFloat((bytesPerSecond / Math.pow(k, i)).toFixed(2)) + " " + sizes[i]

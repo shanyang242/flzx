@@ -27,18 +27,6 @@ export interface NodeViewCallbacks extends NodeRowActions {
   onOpenTunnels: (nodeName: string) => void;
 }
 
-function bytesShort(v: number): string {
-  const units = ["B", "K", "M", "G", "T", "P"];
-  let i = 0;
-
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-
-  return `${v >= 100 || i === 0 ? Math.round(v) : v.toFixed(1)}${units[i]}`;
-}
-
 export function nodeNeedsAttention(node: Node): boolean {
   if (node.connectionStatus !== "online") return true;
   if (node.nftError?.trim()) return true;
@@ -97,6 +85,7 @@ const NodeCardBody = memo(function NodeCardBody({
   const down = info ? (info.netInSpeed ?? info.downloadSpeed) : undefined;
   const address =
     node.serverIpV4?.trim() || node.serverIpV6?.trim() || node.serverIp.trim();
+  const status = getConnectionStatusMeta(node.connectionStatus).text;
   const dotCls = online
     ? "bg-success ring-[3px] ring-success/20"
     : "bg-danger ring-[3px] ring-danger/20";
@@ -117,10 +106,10 @@ const NodeCardBody = memo(function NodeCardBody({
   return (
     <div
       aria-pressed={selectMode ? selected : undefined}
-      className={`phone-card phone-card-fill group flex h-full cursor-pointer flex-col justify-between gap-3 rounded-xl border p-3.5 text-left transition-colors ${
+      className={`phone-card phone-card-fill group flex h-full min-w-0 cursor-pointer flex-col gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
         selected
           ? "border-foreground bg-default-100"
-          : "border-divider bg-content1 hover:border-default-400"
+          : "border-transparent bg-content1 hover:border-default-300"
       }`}
       role="button"
       tabIndex={0}
@@ -151,11 +140,15 @@ const NodeCardBody = memo(function NodeCardBody({
             )}
             <span
               className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`}
-              title={getConnectionStatusMeta(node.connectionStatus).text}
+              title={status}
             />
-            <span className="truncate text-sm font-medium text-foreground">
+            <span
+              className="truncate text-sm font-medium text-foreground"
+              title={node.name}
+            >
               {node.name}
             </span>
+            <span className="sr-only">{status}</span>
           </div>
           <div
             className="flex shrink-0 items-center gap-1"
@@ -164,7 +157,7 @@ const NodeCardBody = memo(function NodeCardBody({
           >
             {sortable && listeners && (
               <span
-                className="cursor-grab touch-none p-0.5 text-default-300 transition-opacity hover:text-default-500 active:cursor-grabbing sm:opacity-0 sm:group-hover:opacity-100"
+                className="-m-1.5 cursor-grab touch-none p-2 text-default-400 transition-opacity hover:text-default-600 active:cursor-grabbing sm:opacity-0 sm:group-hover:opacity-100"
                 title={t("拖动排序")}
                 {...listeners}
               >
@@ -173,16 +166,23 @@ const NodeCardBody = memo(function NodeCardBody({
             )}
           </div>
         </div>
-        <div className="truncate font-mono text-xs text-default-400">
-          {address}
-          {` · ${node.version || t("未连接过")}`}
-          {online && info?.uptime ? ` · ${formatUptime(info.uptime)}` : ""}
+        <div className="flex items-center justify-between gap-2 text-xs text-muted-data">
+          <span className="truncate font-mono" title={address}>
+            {address}
+            {` · ${node.version || t("未连接过")}`}
+          </span>
+          {!!info?.uptime && (
+            <span className="shrink-0 tabular-nums" title={t("已运行")}>
+              <span className="max-[360px]:sr-only">{t("已运行")} </span>
+              {formatUptime(info.uptime)}
+            </span>
+          )}
         </div>
       </div>
 
-      {/* Resource bars */}
-      <div className="space-y-2.5">
-        <div className="grid grid-cols-3 gap-2 text-xs tabular-nums">
+      {/* Reserve the same height before the first sample. */}
+      {info ? (
+        <div className="grid grid-cols-3 gap-3 text-xs tabular-nums">
           {metrics.map((m) => {
             const pct =
               m.value !== undefined
@@ -191,58 +191,49 @@ const NodeCardBody = memo(function NodeCardBody({
 
             return (
               <div key={m.label} className="space-y-1">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="text-default-400">{m.label}</span>
+                <div className="flex h-5 items-baseline justify-between gap-1">
+                  <span className="text-muted-data">{m.label}</span>
                   <span
-                    className={`font-medium ${
+                    className={`text-sm font-medium ${
                       pct !== undefined && pct >= 85
-                        ? "text-danger"
+                        ? "text-danger-700 dark:text-danger-400"
                         : pct !== undefined && pct >= 65
-                          ? "text-warning-600 dark:text-warning"
+                          ? "text-warning-700 dark:text-warning"
                           : "text-foreground"
                     }`}
                   >
                     {pct !== undefined ? `${pct}%` : "—"}
                   </span>
                 </div>
-                <div className="h-1.5 overflow-hidden rounded-full bg-default-100">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      pct !== undefined ? barColor(pct) : "bg-transparent"
-                    }`}
-                    style={{ width: `${pct ?? 0}%` }}
-                  />
-                </div>
+                {pct !== undefined && (
+                  <div className="h-1 overflow-hidden rounded-full bg-default-100 dark:bg-default-200">
+                    <div
+                      className={`h-full rounded-full motion-safe:transition-[width,background-color] ${barColor(pct)}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
-
-        <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
-          <span className="truncate text-default-400">
-            {online ? t("实时速率") : t("离线")}
-          </span>
-          <span className="shrink-0 text-default-500">
-            {info && (up !== undefined || down !== undefined)
-              ? `↑ ${up !== undefined ? `${bytesShort(up)}/s` : "—"} ↓ ${down !== undefined ? `${bytesShort(down)}/s` : "—"}`
-              : "—"}
-          </span>
+      ) : (
+        <div className="flex h-7 items-center text-xs text-muted-data">
+          {online ? t("等待监控数据") : t("服务器离线")}
         </div>
-      </div>
+      )}
 
-      {/* Footer: cross-entity counts + expiry */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 border-t border-divider/70 pt-2 text-xs"
-        role="presentation"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex flex-wrap items-center gap-1.5">
+      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex min-h-6 flex-wrap items-center gap-1.5">
           {tunnelCount > 0 && (
             <button
-              className="rounded-md bg-default-100 px-1.5 py-0.5 text-[11px] font-medium text-default-700 transition-colors hover:bg-default-200 hover:text-foreground"
+              className="rounded-md bg-default-100 px-2 py-1 font-medium text-default-700 transition-colors hover:bg-default-200 hover:text-foreground"
               title={t("查看涉及此服务器的隧道")}
               type="button"
-              onClick={() => actions.onOpenTunnels(node.name)}
+              onClick={(event) => {
+                event.stopPropagation();
+                actions.onOpenTunnels(node.name);
+              }}
             >
               {t("{count} 隧道", { count: tunnelCount })}
             </button>
@@ -263,13 +254,30 @@ const NodeCardBody = memo(function NodeCardBody({
             </Chip>
           )}
           {tunnelCount === 0 && !showExpiry && !node.nftError?.trim() && (
-            <span className="text-[11px] text-default-400">
+            <span className="text-muted-data">
               {node.expiryTime && node.renewalCycle
                 ? expiryMeta.label
                 : t("暂无业务")}
             </span>
           )}
         </div>
+        {(up !== undefined || down !== undefined) && (
+          <div
+            className="ml-auto flex gap-2 whitespace-nowrap tabular-nums text-default-700"
+            title={t("实时速率")}
+          >
+            <span>
+              <span className="sr-only">{t("上行")}</span>
+              <span aria-hidden="true">↑ </span>
+              {up !== undefined ? formatSpeed(up) : "—"}
+            </span>
+            <span>
+              <span className="sr-only">{t("下行")}</span>
+              <span aria-hidden="true">↓ </span>
+              {down !== undefined ? formatSpeed(down) : "—"}
+            </span>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -392,7 +400,7 @@ export function NodeTable({
                       </Chip>
                     )}
                   </div>
-                  <div className="truncate pl-4 font-mono text-[11px] text-default-400">
+                  <div className="truncate pl-4 font-mono text-xs text-muted-data">
                     {address}
                     {` · ${node.version || t("未连接过")}`}
                   </div>
@@ -414,14 +422,14 @@ export function NodeTable({
                   <div className="inline-flex items-center gap-1.5">
                     {(biz?.tunnels ?? 0) > 0 ? (
                       <button
-                        className="rounded bg-default-100 px-1.5 py-0.5 text-[11px] text-default-700 hover:bg-default-200"
+                        className="rounded bg-default-100 px-1.5 py-0.5 text-xs text-default-700 hover:bg-default-200"
                         type="button"
                         onClick={() => actions.onOpenTunnels(node.name)}
                       >
                         {t("{count} 隧道", { count: biz?.tunnels ?? 0 })}
                       </button>
                     ) : (
-                      <span className="text-default-400">—</span>
+                      <span className="text-muted-data">—</span>
                     )}
                   </div>
                 </td>

@@ -11,6 +11,7 @@ import { siteConfig } from "@/config/site";
 import { VersionFooter } from "@/components/version-footer";
 import { BrandLogo } from "@/components/brand-logo";
 import { useI18n } from "@/i18n";
+import { useThemeContext } from "@/themes/context";
 import {
   finishFactorLogin,
   login,
@@ -29,6 +30,7 @@ interface LoginForm {
 
 export default function IndexPage() {
   const { t } = useI18n();
+  const { effectiveMode } = useThemeContext();
   const [form, setForm] = useState<LoginForm>({
     username: "",
     password: "",
@@ -349,16 +351,7 @@ export default function IndexPage() {
               </div>
               <div className="flex justify-center">
                 <Turnstile
-                  options={{
-                    theme: (document.documentElement.classList.contains(
-                      "dark",
-                    ) ||
-                    document.documentElement.getAttribute("data-theme") ===
-                      "dark" ||
-                    window.matchMedia("(prefers-color-scheme: dark)").matches
-                      ? "dark"
-                      : "light") as "light" | "dark" | "auto",
-                  }}
+                  options={{ theme: effectiveMode }}
                   siteKey={siteKey}
                   onError={() => {
                     toast.error(t("验证失败，请刷新重试"));

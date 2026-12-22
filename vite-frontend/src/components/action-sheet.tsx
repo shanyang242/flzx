@@ -10,7 +10,7 @@ const modalBase = "!w-[calc(100%-32px)] !mx-auto sm:!w-full overflow-hidden";
 export interface SheetAction {
   key: string;
   label: string;
-  /** Only "danger" changes how the action looks (red, listed last). */
+  /** Emphasize the primary action. Destructive actions are red and listed last. */
   color?: "primary" | "secondary" | "success" | "warning" | "danger";
   disabled?: boolean;
   onPress: () => void;
@@ -59,7 +59,7 @@ export function ActionSheet({
         <ModalHeader className="flex flex-col gap-0.5">
           <h2 className="break-all text-base font-semibold">{title}</h2>
           {subtitle && (
-            <div className="text-xs font-normal text-default-400">
+            <div className="text-[0.8125rem] font-normal text-muted-data">
               {subtitle}
             </div>
           )}
@@ -72,10 +72,12 @@ export function ActionSheet({
             {ordered.map((a) => (
               <button
                 key={a.key}
-                className={`h-9 min-w-0 truncate rounded-lg border border-divider px-2.5 text-sm font-medium transition-all duration-150 active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 ${
+                className={`min-h-10 min-w-0 rounded-lg border border-divider px-2 py-1.5 text-sm font-medium transition-colors active:scale-[0.97] disabled:pointer-events-none disabled:opacity-40 sm:min-h-9 ${
                   a.color === "danger"
-                    ? "text-danger hover:border-danger/40 hover:bg-danger-50 dark:hover:bg-danger-900/20"
-                    : "text-foreground hover:border-default-400 hover:bg-default-100/70 dark:hover:bg-default-100/50"
+                    ? "text-danger-700 hover:border-danger/40 hover:bg-danger-50 dark:text-danger-400 dark:hover:bg-danger-900/20"
+                    : a.color === "primary"
+                      ? "border-transparent bg-primary text-primary-foreground hover:bg-primary/90"
+                      : "text-foreground hover:border-default-400 hover:bg-default-100/70 dark:hover:bg-default-100/50"
                 }`}
                 disabled={a.disabled}
                 title={a.label}

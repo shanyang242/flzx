@@ -102,18 +102,13 @@ function ForwardSortableListRow({
 }: ForwardRowRenderProps) {
   const statusDisplay = getStatusDisplay(forward.status);
   const canToggle = forward.status === 1 || forward.status === 0;
-  const meta = [
-    `${formatInAddress(forward.inIp, forward.inPort) || "-"} → ${
-      formatRemoteAddress(forward.remoteAddr) || "-"
-    }`,
-    showTunnel ? forward.tunnelName : "",
-    formatTraffic(getForwardDisplayFlow(forward)),
-  ];
+  const traffic = formatTraffic(getForwardDisplayFlow(forward));
 
   return (
     <SortableForwardRow id={forward.id}>
       {(handle) => (
         <ListRow
+          inlineFooter
           badges={
             <>
               {forward.status !== 1 && (
@@ -133,24 +128,54 @@ function ForwardSortableListRow({
               )}
             </>
           }
-          meta={meta.filter(Boolean).join(" · ")}
-          right={
-            <>
-              {canToggle && (
-                <Switch
-                  isSelected={Boolean(forward.serviceRunning)}
-                  size="sm"
-                  onValueChange={() => void onToggleService(forward)}
-                />
+          footer={
+            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-muted-data [overflow-wrap:anywhere] sm:font-mono sm:text-[0.8125rem] @min-[44rem]:grid @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
+              <span>
+                {formatInAddress(forward.inIp, forward.inPort) || "-"}
+              </span>
+              <span>
+                →&nbsp;{formatRemoteAddress(forward.remoteAddr) || "-"}
+              </span>
+              {selectMode && (
+                <span className="ml-auto whitespace-nowrap font-sans text-foreground @min-[44rem]:col-span-2">
+                  {traffic}
+                </span>
               )}
-              {handle}
-            </>
+            </div>
+          }
+          meta={showTunnel && forward.tunnelName}
+          right={
+            <div className="flex flex-col-reverse items-center gap-1.5 sm:flex-row sm:gap-5">
+              <button
+                aria-label={`查看${forward.name}详情，流量 ${traffic}`}
+                className="whitespace-nowrap text-right text-xs tabular-nums text-default-700 hover:underline sm:w-24 sm:text-sm"
+                tabIndex={-1}
+                type="button"
+                onClick={() => onOpenSheet(forward.id)}
+              >
+                {traffic}
+              </button>
+              <span className="flex min-w-[4.25rem] items-center justify-end gap-4 sm:gap-2">
+                {canToggle && (
+                  <Switch
+                    aria-label={`启用${forward.name}`}
+                    className="relative before:absolute before:-inset-y-1.5 before:inset-x-0 sm:before:hidden"
+                    isSelected={Boolean(forward.serviceRunning)}
+                    size="sm"
+                    onValueChange={() => void onToggleService(forward)}
+                  />
+                )}
+                {handle}
+              </span>
+            </div>
           }
           selectMode={selectMode}
           selected={selected}
           status={getForwardRowStatus(forward.status)}
           statusTitle={statusDisplay.text}
-          title={forward.name}
+          title={
+            <span className="text-[0.9375rem] font-medium">{forward.name}</span>
+          }
           onPress={() => onOpenSheet(forward.id)}
           onSelect={() => onToggleSelect(forward.id)}
         />
@@ -169,7 +194,7 @@ export function ForwardQuotaBanner({
   const { t: tr } = useI18n();
 
   return (
-    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-divider bg-default-50/60 px-4 py-3 text-xs text-default-600">
+    <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-content1 px-4 py-3 text-[0.8125rem] text-default-600">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <span>
           {tr("中转流量：")}
@@ -198,7 +223,7 @@ export function ForwardQuotaBanner({
           </span>
         )}
       </div>
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 empty:hidden">
         {userQuota.expired && (
           <Chip color="danger" size="sm" variant="flat">
             {tr("已到期")}
@@ -233,8 +258,8 @@ export function ForwardTableView({
 
   return (
     <div className="phone-card phone-card-fill overflow-x-auto rounded-xl border border-divider bg-content1">
-      <table className="w-full min-w-[740px] text-left text-xs">
-        <thead className="border-b border-divider bg-default-50/70 text-default-500">
+      <table className="w-full min-w-[740px] text-left text-[0.8125rem]">
+        <thead className="border-b border-divider bg-default-50/70 text-muted-data">
           <tr>
             {selectMode && <th className="w-9 px-3 py-2.5" />}
             <th className="px-3 py-2.5 font-medium">{tr("规则名称")}</th>
@@ -297,10 +322,10 @@ export function ForwardTableView({
                     </span>
                   </div>
                 </td>
-                <td className="max-w-[10rem] truncate px-3 py-2.5 text-default-500">
+                <td className="max-w-[10rem] truncate px-3 py-2.5 text-muted-data">
                   {forward.tunnelName || UNCATEGORIZED_FORWARD_TUNNEL_NAME}
                 </td>
-                <td className="max-w-[18rem] truncate px-3 py-2.5 font-mono text-default-500">
+                <td className="max-w-[18rem] px-3 py-2.5 font-mono text-muted-data [overflow-wrap:anywhere]">
                   {formatInAddress(forward.inIp, forward.inPort) || "-"} →{" "}
                   {formatRemoteAddress(forward.remoteAddr) || "-"}
                 </td>
@@ -314,12 +339,13 @@ export function ForwardTableView({
                   >
                     {canToggle ? (
                       <Switch
+                        aria-label={`启用${forward.name}`}
                         isSelected={Boolean(forward.serviceRunning)}
                         size="sm"
                         onValueChange={() => void onToggleService(forward)}
                       />
                     ) : (
-                      <span className="text-default-400">
+                      <span className="text-muted-data">
                         {statusDisplay.text}
                       </span>
                     )}
@@ -414,7 +440,7 @@ export function ForwardGroupedListView({
   const { t: tr } = useI18n();
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 pt-1 sm:space-y-4">
       {groupedForwards.map((group) => {
         const isSelfGroup =
           isAdmin && tokenUserId !== null && group.userId === tokenUserId;
@@ -426,17 +452,19 @@ export function ForwardGroupedListView({
         return (
           <section
             key={`group-${group.userId}-${group.userName}`}
-            className="space-y-4"
+            className="space-y-1 sm:rounded-xl sm:bg-content1 sm:px-3 sm:pb-1"
           >
             {groupedForwards.length > 1 && (
-              <div className="flex items-center gap-2 px-1">
-                <span className="text-sm font-semibold">{group.userName}</span>
+              <div className="flex items-center gap-2 px-1 sm:px-2 sm:pt-4">
+                <span className="truncate text-sm font-medium">
+                  {group.userName}
+                </span>
                 {isSelfGroup && (
                   <Chip size="sm" variant="flat">
                     {tr("我的")}
                   </Chip>
                 )}
-                <span className="text-xs text-default-400">
+                <span className="shrink-0 text-xs tabular-nums text-muted-data">
                   {tr("{count} 条规则", { count: groupForwardCount })}
                 </span>
               </div>
@@ -452,7 +480,7 @@ export function ForwardGroupedListView({
                 )}
                 strategy={verticalListSortingStrategy}
               >
-                <div className="space-y-4">
+                <div className="space-y-1.5 sm:divide-y sm:divide-divider">
                   {group.tunnels.map((tunnel) => (
                     <SortableTunnelGroup
                       key={`group-${group.userId}-${tunnel.tunnelKey}`}

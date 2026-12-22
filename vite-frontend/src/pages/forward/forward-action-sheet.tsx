@@ -141,8 +141,8 @@ export function ForwardActionSheet({
         <div className="space-y-2 text-sm">
           {rows.map(([k, v]) => (
             <div key={k} className="flex justify-between gap-3">
-              <span className="shrink-0 text-default-500">{k}</span>
-              <span className="min-w-0 whitespace-pre-line break-all text-right text-xs leading-5 tabular-nums">
+              <span className="shrink-0 text-muted-data">{k}</span>
+              <span className="min-w-0 whitespace-pre-line text-right text-[0.8125rem] leading-5 tabular-nums [overflow-wrap:anywhere]">
                 {v}
               </span>
             </div>

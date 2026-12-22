@@ -559,10 +559,9 @@ export default function NodePage({
         if (res.data?.uninstall === "done") {
           toast.success("已删除并请求停用，隔离版节点请在宿主机完成卸载");
         } else if (res.data?.uninstall === "pending") {
-          toast.success(
-            "已删除。离线节点会在下次连接时处理停用请求",
-            { duration: 6000 },
-          );
+          toast.success("已删除。离线节点会在下次连接时处理停用请求", {
+            duration: 6000,
+          });
         } else {
           toast.success("删除成功");
         }
@@ -1125,7 +1124,7 @@ export default function NodePage({
     <PageShell embedded={embedded}>
       {!embedded && (
         <PageHeader
-          description={tr("装了 agent 的服务器：实时状态与管理都在这里")}
+          description={tr("查看节点负载、网络速率和到期时间")}
           primary={{
             key: "add",
             label: tr("新建服务器"),
@@ -1263,7 +1262,7 @@ export default function NodePage({
           </div>
           <div className="flex items-center gap-2.5">
             {!loading && (
-              <span className="hidden items-center gap-1.5 text-xs tabular-nums text-default-400 md:inline-flex">
+              <span className="hidden items-center gap-3 text-[0.8125rem] tabular-nums text-muted-data md:inline-flex">
                 <span>↑ {formatSpeed(localSummary.totalUp)}</span>
                 <span>↓ {formatSpeed(localSummary.totalDown)}</span>
               </span>

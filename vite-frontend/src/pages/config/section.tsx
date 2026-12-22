@@ -1,7 +1,7 @@
 import type * as React from "react";
 
 import { createContext, useContext } from "react";
-import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
 import { useI18n } from "@/i18n";
 
@@ -86,7 +86,7 @@ export function ConfigSection({
       onAnimationEnd={onTransitionEnd}
     >
       <button
-        className="-ml-1.5 mb-2 flex h-9 items-center gap-0.5 rounded-lg pl-0.5 pr-2.5 text-[15px] text-default-500 transition-colors active:bg-default-200/70"
+        className="-ml-1.5 mb-2 flex h-9 items-center gap-0.5 rounded-lg pl-0.5 pr-2.5 text-[15px] text-muted-data transition-colors active:bg-default-200/70"
         type="button"
         onClick={back}
       >
@@ -99,7 +99,7 @@ export function ConfigSection({
           {changed && <Unsaved />}
         </h2>
         {summary && (
-          <p className="mt-1 text-[13px] text-default-500">{summary}</p>
+          <p className="mt-1 text-[13px] text-muted-data">{summary}</p>
         )}
       </div>
       <div className={`${groupClass} space-y-4 p-4`}>{children}</div>
@@ -141,9 +141,9 @@ export function ConfigCard({
       <div className="space-y-4 border-t border-divider/80 pt-4 first:border-t-0 first:pt-0">
         {title && (
           <div>
-            <p className="text-xs font-semibold text-default-400">{title}</p>
+            <p className="text-xs font-semibold text-muted-data">{title}</p>
             {description && (
-              <p className="mt-0.5 text-xs text-default-400">{description}</p>
+              <p className="mt-0.5 text-xs text-muted-data">{description}</p>
             )}
           </div>
         )}
@@ -164,7 +164,7 @@ export function ConfigCard({
             {title}
           </h3>
           {description && (
-            <p className="mt-0.5 truncate text-xs text-default-400">
+            <p className="mt-0.5 truncate text-xs text-muted-data">
               {description}
             </p>
           )}
@@ -211,12 +211,12 @@ export function ConfigTopNav({
             className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs transition-all [&_svg]:h-3.5 [&_svg]:w-3.5 ${
               isActive
                 ? "bg-content1 font-medium text-foreground shadow-[0_1px_2px_rgba(15,23,42,0.06)] ring-1 ring-divider/80 dark:bg-default-200/90"
-                : "text-default-500 hover:bg-content1/50 hover:text-foreground"
+                : "text-muted-data hover:bg-content1/50 hover:text-foreground"
             }`}
             type="button"
             onClick={() => onOpen(item.id)}
           >
-            <span className={isActive ? "text-foreground" : "text-default-400"}>
+            <span className={isActive ? "text-foreground" : "text-muted-data"}>
               {item.icon}
             </span>
             <span className="whitespace-nowrap">{item.title}</span>
@@ -268,12 +268,12 @@ export function ConfigIndex({
                 {item.changed && <Unsaved />}
               </span>
               {item.summary && (
-                <span className="mt-0.5 block truncate text-[13px] text-default-500">
+                <span className="mt-0.5 block truncate text-[13px] text-muted-data">
                   {item.summary}
                 </span>
               )}
             </span>
-            <ChevronRight className="h-4 w-4 shrink-0 text-default-400" />
+            <ChevronRight className="h-4 w-4 shrink-0 text-muted-data" />
           </span>
         </button>
       ))}
@@ -281,42 +281,7 @@ export function ConfigIndex({
   );
 }
 
-/** The search box over the settings. */
-export function ConfigSearchBox({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-}) {
-  const { t } = useI18n();
-
-  return (
-    <div className="relative">
-      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-default-400" />
-      <input
-        aria-label={t("搜索设置")}
-        className="h-10 w-full rounded-xl border border-divider/80 bg-content1 pl-9 pr-9 text-[15px] shadow-[0_1px_2px_rgba(15,23,42,0.02)] outline-none placeholder:text-default-400 focus:border-default-400 dark:bg-default-50 sm:h-8 sm:rounded-lg sm:text-xs [&::-webkit-search-cancel-button]:appearance-none"
-        enterKeyHint="search"
-        placeholder={t("搜索设置")}
-        type="search"
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-      />
-      {value && (
-        <button
-          aria-label={t("清除搜索")}
-          className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-default-400 active:bg-default-200"
-          type="button"
-          onClick={() => onChange("")}
-        >
-          <X className="h-3.5 w-3.5" />
-        </button>
-      )}
-    </div>
-  );
-}
-
+/** A matching setting and the section that contains it. */
 export interface ConfigSearchHit {
   section: string;
   sectionTitle: string;
@@ -337,7 +302,7 @@ export function ConfigSearchResults({
 
   if (hits.length === 0) {
     return (
-      <p className="py-10 text-center text-sm text-default-500">
+      <p className="py-10 text-center text-sm text-muted-data">
         {t("没有找到相关设置")}
       </p>
     );
@@ -360,12 +325,12 @@ export function ConfigSearchResults({
               <span className="block truncate text-[15px] sm:text-sm">
                 {hit.label}
               </span>
-              <span className="mt-0.5 block truncate text-xs text-default-500">
+              <span className="mt-0.5 block truncate text-xs text-muted-data">
                 {hit.sectionTitle}
                 {hit.help ? ` · ${hit.help}` : ""}
               </span>
             </span>
-            <ChevronRight className="h-4 w-4 shrink-0 text-default-400" />
+            <ChevronRight className="h-4 w-4 shrink-0 text-muted-data" />
           </span>
         </button>
       ))}
@@ -393,7 +358,7 @@ export function Field({
             {label}
           </p>
           {help && (
-            <p className="mt-0.5 text-xs leading-relaxed text-default-400">
+            <p className="mt-0.5 text-xs leading-relaxed text-muted-data">
               {help}
             </p>
           )}
@@ -410,7 +375,7 @@ export function Field({
       </p>
       <div className="min-w-0">{children}</div>
       {help && (
-        <p className="text-xs leading-relaxed text-default-400">{help}</p>
+        <p className="text-xs leading-relaxed text-muted-data">{help}</p>
       )}
     </div>
   );

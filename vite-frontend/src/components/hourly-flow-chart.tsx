@@ -110,17 +110,15 @@ export function HourlyFlowChart({
   const axisMid = maxFlow > 0 ? formatTrafficAxis(maxFlow / 2) : "";
 
   return (
-    <div>
-      <div className="mb-2.5 flex flex-wrap items-baseline justify-between gap-2 text-xs">
+    <div className="@container">
+      <div className="mb-3 flex flex-col flex-wrap items-baseline justify-between gap-x-2 gap-y-1 text-xs text-muted-data @min-[22rem]:flex-row">
         <div className="flex items-baseline gap-2">
-          <span className="text-[11px] text-default-400">
-            {t("近 24 小时流量")}
-          </span>
-          <span className="font-semibold tabular-nums text-foreground">
+          <span>{t("近 24 小时流量")}</span>
+          <span className="text-[13px] font-medium tabular-nums text-foreground">
             {formatTraffic(total)}
           </span>
         </div>
-        <div className="min-h-[1rem] text-[11px] tabular-nums text-default-400">
+        <div className="min-h-4 tabular-nums">
           {active ? (
             <span className="font-medium text-foreground">
               {active.label} · {formatTraffic(active.flow)}
@@ -138,17 +136,17 @@ export function HourlyFlowChart({
       <div className="flex items-stretch gap-2">
         <div
           aria-hidden
-          className="flex w-9 shrink-0 flex-col justify-between pb-5 text-right font-mono text-[10px] leading-none tabular-nums text-default-400"
-          style={{ height: height + 20 }}
+          className="flex w-9 shrink-0 flex-col justify-between text-right font-mono text-xs leading-none tabular-nums text-muted-data"
+          style={{ height }}
         >
           <span>{axisTop}</span>
           <span>{axisMid}</span>
           <span>0</span>
         </div>
 
-        <div className="min-w-0 flex-1">
+        <div className="@container min-w-0 flex-1">
           <div
-            className="relative flex items-end gap-[3px] border-b border-divider/80"
+            className="relative grid grid-cols-24 items-end border-b border-divider/80"
             style={{ height }}
             onMouseLeave={() => setActiveIndex(null)}
           >
@@ -172,15 +170,16 @@ export function HourlyFlowChart({
                 <button
                   key={bucket.key}
                   aria-label={`${bucket.label}: ${formatTraffic(bucket.flow)}`}
-                  className="group relative flex h-full flex-1 items-end focus:outline-none"
+                  className="group relative flex h-full min-w-0 items-end px-px focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-ring @min-[18rem]:px-[1.5px]"
                   title={`${bucket.label} · ${formatTraffic(bucket.flow)}`}
                   type="button"
                   onBlur={() => setActiveIndex(null)}
+                  onClick={() => setActiveIndex(idx)}
                   onFocus={() => setActiveIndex(idx)}
                   onMouseEnter={() => setActiveIndex(idx)}
                 >
                   <span
-                    className={`w-full rounded-t-sm transition-all duration-150 ${
+                    className={`w-full rounded-t-[2px] motion-safe:transition-colors ${
                       pct === 0
                         ? "h-[2px] bg-default-200/70 dark:bg-default-100/60"
                         : isSelected
@@ -194,12 +193,25 @@ export function HourlyFlowChart({
             })}
           </div>
 
-          <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] tabular-nums text-default-400">
-            <span>{buckets[0]?.label}</span>
-            <span>{buckets[6]?.label}</span>
-            <span>{buckets[12]?.label}</span>
-            <span>{buckets[18]?.label}</span>
-            <span>{buckets[23]?.label}</span>
+          <div
+            aria-hidden
+            className="mt-1.5 grid grid-cols-24 font-mono text-xs tabular-nums text-muted-data"
+          >
+            <span className="col-start-1 justify-self-start">
+              {buckets[0]?.label}
+            </span>
+            <span className="col-start-7 hidden justify-self-center @min-[16rem]:block">
+              {buckets[6]?.label}
+            </span>
+            <span className="col-start-13 justify-self-center">
+              {buckets[12]?.label}
+            </span>
+            <span className="col-start-19 hidden justify-self-center @min-[16rem]:block">
+              {buckets[18]?.label}
+            </span>
+            <span className="col-start-24 justify-self-end">
+              {buckets[23]?.label}
+            </span>
           </div>
         </div>
       </div>

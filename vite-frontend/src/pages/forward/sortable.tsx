@@ -31,7 +31,8 @@ export const DragHandle = ({
   reveal?: string;
 }) => (
   <span
-    className={`inline-flex cursor-grab touch-none p-1 text-default-300 transition-opacity hover:text-default-500 active:cursor-grabbing ${reveal}`}
+    aria-label={title}
+    className={`-my-1 inline-flex cursor-grab touch-none rounded-md px-1.5 py-2 text-default-400 transition-opacity hover:text-foreground focus-visible:opacity-100 active:cursor-grabbing sm:my-0 sm:p-1 ${reveal}`}
     title={title}
     {...attributes}
     {...listeners}
@@ -107,29 +108,27 @@ export const SortableTunnelGroup = ({
               <span className="group/head flex min-w-0 flex-1 items-center gap-2">
                 <button
                   aria-expanded={!collapsed}
-                  className="flex min-w-0 items-center gap-1 text-left"
+                  className="flex min-h-7 min-w-0 flex-1 items-center gap-1.5 text-left text-[0.8125rem] text-default-600 hover:text-foreground"
                   title={collapsed ? "展开分组" : "折叠分组"}
                   type="button"
                   onClick={onToggleCollapsed}
                 >
                   <ChevronDown
-                    className={`h-4 w-4 shrink-0 text-default-400 transition-transform ${
+                    className={`h-4 w-4 shrink-0 text-muted-data transition-transform ${
                       collapsed ? "-rotate-90" : ""
                     }`}
                   />
                   <span className="truncate">{tunnel.tunnelName}</span>
+                  <span className="shrink-0 text-xs font-normal tabular-nums text-muted-data">
+                    {tunnel.items.length}
+                  </span>
                 </button>
-                <span className="shrink-0 text-xs font-normal text-default-400">
-                  {tunnel.items.length}
-                </span>
-                <span className="-my-1 ml-auto flex shrink-0">
-                  <DragHandle
-                    attributes={attributes}
-                    listeners={listeners}
-                    reveal="sm:opacity-0 sm:group-hover/head:opacity-100"
-                    title="拖动分组排序"
-                  />
-                </span>
+                <DragHandle
+                  attributes={attributes}
+                  listeners={listeners}
+                  reveal="sm:opacity-0 sm:group-hover/head:opacity-100"
+                  title="拖动分组排序"
+                />
               </span>
             }
           >

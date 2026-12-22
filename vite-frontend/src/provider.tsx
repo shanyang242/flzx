@@ -3,7 +3,7 @@ import { useHref, useNavigate } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
 
 import { HeroUIProvider } from "@/shadcn-bridge/heroui/system";
-import { ThemeProvider } from "@/components/theme-provider";
+import { ThemeProvider } from "@/themes/context";
 
 export interface ProvidersProps {
   children: React.ReactNode;

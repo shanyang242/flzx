@@ -1,6 +1,7 @@
 import type { NodeSystemInfo } from "@/pages/node/system-info";
 
 import { useI18n } from "@/i18n";
+import { formatSpeed } from "@/pages/node/format";
 import { formatTrafficShort } from "@/utils/traffic";
 
 const capacity = (used?: number, total?: number) =>
@@ -22,8 +23,7 @@ export function NodeLiveStats({
   const { t } = useI18n();
   const up = info ? (info.netOutSpeed ?? info.uploadSpeed) : undefined;
   const down = info ? (info.netInSpeed ?? info.downloadSpeed) : undefined;
-  const rate = (v?: number) =>
-    v === undefined ? "—" : `${formatTrafficShort(v)}/s`;
+  const rate = (v?: number) => (v === undefined ? "—" : formatSpeed(v));
 
   // List rows: one quiet line, and nothing for data the node has not sent.
   const usage = info
@@ -47,7 +47,11 @@ export function NodeLiveStats({
           {label}{" "}
           <span
             className={
-              v! >= 85 ? "text-danger" : v! >= 60 ? "text-warning-600" : ""
+              v! >= 85
+                ? "text-danger-700 dark:text-danger-400"
+                : v! >= 60
+                  ? "text-warning-700 dark:text-warning"
+                  : "text-default-700"
             }
           >
             {Math.round(v!)}%
@@ -57,8 +61,9 @@ export function NodeLiveStats({
     </span>
   );
   const speedLine = info && (up !== undefined || down !== undefined) && (
-    <span className="whitespace-nowrap">
-      ↑ {rate(up)} ↓ {rate(down)}
+    <span className="flex flex-wrap gap-x-2">
+      <span className="whitespace-nowrap">↑ {rate(up)}</span>
+      <span className="whitespace-nowrap">↓ {rate(down)}</span>
     </span>
   );
 
@@ -66,7 +71,7 @@ export function NodeLiveStats({
     if (!usageLine && !speedLine) return null;
 
     return (
-      <div className="flex flex-wrap gap-x-3 text-xs tabular-nums text-default-400 lg:hidden">
+      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs tabular-nums text-muted-data lg:hidden">
         {usageLine}
         {speedLine}
       </div>
@@ -74,7 +79,7 @@ export function NodeLiveStats({
   }
 
   return (
-    <div className="hidden items-center gap-6 text-xs tabular-nums text-default-400 lg:flex">
+    <div className="hidden items-center gap-6 text-xs tabular-nums text-muted-data lg:flex">
       {usageLine}
       {speedLine}
     </div>

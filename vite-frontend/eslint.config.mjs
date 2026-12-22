@@ -28,6 +28,7 @@ export default defineConfig([
     "**/*.css",
     "**/.changeset",
     "**/dist",
+    "**/dist-demo",
     "esm/*",
     "public/*",
     "tests/*",

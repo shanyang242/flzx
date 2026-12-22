@@ -83,15 +83,13 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
   return (
     <div className="h5-shell flex flex-col min-h-screen bg-mesh-gradient">
       {/* 顶部导航栏：与灰色页面同色，像 iOS 的大标题页 */}
-      <header className="h-14 safe-top flex-shrink-0 flex items-center justify-between px-4 relative z-10">
-        <div className="flex items-center gap-2">
+      <header className="h-[calc(2.75rem+var(--safe-area-top))] safe-top flex-shrink-0 flex items-center px-4 relative z-10">
+        <div className="flex min-w-0 items-center gap-2">
           <BrandLogo size={20} />
-          <h1 className="text-sm font-bold text-foreground">
+          <span className="truncate text-sm font-semibold text-foreground">
             {siteConfig.name}
-          </h1>
+          </span>
         </div>
-
-        <div className="flex items-center gap-2" />
       </header>
 
       {/* 主内容区域 */}
@@ -118,15 +116,16 @@ export default function H5Layout({ children }: { children: React.ReactNode }) {
           return (
             <button
               key={item.path}
+              aria-current={isActive ? "page" : undefined}
               className={`flex h-full min-w-0 flex-1 flex-col items-center justify-center rounded-3xl transition-colors duration-200 active:scale-95 ${
                 isActive
                   ? "bg-default-100 text-foreground dark:bg-default-200"
-                  : "text-default-500 hover:text-foreground"
+                  : "text-muted-data hover:text-foreground"
               }`}
               onClick={() => navigate(item.path)}
             >
               <div className="mb-0.5 flex-shrink-0">{item.icon}</div>
-              <span className="max-w-full truncate px-1 text-[11px] font-medium">
+              <span className="max-w-full truncate px-1 text-xs font-medium">
                 {t(item.label)}
               </span>
             </button>

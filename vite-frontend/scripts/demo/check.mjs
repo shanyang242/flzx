@@ -108,6 +108,57 @@ await page("Page.navigate", { url: `${origin}${BASE}` });
 await sleep(SETTLE_MS);
 for (const r of ADMIN_PAGES) await visit("admin", r);
 
+// A toolbar can fit the viewport while its actual text field shrinks to zero.
+// Check it with the clear button present, then verify the wide table can scroll.
+await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+await visit("mobile", "node");
+const focused = await evaluate(`(() => {
+  const input = document.querySelector(".page-search input");
+  input?.focus();
+  return !!input && document.activeElement === input;
+})()`);
+if (!focused) problems.push("mobile node: search field missing");
+else {
+  await page("Input.insertText", { text: "203.0.113.11" });
+  const fits = await evaluate(`(() => {
+    const input = document.querySelector(".page-search input");
+    return input?.value === "203.0.113.11" && input.clientWidth > 0 && input.scrollWidth <= input.clientWidth + 1;
+  })()`);
+  if (!fits) problems.push("mobile node: search query clipped");
+  await evaluate('document.querySelector(".page-search button")?.click()');
+}
+await visit("mobile", "forward");
+const rowsFit = await evaluate(`(() => {
+  const rows = document.querySelectorAll(".list-row");
+  return rows.length > 0 && [...rows].every(row =>
+    row.getBoundingClientRect().right <= innerWidth &&
+    [...row.querySelectorAll("span, div, button")].every(el => !el.clientWidth || el.scrollWidth <= el.clientWidth + 1));
+})()`);
+if (!rowsFit) problems.push("mobile forward: missing or clipped rule data");
+await evaluate('document.querySelector(\'button[aria-label="表格"]\')?.click()');
+await sleep(350);
+const tableFits = await evaluate(`(() => {
+  const container = document.querySelector("main table")?.parentElement;
+  if (!container) return false;
+  if (container.scrollWidth <= container.clientWidth) return true;
+  container.scrollLeft = 80;
+  return container.scrollLeft > 0 && ["auto", "scroll"].includes(getComputedStyle(container).overflowX);
+})()`);
+if (!tableFits) problems.push("mobile forward: table cannot scroll");
+
+await visit("mobile", "config?section=appearance");
+for (const mode of ["dark", "light", "system"]) {
+  const applied = await evaluate(`(async () => {
+    const choice = document.querySelector('input[name="appearance-mode"][value="${mode}"]');
+    choice?.click();
+    await new Promise(requestAnimationFrame);
+    const dark = "${mode}" === "system" ? matchMedia("(prefers-color-scheme: dark)").matches : "${mode}" === "dark";
+    return choice?.checked && document.documentElement.classList.contains("dark") === dark;
+  })()`);
+  if (!applied) problems.push(`mobile appearance: failed to apply ${mode}`);
+}
+await page("Emulation.clearDeviceMetricsOverride");
+
 // Switch to normal user demo session (xiaoming) and verify user portal pages.
 await evaluate(`(() => {
   localStorage.setItem("flzx-demo-role","user");

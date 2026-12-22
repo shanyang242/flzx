@@ -45,14 +45,14 @@ export function PageHeader({
   secondary?: PageAction;
 }) {
   return (
-    <div className="mb-6 flex items-center justify-between gap-3">
+    <div className="mb-4 flex items-center justify-between gap-3 sm:mb-5">
       <div className="min-w-0">
         <h1 className="page-title text-xl font-semibold tracking-tight">
           {title}
         </h1>
         {description && (
           <p
-            className="mt-1 hidden truncate text-xs text-default-400 sm:block"
+            className="mt-1 hidden truncate text-[0.8125rem] text-muted-data sm:block"
             title={typeof description === "string" ? description : undefined}
           >
             {description}
@@ -75,7 +75,7 @@ export function PageHeader({
           )}
           {primary && (
             <Button
-              className="gap-1.5"
+              className="h-9 gap-1.5 rounded-lg text-[0.8125rem]"
               color="primary"
               isDisabled={primary.disabled}
               size="sm"
@@ -184,12 +184,52 @@ export function PageTabs<T extends string>({
         >
           <span className="truncate">{t.label}</span>
           {t.badge !== undefined && t.badge !== null && (
-            <span className="shrink-0 text-xs font-normal tabular-nums text-default-400">
+            <span className="shrink-0 text-xs font-normal tabular-nums text-muted-data">
               {t.badge}
             </span>
           )}
         </button>
       ))}
+    </div>
+  );
+}
+
+export function PageSearch({
+  value,
+  onChange,
+  placeholder,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  placeholder: string;
+}) {
+  const { t } = useI18n();
+
+  // Keep room for the query and the clear action, even with many filters.
+  return (
+    <div className="page-search flex h-9 min-w-0 basis-full items-center gap-2 rounded-lg border border-input bg-content1 pl-3 pr-1.5 transition-[border-color,box-shadow] duration-150 focus-within:border-muted-data focus-within:ring-2 focus-within:ring-ring/20 sm:max-w-xs sm:flex-[1_0_14rem]">
+      <label className="flex min-w-0 flex-1 items-center gap-2">
+        <Search aria-hidden className="h-4 w-4 shrink-0 text-muted-data" />
+        <input
+          aria-label={placeholder}
+          className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-muted-data [&::-webkit-search-cancel-button]:appearance-none"
+          enterKeyHint="search"
+          placeholder={placeholder}
+          type="search"
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+        />
+      </label>
+      {value && (
+        <button
+          aria-label={t("清除搜索")}
+          className="grid size-8 shrink-0 place-items-center rounded-md text-muted-data transition-colors hover:bg-default-100 hover:text-foreground"
+          type="button"
+          onClick={() => onChange("")}
+        >
+          <X className="h-4 w-4" />
+        </button>
+      )}
     </div>
   );
 }
@@ -217,77 +257,60 @@ export function PageToolbar({
 }) {
   const { t } = useI18n();
   const actions = (more ?? []).filter(Boolean);
-  const resolvedPlaceholder = placeholder ?? t("搜索");
 
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-2 sm:flex-nowrap">
+    <div className="mb-3 flex flex-wrap items-center gap-2">
       {onSearch && (
-        // With a main action too, the search gets a row of its own on a
-        // phone instead of shrinking to its icon.
-        <label
-          className={`page-search flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md border border-divider px-2.5 transition-[border-color,box-shadow] duration-150 focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/20 sm:max-w-xs ${primary ? "basis-full sm:basis-auto" : ""}`}
-        >
-          <Search className="h-4 w-4 shrink-0 text-default-400" />
-          <input
-            className="min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-default-400"
-            enterKeyHint="search"
-            placeholder={resolvedPlaceholder}
-            type="text"
-            value={search ?? ""}
-            onChange={(e) => onSearch(e.target.value)}
-          />
-          {search && (
-            <button
-              aria-label={t("清除搜索")}
-              className="text-default-400 transition-colors hover:text-foreground"
-              type="button"
-              onClick={() => onSearch("")}
-            >
-              <X className="h-4 w-4" />
-            </button>
-          )}
-        </label>
+        <PageSearch
+          placeholder={placeholder ?? t("搜索")}
+          value={search ?? ""}
+          onChange={onSearch}
+        />
       )}
-      {children}
-      <div className="ml-auto flex shrink-0 items-center gap-2">
-        {actions.length > 0 && (
-          <Dropdown placement="bottom-end">
-            <DropdownTrigger>
-              <button
-                aria-label={t("更多操作")}
-                className="flex h-8 items-center gap-1 rounded-md px-2 text-sm text-default-500 transition-[color,background-color,transform] duration-150 hover:bg-default-100 hover:text-foreground active:scale-[0.97]"
-                type="button"
-              >
-                <MoreHorizontal className="h-4 w-4" />
-                <span className="hidden sm:inline">{t("更多")}</span>
-              </button>
-            </DropdownTrigger>
-            <DropdownMenu aria-label={t("更多操作")}>
-              {actions.map((a) => (
-                <DropdownItem
-                  key={a.key}
-                  className={a.disabled ? "pointer-events-none opacity-50" : ""}
-                  color={a.danger ? "danger" : "default"}
-                  onPress={a.disabled ? undefined : a.onPress}
+      <div className="flex grow flex-wrap items-center gap-1 sm:gap-2">
+        {children}
+        <div className="flex shrink-0 items-center gap-2 sm:ml-auto">
+          {actions.length > 0 && (
+            <Dropdown placement="bottom-end">
+              <DropdownTrigger>
+                <button
+                  aria-label={t("更多操作")}
+                  className="flex h-9 min-w-9 items-center justify-center gap-1 rounded-lg px-2 text-sm text-muted-data transition-[color,background-color,transform] duration-150 hover:bg-default-100 hover:text-foreground active:scale-[0.97]"
+                  type="button"
                 >
-                  {a.label}
-                </DropdownItem>
-              ))}
-            </DropdownMenu>
-          </Dropdown>
-        )}
-        {primary && (
-          <Button
-            className="shrink-0 gap-1.5"
-            color="primary"
-            isDisabled={primary.disabled}
-            size="sm"
-            startContent={primary.icon}
-            onPress={primary.onPress}
-          >
-            {primary.label}
-          </Button>
-        )}
+                  <MoreHorizontal className="h-5 w-5" />
+                  <span className="hidden sm:inline">{t("更多")}</span>
+                </button>
+              </DropdownTrigger>
+              <DropdownMenu aria-label={t("更多操作")}>
+                {actions.map((a) => (
+                  <DropdownItem
+                    key={a.key}
+                    className={
+                      a.disabled ? "pointer-events-none opacity-50" : ""
+                    }
+                    color={a.danger ? "danger" : "default"}
+                    onPress={a.disabled ? undefined : a.onPress}
+                  >
+                    {a.label}
+                  </DropdownItem>
+                ))}
+              </DropdownMenu>
+            </Dropdown>
+          )}
+          {primary && (
+            <Button
+              className="shrink-0 gap-1.5"
+              color="primary"
+              isDisabled={primary.disabled}
+              size="sm"
+              startContent={primary.icon}
+              onPress={primary.onPress}
+            >
+              {primary.label}
+            </Button>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -305,10 +328,11 @@ export function ToolbarButton({
 }) {
   return (
     <button
-      className={`flex h-8 shrink-0 items-center gap-1 rounded-md px-2.5 text-sm transition-[color,background-color,transform] duration-150 active:scale-[0.97] ${
+      aria-pressed={active}
+      className={`flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-sm transition-[color,background-color,transform] duration-150 active:scale-[0.97] ${
         active
-          ? "bg-default-100 font-medium text-foreground"
-          : "text-default-500 hover:bg-default-100 hover:text-foreground"
+          ? "bg-default-200 font-medium text-foreground"
+          : "text-default-600 hover:bg-default-100 hover:text-foreground"
       }`}
       type="button"
       onClick={onPress}
@@ -380,6 +404,7 @@ export function ListRow({
   badges,
   meta,
   footer,
+  inlineFooter,
   right,
   selectMode,
   selected,
@@ -393,6 +418,8 @@ export function ListRow({
   meta?: React.ReactNode;
   /** Below the meta line, e.g. a usage bar. */
   footer?: React.ReactNode;
+  /** Place details beside the name when there is space for both. */
+  inlineFooter?: boolean;
   /** Shown at the end of the row; clicks on it do not open the row. */
   right?: React.ReactNode;
   selectMode?: boolean;
@@ -405,7 +432,7 @@ export function ListRow({
   return (
     <div
       aria-pressed={selectMode ? selected : undefined}
-      className={`list-row group flex w-full cursor-pointer items-center gap-3 border-b border-divider px-2.5 py-3 text-left transition-colors last:border-b-0 ${
+      className={`list-row group @container flex w-full cursor-pointer items-center gap-2.5 border-b border-divider px-3 py-3 text-left text-sm transition-colors last:border-b-0 sm:gap-3 ${
         selected
           ? "bg-default-100"
           : "hover:bg-default-100/60 dark:hover:bg-default-100/30"
@@ -437,15 +464,21 @@ export function ListRow({
           title={statusTitle}
         />
       )}
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5">
-          <span className="truncate">{title}</span>
-          {badges}
+      <div
+        className={`min-w-0 flex-1 space-y-1.5 ${inlineFooter ? "@min-[44rem]:grid @min-[44rem]:grid-cols-[2fr_4fr] @min-[44rem]:items-center @min-[44rem]:gap-4 @min-[44rem]:space-y-0" : ""}`}
+      >
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate">{title}</span>
+            {badges}
+          </div>
+          {meta && (
+            <div className="mt-0.5 truncate text-xs text-muted-data">
+              {meta}
+            </div>
+          )}
         </div>
-        {meta && (
-          <div className="truncate text-xs text-default-400">{meta}</div>
-        )}
-        {footer && <div className="mt-1.5 empty:hidden">{footer}</div>}
+        {footer && <div className="min-w-0 empty:hidden">{footer}</div>}
       </div>
       {right && !selectMode && (
         <div
@@ -472,12 +505,10 @@ export function ListGroup({
   return (
     <section>
       {title && (
-        <h2 className="list-group-title flex items-baseline gap-2 border-b border-divider px-2 pb-1.5 pt-5 text-xs font-medium text-default-500">
+        <h2 className="list-group-title flex items-baseline gap-2 px-2 pb-1.5 pt-2.5 text-xs font-medium text-muted-data">
           {title}
           {count !== undefined && (
-            <span className="text-xs font-normal text-default-400">
-              {count}
-            </span>
+            <span className="text-xs font-normal text-muted-data">{count}</span>
           )}
         </h2>
       )}
@@ -494,7 +525,7 @@ export function EmptyHint({
   action?: PageAction;
 }) {
   return (
-    <div className="phone-card phone-card-fill flex flex-col items-center gap-3 rounded-xl border border-dashed border-divider bg-default-50/40 px-6 py-12 text-center text-sm text-default-400 dark:bg-default-50/20">
+    <div className="phone-card phone-card-fill flex flex-col items-center gap-3 rounded-xl border border-dashed border-divider bg-default-50/40 px-6 py-12 text-center text-sm text-muted-data dark:bg-default-50/20">
       <p className="max-w-md leading-relaxed">{text}</p>
       {action && (
         <Button
@@ -567,7 +598,7 @@ export function ViewModeSwitch<T extends string>({
   return (
     <div
       aria-label={ariaLabel}
-      className="inline-flex h-8 shrink-0 items-center rounded-md border border-divider bg-default-50/70 p-0.5 dark:bg-default-100/40"
+      className="ml-auto inline-flex h-9 shrink-0 items-center rounded-lg bg-default-200/65 p-0.5 sm:ml-0 dark:bg-default-100"
       role="group"
     >
       {options.map((opt) => {
@@ -576,18 +607,19 @@ export function ViewModeSwitch<T extends string>({
         return (
           <button
             key={opt.key}
+            aria-label={opt.label}
             aria-pressed={active}
-            className={`inline-flex h-7 items-center gap-1 rounded-[5px] px-2 text-xs transition-colors ${
+            className={`inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-md px-2 text-[0.8125rem] transition-colors min-[375px]:min-w-9 ${
               active
-                ? "bg-background font-medium text-foreground shadow-sm dark:bg-default-200"
-                : "text-default-500 hover:text-foreground"
+                ? "bg-content1 font-medium text-foreground shadow-sm dark:bg-default-200"
+                : "text-default-600 hover:text-foreground"
             }`}
             title={opt.label}
             type="button"
             onClick={() => onChange(opt.key)}
           >
             {opt.icon}
-            <span className={opt.icon ? "hidden sm:inline" : ""}>
+            <span className={opt.icon ? "hidden lg:inline" : ""}>
               {opt.label}
             </span>
           </button>
@@ -615,7 +647,7 @@ export function ToolbarSelect({
     <div className={`relative shrink-0 ${className}`}>
       <select
         aria-label={ariaLabel}
-        className="h-8 w-full appearance-none truncate rounded-md border border-transparent bg-transparent pl-2.5 pr-7 text-xs text-default-600 outline-none transition-colors hover:bg-default-100 hover:text-foreground focus:border-divider"
+        className="h-9 w-full appearance-none truncate rounded-lg bg-transparent pl-1 pr-5 text-base text-default-600 transition-colors hover:bg-default-100 hover:text-foreground sm:pl-2.5 sm:pr-7 sm:text-sm"
         value={value}
         onChange={(e) => onChange(e.target.value)}
       >
@@ -625,7 +657,7 @@ export function ToolbarSelect({
           </option>
         ))}
       </select>
-      <ChevronDown className="pointer-events-none absolute right-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-default-400" />
+      <ChevronDown className="pointer-events-none absolute right-0.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-data sm:right-2" />
     </div>
   );
 }
@@ -672,7 +704,7 @@ export function FilterPills<T extends string>({
           <button
             key={item.key || "__all__"}
             aria-pressed={active}
-            className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border px-2.5 text-xs font-medium transition-colors ${
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-[0.8125rem] font-medium transition-colors ${
               active
                 ? "border-foreground bg-foreground text-background dark:border-default-300 dark:bg-default-200 dark:text-foreground"
                 : "border-divider bg-content1/70 text-default-600 hover:bg-default-100 hover:text-foreground"
@@ -695,7 +727,7 @@ export function FilterPills<T extends string>({
             )}
             <span className="truncate">{item.label}</span>
             {item.count !== undefined && (
-              <span className="tabular-nums opacity-65">{item.count}</span>
+              <span className="font-normal tabular-nums">{item.count}</span>
             )}
           </button>
         );

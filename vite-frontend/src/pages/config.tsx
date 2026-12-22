@@ -10,7 +10,7 @@ import { Switch } from "@/shadcn-bridge/heroui/switch";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
 import { getConfigs, updateConfigs } from "@/api";
 import { AnimatedPage } from "@/components/animated-page";
-import { PageHeader } from "@/components/page-kit";
+import { PageHeader, PageSearch } from "@/components/page-kit";
 import { ThemeSettings } from "@/components/theme-settings";
 import { useI18n } from "@/i18n";
 import { useH5Mode } from "@/hooks/useH5Mode";
@@ -26,7 +26,6 @@ import {
   ConfigCardGrid,
   ConfigIndex,
   ConfigLayoutContext,
-  ConfigSearchBox,
   ConfigSearchResults,
   ConfigSection,
   ConfigTopNav,
@@ -74,7 +73,7 @@ const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: "app_bg_image",
     label: "背景壁纸",
-    description: "亮色、暗色可各设一张，没设的用默认背景；保存后随外观模式切换",
+    description: "保存后，壁纸会随外观模式自动切换。",
     type: "bg_image",
   },
   {
@@ -113,7 +112,7 @@ const CONFIG_ITEMS: ConfigItem[] = [
   {
     key: "forward_compact_mode",
     label: "规则页面精简模式",
-    description: "规则列表使用 2.1.6-alpha8 的样式，对所有用户生效",
+    description: "开启后，所有用户的转发规则将以平铺列表显示。",
     type: "switch",
   },
   {
@@ -184,7 +183,7 @@ const isSectionKey = (v: string | null): v is SectionKey =>
 // Settings the search finds besides CONFIG_ITEMS: the fields of the groups
 // drawn by their own components, by the label they show.
 const SEARCH_EXTRA: Array<[SectionKey, string, string?]> = [
-  ["appearance", "主题", "配色、浅色 / 深色"],
+  ["appearance", "外观模式", "默认主题支持浅色、深色和跟随系统"],
   ["notifications", "Telegram 渠道", "登录通知、失败告警、Bot Token、Chat ID"],
   ["security", "登录 IP 统计", "来源 IP、成功和失败次数"],
 ];
@@ -599,35 +598,21 @@ export default function ConfigPage() {
 
     return (
       <div
-        className={`flex flex-col gap-2 rounded-lg border p-3 ${
-          isChanged ? "border-warning-300" : "border-divider"
+        className={`flex min-w-0 flex-col gap-2 py-3 ${
+          isChanged ? "border-l-2 border-warning-300 pl-3" : ""
         }`}
       >
-        <div className="flex items-baseline justify-between gap-2">
-          <p className="text-sm font-medium">{label}</p>
-          <p className="truncate text-xs text-default-500">
-            {!isDefault && !bgImage
-              ? "未单独设置，使用默认背景"
-              : describeBackground(bgImage)}
-          </p>
-        </div>
-
-        {bgImage && isImage && (
-          <img
-            alt={`${label}预览`}
-            className="h-20 w-full rounded-md border border-divider object-cover"
-            src={bgImage}
-          />
-        )}
-
-        {bgImage && isSolidColor && (
-          <div
-            className="h-10 rounded-md border border-divider"
-            style={{ backgroundColor: bgImage }}
-          />
-        )}
-
         <div className="flex flex-wrap items-center gap-2">
+          <div className="mr-auto min-w-0">
+            <p className="text-[13px] font-medium">{tr(label)}</p>
+            <p className="mt-0.5 text-xs text-muted-data">
+              {tr(
+                !isDefault && !bgImage
+                  ? "沿用默认背景"
+                  : describeBackground(bgImage),
+              )}
+            </p>
+          </div>
           <input
             ref={(node) => {
               if (node) bgImageFileInputRefs.current[key] = node;
@@ -638,13 +623,14 @@ export default function ConfigPage() {
             onChange={(event) => void handleBgImageUpload(event, key)}
           />
           <Button
+            aria-label={`${tr(label)} · ${tr("上传图片")}`}
             isDisabled={bgImageUploading !== null && bgImageUploading !== key}
             isLoading={bgImageUploading === key}
             size="sm"
             variant="flat"
             onPress={() => bgImageFileInputRefs.current[key]?.click()}
           >
-            上传图片
+            {tr("上传图片")}
           </Button>
           {isDefault && (
             <Button
@@ -653,7 +639,7 @@ export default function ConfigPage() {
               variant="flat"
               onPress={() => handleConfigChange(key, "#ffffff")}
             >
-              白色纯色
+              {tr("设为纯白")}
             </Button>
           )}
           {bgImage && (
@@ -664,10 +650,23 @@ export default function ConfigPage() {
               variant="flat"
               onPress={() => handleConfigChange(key, "")}
             >
-              {isDefault ? "恢复默认纯色" : "清除"}
+              {tr(isDefault ? "恢复默认纯色" : "清除")}
             </Button>
           )}
         </div>
+        {bgImage && isImage && (
+          <img
+            alt={`${label}预览`}
+            className="h-20 w-full rounded-md border border-divider object-cover"
+            src={bgImage}
+          />
+        )}
+        {isSolidColor && (
+          <div
+            className="h-10 rounded-md border border-divider"
+            style={{ backgroundColor: bgImage }}
+          />
+        )}
       </div>
     );
   };
@@ -796,12 +795,10 @@ export default function ConfigPage() {
     switch (item.type) {
       case "bg_image":
         return (
-          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
-            <div className="lg:col-span-2">
-              {renderBgImageUploader("app_bg_image", "默认背景")}
-            </div>
-            {renderBgImageUploader("app_bg_image_light", "亮色模式壁纸")}
-            {renderBgImageUploader("app_bg_image_dark", "暗色模式壁纸")}
+          <div className="divide-y divide-divider">
+            {renderBgImageUploader("app_bg_image", "默认背景")}
+            {renderBgImageUploader("app_bg_image_light", "浅色模式")}
+            {renderBgImageUploader("app_bg_image_dark", "深色模式")}
           </div>
         );
 
@@ -1022,20 +1019,13 @@ export default function ConfigPage() {
         title={tr("外观")}
       >
         <ConfigCardGrid>
-          <ConfigCard
-            description={tr("切换即生效，不需要保存")}
-            title={tr("主题")}
-          >
-            <div className="[&_[data-slot=card-content]]:p-0! [&_h2]:hidden [&>[data-slot=card]]:rounded-none! [&>[data-slot=card]]:border-0! [&>[data-slot=card]]:bg-none! [&>[data-slot=card]]:shadow-none! [&>[data-slot=card]]:backdrop-blur-none!">
-              <ThemeSettings />
-            </div>
-          </ConfigCard>
-          <ConfigCard title={tr("背景与界面偏好")}>
-            {renderItem("app_bg_image")}
+          <ConfigCard>
+            <ThemeSettings />
             <div className="border-t border-divider/70 pt-3">
               {renderItem("forward_compact_mode")}
             </div>
           </ConfigCard>
+          <ConfigCard>{renderItem("app_bg_image")}</ConfigCard>
         </ConfigCardGrid>
       </ConfigSection>
 
@@ -1120,24 +1110,18 @@ export default function ConfigPage() {
       }
     >
       {isH5 ? (
-        !shown && (
-          <PageHeader
-            description={tr("面板名称、外观、安全与通知")}
-            title={tr("网站配置")}
-          />
-        )
+        !shown && <PageHeader title={tr("网站配置")} />
       ) : (
-        <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
-          <div className="min-w-0">
-            <h1 className="page-title text-xl font-semibold tracking-tight">
-              {tr("网站配置")}
-            </h1>
-            <p className="mt-1 truncate text-xs text-default-400">
-              {tr("面板名称、外观、安全与通知")}
-            </p>
-          </div>
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+          <h1 className="page-title text-xl font-semibold tracking-tight">
+            {tr("网站配置")}
+          </h1>
           <div className="w-full sm:w-64">
-            <ConfigSearchBox value={query} onChange={setQuery} />
+            <PageSearch
+              placeholder={tr("搜索设置")}
+              value={query}
+              onChange={setQuery}
+            />
           </div>
         </div>
       )}
@@ -1147,7 +1131,11 @@ export default function ConfigPage() {
           <>
             {!shown && (
               <div className="mb-4">
-                <ConfigSearchBox value={query} onChange={setQuery} />
+                <PageSearch
+                  placeholder={tr("搜索设置")}
+                  value={query}
+                  onChange={setQuery}
+                />
               </div>
             )}
             {searchText && (
