@@ -11,6 +11,7 @@
 | `/api/v1/node/delete` | `{"id":1,"uninstall":false}` |
 | `/api/v1/node/batch-delete` | `{"ids":[1,2],"uninstall":false}` |
 | `/api/v1/node/update-order` | `{"nodes":[{"id":1,"inx":0}]}` |
+| `/api/v1/node/dismiss-expiry-reminder` | `{"id":1}`，关闭该服务器的到期提醒 |
 
 ## 创建与更新
 
@@ -27,6 +28,8 @@
 `expiryTime` 接受整数毫秒时间戳或对应的十进制字符串，最大值为 `253402300799999`（UTC 9999-12-31 当天最后一毫秒）。传 `0` 或 `null` 清空日期。省略该字段时，创建节点不设到期时间，更新节点保留原日期。负数、超出范围或格式错误的值会导致本次写入失败。
 
 创建成功不保证返回新 ID；再查列表确认。更新时省略的字段（`name`、`serverIp`、`port`、`tcpListenAddr`、`udpListenAddr`、`interfaceName`、`serverIpV4`、`serverIpV6`、`extraIPs`、`remark`、`expiryTime`、`renewalCycle`）均保留数据库现值；显式传空字符串或 `null` 会清空可选文本字段（`tcpListenAddr`、`udpListenAddr` 显式传空时恢复为 `[::]`），而显式传空的 `name`、`serverIp`、`port` 或类型/格式非法的地址会被拒绝。节点连接状态由 agent 上报，不通过编辑 `status` 假装上线。
+
+编辑节点时，仅当到期时间或归一化后的续期周期发生变化，才会重置 `expiryReminderDismissed`。改名、修改备注、原样回传日期或把 `year` 改写为 `12m` 都保留已关闭状态。
 
 ## 安装命令
 

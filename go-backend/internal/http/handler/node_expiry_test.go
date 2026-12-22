@@ -174,3 +174,39 @@ func TestNodeUpdateExpiryTimeStrictAndPreservesOmitted(t *testing.T) {
 	}
 	assertExpiry(false, 0)
 }
+
+func TestNodeEditOnlyReopensReminderWhenScheduleChanges(t *testing.T) {
+	router, r := setupConfigAccessTestRouter(t)
+	token := mustConfigSession(t, r, 1)
+	post := func(path, body string) {
+		t.Helper()
+		if res := postRawJSON(t, router, token, "/api/v1/node/"+path, body); res.Code != 0 {
+			t.Fatalf("%s failed: %s", path, res.Msg)
+		}
+	}
+	post("create", `{"name":"edge","serverIp":"192.0.2.1","expiryTime":1900000000000,"renewalCycle":"year"}`)
+
+	for _, tc := range []struct {
+		edit string
+		want int
+	}{
+		{`{"id":1,"name":"renamed"}`, 1},
+		{`{"id":1,"remark":"new","expiryTime":"1900000000000","renewalCycle":"12m"}`, 1},
+		{`{"id":1,"expiryTime":1910000000000}`, 0},
+		{`{"id":1,"renewalCycle":"month"}`, 0},
+		{`{"id":1,"renewalCycle":null}`, 0},
+		{`{"id":1,"remark":"no cycle"}`, 1},
+		{`{"id":1,"expiryTime":0}`, 0},
+		{`{"id":1,"expiryTime":null,"renewalCycle":""}`, 1},
+	} {
+		post("dismiss-expiry-reminder", `{"id":1}`)
+		post("update", tc.edit)
+		node, err := r.GetNodeByID(1)
+		if err != nil || node == nil {
+			t.Fatalf("read node: %v", err)
+		}
+		if node.ExpiryReminderDismissed != tc.want {
+			t.Errorf("%s: dismissed=%d, want %d", tc.edit, node.ExpiryReminderDismissed, tc.want)
+		}
+	}
+}

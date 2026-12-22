@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  planForwardMove,
   reorderForwardsPreservingHiddenSlots,
   sortForwardsWithFallbackOrder,
 } from "./order.ts";
@@ -91,5 +92,54 @@ test("reorderForwardsPreservingHiddenSlots handles multi-item shifts and rejects
   assert.equal(
     reorderForwardsPreservingHiddenSlots([1, 2, 3], [1, 2], 99, 1),
     null,
+  );
+});
+
+test("a filtered drag only submits changed rules with their actual previous indices", () => {
+  const items = [
+    { id: 21, userId: 2, inx: -8 },
+    { id: 22, userId: 2, inx: -5 },
+    { id: 23, userId: 1, inx: 7 },
+    { id: 25, userId: 1, inx: 10 },
+    { id: 24, userId: 1, inx: 30 },
+    { id: 26, userId: 1, inx: 50 },
+  ];
+
+  assert.deepEqual(planForwardMove(items, [23, 24, 26], 23, 24), {
+    order: [21, 22, 24, 25, 23, 26],
+    move: [
+      { id: 24, expectedInx: 30 },
+      { id: 23, expectedInx: 7 },
+    ],
+  });
+  assert.equal(planForwardMove(items, [23, 99], 23, 99), null);
+});
+
+test("a list above the direct-write limit still sends just the affected pair", () => {
+  const items = Array.from({ length: 2001 }, (_, i) => ({
+    id: i + 1,
+    userId: i < 1999 ? 2 : 1,
+    inx: 0,
+  }));
+
+  assert.deepEqual(planForwardMove(items, [2000, 2001], 2001, 2000)?.move, [
+    { id: 2001, expectedInx: 0 },
+    { id: 2000, expectedInx: 0 },
+  ]);
+});
+
+test("first drag preserves a cached all-zero order without including other owners", () => {
+  const rows = [1, 2, 3, 4, 5].map((id) => ({
+    id,
+    userId: id === 1 ? 2 : 1,
+    inx: 0,
+  }));
+  const ordered = sortForwardsWithFallbackOrder(rows, [4, 2, 3, 5]);
+  const plan = planForwardMove(ordered, [2, 5], 5, 2);
+
+  assert.deepEqual(plan?.order, [4, 5, 3, 2, 1]);
+  assert.deepEqual(
+    plan?.move.map((item) => item.id),
+    [4, 5, 3, 2],
   );
 });

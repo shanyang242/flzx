@@ -418,8 +418,9 @@ func (h *Handler) forwardDiagnose(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) forwardUpdateOrder(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Forwards []repo.ForwardOrderUpdate `json:"forwards"`
+		Move     []repo.ForwardMoveItem    `json:"move"`
 	}
-	if err := decodeJSON(r.Body, &req); err != nil {
+	if err := decodeJSON(r.Body, &req); err != nil || (req.Move != nil && req.Forwards != nil) {
 		response.WriteJSON(w, response.ErrDefault("请求参数错误"))
 		return
 	}
@@ -432,15 +433,24 @@ func (h *Handler) forwardUpdateOrder(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(401, "无效的token或token已过期"))
 		return
 	}
-	if err := h.repo.UpdateForwardOrdersForActor(req.Forwards, userID, role, time.Now().UnixMilli()); err != nil {
-		code := -2
-		if errors.Is(err, repo.ErrForwardOrderForbidden) {
-			code = 403
-		}
-		response.WriteJSON(w, response.Err(code, err.Error()))
-		return
+	now := time.Now().UnixMilli()
+	if req.Move != nil {
+		err = h.repo.MoveForwardsForActor(req.Move, userID, role, now)
+	} else {
+		err = h.repo.UpdateForwardOrdersForActor(req.Forwards, userID, role, now)
 	}
-	response.WriteJSON(w, response.OKEmpty())
+	switch {
+	case err == nil:
+		response.WriteJSON(w, response.OKEmpty())
+	case errors.Is(err, repo.ErrForwardOrderForbidden):
+		response.WriteJSON(w, response.Err(403, err.Error()))
+	case errors.Is(err, repo.ErrForwardOrderConflict):
+		response.WriteJSON(w, response.Err(409, err.Error()))
+	case errors.Is(err, repo.ErrForwardMoveInvalid):
+		response.WriteJSON(w, response.ErrDefault(err.Error()))
+	default:
+		writeInternalError(w, "forward.update-order", err)
+	}
 }
 
 func (h *Handler) deleteForwardByID(id int64) error {

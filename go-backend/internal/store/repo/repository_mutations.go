@@ -109,21 +109,28 @@ func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, ser
 	if err := r.ensureReady(); err != nil {
 		return err
 	}
+	expiry := nullInt64FromInterface(expiryTime)
+	cycle := nullStringFromInterface(renewalCycle)
 	updates := map[string]interface{}{
-		"name":                      name,
-		"remark":                    nullStringFromInterface(remark),
-		"expiry_time":               nullInt64FromInterface(expiryTime),
-		"renewal_cycle":             nullStringFromInterface(renewalCycle),
-		"server_ip":                 serverIP,
-		"server_ip_v4":              nullStringFromInterface(serverIPV4),
-		"server_ip_v6":              nullStringFromInterface(serverIPV6),
-		"extra_ips":                 nullStringFromInterface(extraIPs),
-		"port":                      stringFromInterface(port),
-		"interface_name":            nullStringFromInterface(interfaceName),
-		"tcp_listen_addr":           tcpAddr,
-		"udp_listen_addr":           udpAddr,
-		"updated_time":              sql.NullInt64{Int64: now, Valid: true},
-		"expiry_reminder_dismissed": 0,
+		"name":            name,
+		"remark":          nullStringFromInterface(remark),
+		"expiry_time":     expiry,
+		"renewal_cycle":   cycle,
+		"server_ip":       serverIP,
+		"server_ip_v4":    nullStringFromInterface(serverIPV4),
+		"server_ip_v6":    nullStringFromInterface(serverIPV6),
+		"extra_ips":       nullStringFromInterface(extraIPs),
+		"port":            stringFromInterface(port),
+		"interface_name":  nullStringFromInterface(interfaceName),
+		"tcp_listen_addr": tcpAddr,
+		"udp_listen_addr": udpAddr,
+		"updated_time":    sql.NullInt64{Int64: now, Valid: true},
+		// Compare against the stored schedule in this same UPDATE. SQLite IS
+		// treats two NULLs as equal and preserves a concurrent dismissal.
+		"expiry_reminder_dismissed": gorm.Expr(
+			"CASE WHEN expiry_time IS ? AND renewal_cycle IS ? THEN expiry_reminder_dismissed ELSE 0 END",
+			expiry, cycle,
+		),
 	}
 	return r.db.Model(&model.Node{}).
 		Where("id = ?", id).
@@ -598,37 +605,6 @@ func (r *Repository) UpdateForward(id int64, name string, tunnelID int64, remote
 			"proxy_protocol_send":    proxyProtocolSend,
 			"updated_time":           now,
 		}).Error
-}
-
-type ForwardOrderUpdate struct {
-	ID  int64 `json:"id"`
-	Inx int   `json:"inx"`
-}
-
-var ErrForwardOrderForbidden = errors.New("无权修改该转发的排序")
-
-// Check every owner and update the batch in one transaction, so a forbidden
-// item cannot leave earlier items partially reordered.
-func (r *Repository) UpdateForwardOrdersForActor(items []ForwardOrderUpdate, userID int64, role int, now int64) error {
-	if err := r.ensureReady(); err != nil {
-		return err
-	}
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		for _, item := range items {
-			query := tx.Model(&model.Forward{}).Where("id = ?", item.ID)
-			if role != 0 {
-				query = query.Where("user_id = ?", userID)
-			}
-			result := query.Updates(map[string]interface{}{"inx": item.Inx, "updated_time": now})
-			if result.Error != nil {
-				return result.Error
-			}
-			if result.RowsAffected != 1 {
-				return ErrForwardOrderForbidden
-			}
-		}
-		return nil
-	})
 }
 
 func (r *Repository) UpdateForwardTunnel(forwardID, tunnelID int64, now int64) error {

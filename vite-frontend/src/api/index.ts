@@ -188,7 +188,7 @@ export const diagnoseForward = (forwardId: number) =>
 
 // 转发排序操作
 export const updateForwardOrder = (data: {
-  forwards: Array<{ id: number; inx: number }>;
+  move: Array<{ id: number; expectedInx: number }>;
 }) => Network.post("/forward/update-order", data);
 
 // 修改密码接口

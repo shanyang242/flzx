@@ -214,9 +214,8 @@ export default function ForwardPage({
     isAdmin,
     tokenUserId,
     forwards,
-    setForwards,
     forwardOrder,
-    setForwardOrder,
+    refreshForwardList,
   });
 
   const {

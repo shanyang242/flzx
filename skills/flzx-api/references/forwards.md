@@ -12,7 +12,7 @@
 | `/api/v1/forward/delete` | `{"id":1}` |
 | `/api/v1/forward/force-delete` | `{"id":1}`，跳过常规节点删除确认，谨慎使用 |
 | `/api/v1/forward/diagnose` | `{"forwardId":1}` |
-| `/api/v1/forward/update-order` | `{"forwards":[{"id":1,"inx":0}]}` |
+| `/api/v1/forward/update-order` | 拖动使用 `move`，直接指定序号使用 `forwards`，见下文 |
 | `/api/v1/forward/batch-delete` | `{"ids":[1,2]}` |
 | `/api/v1/forward/batch-pause` | `{"ids":[1,2]}` |
 | `/api/v1/forward/batch-resume` | `{"ids":[1,2]}` |
@@ -20,6 +20,18 @@
 | `/api/v1/forward/batch-change-tunnel` | `{"forwardIds":[1,2],"targetTunnelId":3}` |
 
 批量接口的 `ids` 和 `forwardIds` 每次最多 100 项，按原数组长度检查后去重。先对全部 ID 去重再分批顺序提交。逐批合计成功、待同步、失败数并保留失败明细。响应不确定时停止后续批次并查询当前状态，避免重复写入。
+
+## 调整转发顺序
+
+网页拖动使用 `POST /api/v1/forward/update-order` 的 `move` 参数。按移动后的顺序提交受影响的规则，`expectedInx` 取自上次列表中该规则自己的 `inx`，允许负数和零。互换两条规则的示例如下。
+
+```json
+{"move":[{"id":24,"expectedInx":30},{"id":23,"expectedInx":7}]}
+```
+
+一次移动至少包含两个不同的 ID。后端在同一事务中核对权限和原序号，仅在所选规则当前占用的位置间调整顺序。旧序号重复且会影响排序时，按当前顺序整理涉及账号的序号。普通用户只能移动自己的规则。`code=403` 表示规则不可操作，`code=409` 表示原序号已变化。提交后重新读取列表，遇到冲突或响应不确定时请勿重发旧顺序。
+
+直接指定序号的请求示例为 `{"forwards":[{"id":1,"inx":0}]}`。每次最多 2000 项，不能与 `move` 同时使用。`move` 表示一次整体移动，受 1 MiB 请求体限制。
 
 ## 单条请求去重（1.0.1 起）
 

@@ -159,3 +159,45 @@ export const reorderForwardsPreservingHiddenSlots = (
 
   return changed ? nextFullOrder : null;
 };
+
+// Send a permutation of the affected positions, not a snapshot of every
+// rule's rank. The server checks the original ranks and fills the same slots.
+export const planForwardMove = (
+  ordered: readonly ForwardOrderItem[],
+  visibleIds: readonly number[],
+  activeId: number,
+  overId: number,
+) => {
+  const byId = new Map(ordered.map((item) => [item.id, item]));
+
+  if (visibleIds.some((id) => !byId.has(id))) return null;
+
+  const order = reorderForwardsPreservingHiddenSlots(
+    ordered.map((item) => item.id),
+    visibleIds,
+    activeId,
+    overId,
+  );
+
+  if (!order) return null;
+
+  const changed = new Set(order.filter((id, i) => id !== ordered[i].id));
+
+  // Old all-zero lists can have a local order different from the database's
+  // id tie-break. Persist that order on the first drag for these owners only.
+  if (ordered.every((item) => !item.inx)) {
+    const owners = new Set([...changed].map((id) => byId.get(id)?.userId));
+    const scoped = order.filter((id) => owners.has(byId.get(id)?.userId));
+    const byDatabase = [...scoped].sort((a, b) => a - b);
+
+    scoped.forEach((id, i) => {
+      if (id !== byDatabase[i]) changed.add(id);
+    });
+  }
+
+  const move = order
+    .filter((id) => changed.has(id))
+    .map((id) => ({ id, expectedInx: byId.get(id)?.inx ?? 0 }));
+
+  return { order, move };
+};

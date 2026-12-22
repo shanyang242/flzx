@@ -1,4 +1,3 @@
-import type { Dispatch, SetStateAction } from "react";
 import type { DragEndEvent } from "@dnd-kit/core";
 import type {
   Forward,
@@ -49,7 +48,7 @@ import {
 } from "@/pages/forward/grouping";
 import {
   FORWARD_ORDER_KEY,
-  reorderForwardsPreservingHiddenSlots,
+  planForwardMove,
   sortForwardsWithFallbackOrder,
 } from "@/pages/forward/order";
 import { saveOrder } from "@/utils/order-storage";
@@ -67,9 +66,8 @@ export interface UseForwardGroupingOptions {
   isAdmin: boolean;
   tokenUserId: number | null;
   forwards: Forward[];
-  setForwards: Dispatch<SetStateAction<Forward[]>>;
   forwardOrder: number[];
-  setForwardOrder: Dispatch<SetStateAction<number[]>>;
+  refreshForwardList: (loading?: boolean) => Promise<void>;
 }
 
 /** Manages compact mode, search filters, user/tunnel grouping, collapse persistence, and DnD ordering. */
@@ -78,9 +76,8 @@ export function useForwardGrouping({
   isAdmin,
   tokenUserId,
   forwards,
-  setForwards,
   forwardOrder,
-  setForwardOrder,
+  refreshForwardList,
 }: UseForwardGroupingOptions) {
   const [compactMode, setCompactMode] = useState(false);
 
@@ -424,11 +421,7 @@ export function useForwardGrouping({
   }, [forwards, forwardOrder, isAdmin, tokenUserId]);
 
   const orderedForwards = useMemo((): Forward[] => {
-    if (!forwards || forwards.length === 0) {
-      return [];
-    }
-
-    let filteredForwards = forwards;
+    let filteredForwards = fullOrderedForwards;
 
     if (searchParams.userId !== "all") {
       const targetUserId = parseInt(searchParams.userId);
@@ -468,8 +461,8 @@ export function useForwardGrouping({
       );
     }
 
-    return sortForwardsWithFallbackOrder(filteredForwards, forwardOrder);
-  }, [forwards, forwardOrder, searchParams]);
+    return filteredForwards;
+  }, [fullOrderedForwards, searchParams]);
 
   const availableGroupData = useMemo(
     () => buildAvailableGroupData(forwards),
@@ -703,6 +696,8 @@ export function useForwardGrouping({
     }),
   );
 
+  const savingOrder = useRef(false);
+
   const handleDragEnd = async (event: DragEndEvent) => {
     const { active, over } = event;
 
@@ -780,70 +775,49 @@ export function useForwardGrouping({
         (tunnel) => tunnel.tunnelKey === activeTunnelGroupKey,
       );
 
-      visibleScopeIds = tunnelGroup
-        ? tunnelGroup.items.map((f) => f.id)
-        : sortedForwards.map((f) => f.id);
+      if (!tunnelGroup) return;
+      visibleScopeIds = tunnelGroup.items.map((f) => f.id);
     } else {
       visibleScopeIds = sortedForwards.map((f) => f.id);
     }
 
-    const fullOrderedIds = fullOrderedForwards.map((f) => f.id);
-    const newFullOrder = reorderForwardsPreservingHiddenSlots(
-      fullOrderedIds,
+    const plan = planForwardMove(
+      fullOrderedForwards,
       visibleScopeIds,
       activeId,
       overId,
     );
 
-    if (newFullOrder) {
-      const previousScopedOrder = forwardOrder;
-      const ownForwardIds = new Set(
-        forwards
-          .filter((f) => tokenUserId === null || f.userId === tokenUserId)
-          .map((f) => f.id),
-      );
-      const nextScopedOrder = newFullOrder.filter((id) =>
-        ownForwardIds.has(id),
-      );
+    if (!plan) return;
+    if (savingOrder.current) {
+      toast.error("正在保存排序，请稍后重试");
 
-      setForwardOrder(nextScopedOrder);
-      saveOrder(FORWARD_ORDER_KEY, nextScopedOrder);
+      return;
+    }
 
-      try {
-        const forwardsToUpdate = newFullOrder.map((id, index) => ({
-          id,
-          inx: index,
-        }));
-        const indexById = new Map<number, number>(
-          forwardsToUpdate.map((item) => [item.id, item.inx]),
+    savingOrder.current = true;
+    try {
+      const response = await updateForwardOrder({ move: plan.move });
+
+      if (response.code === 0) {
+        const ownIds = new Set(
+          forwards.filter((f) => f.userId === tokenUserId).map((f) => f.id),
         );
 
-        const response = await updateForwardOrder({
-          forwards: forwardsToUpdate,
-        });
-
-        if (response.code === 0) {
-          setForwards((prev) =>
-            prev.map((forward) => {
-              const updatedInx = indexById.get(forward.id);
-
-              if (updatedInx !== undefined) {
-                return { ...forward, inx: updatedInx };
-              }
-
-              return forward;
-            }),
-          );
-        } else {
-          setForwardOrder(previousScopedOrder);
-          saveOrder(FORWARD_ORDER_KEY, previousScopedOrder);
-          toast.error("保存排序失败：" + (response.msg || "未知错误"));
-        }
-      } catch {
-        setForwardOrder(previousScopedOrder);
-        saveOrder(FORWARD_ORDER_KEY, previousScopedOrder);
-        toast.error("保存排序失败，请重试");
+        saveOrder(
+          FORWARD_ORDER_KEY,
+          plan.order.filter((id) => ownIds.has(id)),
+        );
+      } else {
+        toast.error("保存排序失败：" + (response.msg || "未知错误"));
       }
+    } catch {
+      toast.error("保存排序失败，请重试");
+    } finally {
+      // Resolve concurrent moves, normalized ties, and ambiguous network
+      // failures from the current list instead of replaying our snapshot.
+      await refreshForwardList(false);
+      savingOrder.current = false;
     }
   };
 
