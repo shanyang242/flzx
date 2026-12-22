@@ -110,6 +110,10 @@ func (h *Handler) checkForwardMigrationOwner(r *repo.Repository, f *forwardRecor
 	return h.checkTunnelGrant(r, f.UserID, owner.RoleID, target, true, "迁移", planned)
 }
 
+func newForwardActionDeniedErrorf(format string, args ...any) error {
+	return forwardActionDeniedError{msg: fmt.Sprintf(format, args...)}
+}
+
 func (h *Handler) checkTunnelGrant(r *repo.Repository, userID int64, roleID int, tunnelID int64, checkNumLimit bool, actionVerb string, planned int64) error {
 	if roleID == 0 {
 		return nil
@@ -119,17 +123,17 @@ func (h *Handler) checkTunnelGrant(r *repo.Repository, userID int64, roleID int,
 		return err
 	}
 	if ut == nil {
-		return errors.New("你没有该隧道的权限")
+		return newForwardActionDeniedError("你没有该隧道的权限")
 	}
 	if ut.Status != 1 {
-		return fmt.Errorf("该隧道权限已禁用，无法%s转发", actionVerb)
+		return newForwardActionDeniedErrorf("该隧道权限已禁用，无法%s转发", actionVerb)
 	}
 	nowMs := time.Now().UnixMilli()
 	if isUserTunnelExpired(ut, nowMs) {
-		return fmt.Errorf("该隧道权限已到期，无法%s转发", actionVerb)
+		return newForwardActionDeniedErrorf("该隧道权限已到期，无法%s转发", actionVerb)
 	}
 	if isUserTunnelFlowExceeded(ut) {
-		return fmt.Errorf("该隧道流量已用完，无法%s转发", actionVerb)
+		return newForwardActionDeniedErrorf("该隧道流量已用完，无法%s转发", actionVerb)
 	}
 	if checkNumLimit && ut.Num > 0 {
 		cnt, err := r.CountForwardsByUserAndTunnel(userID, tunnelID)
@@ -138,7 +142,7 @@ func (h *Handler) checkTunnelGrant(r *repo.Repository, userID int64, roleID int,
 		}
 		cnt += h.reservedTunnelSlotCount(userID, tunnelID) + planned
 		if cnt >= int64(ut.Num) {
-			return errors.New("已达到该隧道最大转发规则数上限")
+			return newForwardActionDeniedError("已达到该隧道最大转发规则数上限")
 		}
 	}
 	return nil

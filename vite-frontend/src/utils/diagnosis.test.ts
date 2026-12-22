@@ -13,6 +13,8 @@ import {
   applyDiagnosisStreamStart,
   createInitialDiagnosisProgress,
   createInitialDiagnosisStreamState,
+  executeDiagnosisStreamFetch,
+  extractDiagnosisJsonApiError,
   getDiagnosisQualityDisplay,
   getDiagnosisSummaryCounts,
   mergeDiagnosisResultItem,
@@ -452,4 +454,226 @@ test("quality display matches latency and packet loss thresholds", () => {
     text: "很差",
     color: "danger",
   });
+});
+
+test("duplicate target entries merge by validated stream index across out-of-order arrival and done cleanup", () => {
+  const dup0 = makePlaceholder({
+    description: "入口(Node-A)->目标(198.51.100.10:443)",
+    nodeId: "1",
+    nodeName: "Node-A",
+    targetIp: "198.51.100.10",
+    targetPort: 443,
+  });
+  const dup1 = makePlaceholder({
+    description: "入口(Node-A)->目标(198.51.100.10:443)",
+    nodeId: "1",
+    nodeName: "Node-A",
+    targetIp: "198.51.100.10",
+    targetPort: 443,
+  });
+
+  const createEmpty = (timestamp: number): ForwardResultSample => ({
+    forwardName: "Admin-Dup",
+    timestamp,
+    results: [],
+  });
+
+  let state = applyDiagnosisStreamStart(
+    createInitialDiagnosisStreamState<ForwardResultSample>(createEmpty(100)),
+    { forwardName: "Admin-Dup", total: 2, items: [dup0, dup1] },
+    (_prev, payload, results, timestamp) => ({
+      forwardName: pickDiagnosisLabel(payload.forwardName, "Admin-Dup"),
+      timestamp,
+      results,
+    }),
+    150,
+  );
+
+  // Second duplicate target (index = 1) completes first (out-of-order).
+  state = applyDiagnosisStreamItem(
+    state,
+    {
+      ...dup1,
+      success: true,
+      averageTime: 31,
+      packetLoss: 0,
+      message: "连接成功(第2项)",
+    },
+    { total: 2, completed: 1, success: 1, failed: 0 },
+    createEmpty,
+    200,
+    1,
+  );
+
+  assert.equal(state.result?.results.length, 2);
+  assert.equal(state.result?.results[0].diagnosing, true);
+  assert.equal(state.result?.results[1].diagnosing, false);
+  assert.equal(state.result?.results[1].success, true);
+  assert.equal(state.result?.results[1].averageTime, 31);
+
+  // First duplicate target (index = 0) completes second without overwriting index 1.
+  state = applyDiagnosisStreamItem(
+    state,
+    {
+      ...dup0,
+      success: true,
+      averageTime: 19,
+      packetLoss: 0,
+      message: "连接成功(第1项)",
+    },
+    { total: 2, completed: 2, success: 2, failed: 0 },
+    createEmpty,
+    250,
+    0,
+  );
+
+  assert.equal(state.result?.results[0].diagnosing, false);
+  assert.equal(state.result?.results[0].averageTime, 19);
+  assert.equal(state.result?.results[1].diagnosing, false);
+  assert.equal(state.result?.results[1].averageTime, 31);
+
+  // Done event also finalizes any leftover diagnosing row if an item event was dropped.
+  const partialWithPending = applyDiagnosisStreamStart(
+    createInitialDiagnosisStreamState<ForwardResultSample>(createEmpty(300)),
+    { forwardName: "Admin-Dup", total: 2, items: [dup0, dup1] },
+    (_prev, _payload, results, timestamp) => ({
+      forwardName: "Admin-Dup",
+      timestamp,
+      results,
+    }),
+    310,
+  );
+  const afterSingleItem = applyDiagnosisStreamItem(
+    partialWithPending,
+    { ...dup0, success: true, averageTime: 20, packetLoss: 0 },
+    { total: 2, completed: 1, success: 1, failed: 0 },
+    createEmpty,
+    320,
+    0,
+  );
+  const doneFinalized = applyDiagnosisStreamDone(
+    afterSingleItem,
+    { total: 2, completed: 2, success: 1, failed: 1, timedOut: true },
+    330,
+  );
+
+  assert.equal(doneFinalized.result?.results[0].diagnosing, false);
+  assert.equal(doneFinalized.result?.results[0].success, true);
+  assert.equal(doneFinalized.result?.results[1].diagnosing, false);
+  assert.equal(doneFinalized.result?.results[1].success, false);
+  assert.equal(doneFinalized.result?.results[1].message, "诊断超时");
+});
+
+test("stream preflight JSON errors stop immediately with message while preserving 404 fallback", async () => {
+  assert.deepEqual(
+    extractDiagnosisJsonApiError({ code: -1, msg: "隧道配置不完整", ts: 1 }),
+    {
+      code: -1,
+      message: "隧道配置不完整",
+      unauthorized: false,
+      passwordChangeRequired: false,
+    },
+  );
+  assert.equal(
+    extractDiagnosisJsonApiError({ type: "start", data: { total: 2 } }),
+    null,
+  );
+  assert.equal(extractDiagnosisJsonApiError({ code: 0, msg: "ok" }), null);
+
+  for (const preflightPayload of [
+    {
+      code: -1,
+      msg: "隧道配置不完整",
+      contentType: "application/json; charset=utf-8",
+    },
+    {
+      code: 429,
+      msg: "诊断任务过多，请等待当前诊断完成",
+      contentType: "application/json",
+    },
+    { code: -1, msg: "隧道配置不完整", contentType: "application/x-ndjson" },
+  ]) {
+    let capturedError = "";
+    let itemCount = 0;
+
+    const streamRes = await executeDiagnosisStreamFetch({
+      url: "/api/v1/forward/diagnose/stream",
+      body: { forwardId: 7 },
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            code: preflightPayload.code,
+            msg: preflightPayload.msg,
+            ts: 1700000000000,
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": preflightPayload.contentType },
+          },
+        ),
+      onItem: () => {
+        itemCount += 1;
+      },
+      onError: (msg) => {
+        capturedError = msg;
+      },
+    });
+
+    assert.equal(streamRes.fallback, false);
+    assert.equal(streamRes.completed, false);
+    assert.equal(itemCount, 0);
+    assert.equal(capturedError, preflightPayload.msg);
+
+    // Pre-first-event state records explicit error without 0/0/0 active entries.
+    const initial = createInitialDiagnosisStreamState<ForwardResultSample>({
+      forwardName: "Fwd-1",
+      timestamp: 100,
+      results: [],
+    });
+    const failedState = applyDiagnosisStreamInterrupted(
+      initial,
+      capturedError,
+      false,
+      200,
+    );
+
+    assert.equal(failedState.error, preflightPayload.msg);
+    assert.equal(failedState.result?.results.length, 0);
+    assert.equal(failedState.progress.total, 0);
+  }
+
+  // HTTP 404 still triggers compatible non-stream fallback without firing onError.
+  let errorOn404 = "";
+  const fallback404 = await executeDiagnosisStreamFetch({
+    url: "/api/v1/tunnel/diagnose/stream",
+    body: { tunnelId: 3 },
+    fetchFn: async () => new Response("not found", { status: 404 }),
+    onItem: () => {},
+    onError: (msg) => {
+      errorOn404 = msg;
+    },
+  });
+
+  assert.equal(fallback404.fallback, true);
+  assert.equal(fallback404.completed, false);
+  assert.equal(errorOn404, "");
+
+  // HTTP 200 JSON code=401 triggers unauthorized callback without fallback.
+  let unauthorizedCalled = 0;
+  const authErrRes = await executeDiagnosisStreamFetch({
+    url: "/api/v1/forward/diagnose/stream",
+    body: { forwardId: 9 },
+    fetchFn: async () =>
+      new Response(JSON.stringify({ code: 401, msg: "未登录或token已过期" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    onItem: () => {},
+    onUnauthorized: () => {
+      unauthorizedCalled += 1;
+    },
+  });
+
+  assert.equal(authErrRes.fallback, false);
+  assert.equal(unauthorizedCalled, 1);
 });

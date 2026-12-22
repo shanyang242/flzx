@@ -86,29 +86,38 @@ func TestWriteDiagnosisErrorClassifiesSentinelsAndInternalErrors(t *testing.T) {
 			wantMsg:  "普通用户的目标地址 \"127.0.0.1:80\" 不允许指向本机、内网或特殊用途地址",
 		},
 		{
+			name:     "quota denied business error stays -1",
+			err:      newForwardActionDeniedError("中转流量已用完，无法诊断转发"),
+			wantCode: -1,
+			wantMsg:  "中转流量已用完，无法诊断转发",
+		},
+		{
 			name:     "stream unsupported",
 			err:      errDiagnosisStreamUnsupported,
 			wantCode: -1,
 			wantMsg:  "当前服务不支持流式响应",
 		},
 		{
-			name:     "unclassified internal error with Chinese keywords stays -2",
+			name:     "unclassified internal error with Chinese keywords is sanitized to -2",
 			err:      errors.New("sqlite 内部错误：表不存在"),
 			wantCode: -2,
-			wantMsg:  "sqlite 内部错误：表不存在",
+			wantMsg:  response.InternalErrorMessage,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			writeDiagnosisError(rec, tc.err)
+			writeDiagnosisError(rec, "test.diagnose", tc.err)
 			var out response.R
 			if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
 				t.Fatalf("decode response: %v", err)
 			}
 			if out.Code != tc.wantCode || out.Msg != tc.wantMsg {
 				t.Fatalf("got code=%d msg=%q, want code=%d msg=%q", out.Code, out.Msg, tc.wantCode, tc.wantMsg)
+			}
+			if strings.Contains(out.Msg, "sqlite") {
+				t.Fatalf("leaked internal error details in response: %q", out.Msg)
 			}
 		})
 	}
@@ -373,5 +382,92 @@ func TestDiagnosisConcurrencyLimitAndSlotReleaseOnFailureAndCancel(t *testing.T)
 				t.Fatalf("%s left diagnosis slot unreleased for user %d: %d", tc.path, tc.uid, got)
 			}
 		}
+	})
+}
+
+func TestDiagnosisStorageErrorsAreSanitizedOnNormalAndStreamEndpoints(t *testing.T) {
+	router, h, r, secret := setupUsersTestRouter(t)
+	now := time.Now().UnixMilli()
+
+	if err := r.DB().Exec(`
+		INSERT INTO user(id, user, pwd, role_id, exp_time, flow, flow_mib, in_flow, out_flow, flow_reset_time, num, created_time, updated_time, status)
+		VALUES(30, 'diag_db_user', '$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy', 1, ?, 10, 10240, 0, 0, 0, 5, ?, ?, 1)
+	`, now+86_400_000, now, now).Error; err != nil {
+		t.Fatal(err)
+	}
+	nodeID := seedRelayTargetNode(t, r, "diag-db-node", "198.51.100.40")
+	tunnelID := seedTunnelForNftables(t, h, "diag-db-tunnel", nodeID)
+	if err := r.DB().Create(&model.UserTunnel{UserID: 30, TunnelID: tunnelID, Flow: 10, FlowMiB: 10240, Num: 5, Status: 1}).Error; err != nil {
+		t.Fatal(err)
+	}
+	fwdID, err := r.CreateForwardTx(30, "diag_db_user", "db-err-fwd", tunnelID, "192.0.2.40:443", "round", now, 1, []int64{nodeID}, 30009, "", 0, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	adminTok, err := authtest.Session(r, 1, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	userTok, err := authtest.Session(r, 30, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertSanitizedInternalError := func(t *testing.T, tok, path string, body map[string]any, actorID int64) {
+		t.Helper()
+		res := postJSON(t, router, tok, path, body)
+		if res.Code != -2 || res.Msg != response.InternalErrorMessage {
+			t.Fatalf("%s expected sanitized internal error (-2 %q), got code=%d msg=%q", path, response.InternalErrorMessage, res.Code, res.Msg)
+		}
+		lower := strings.ToLower(res.Msg)
+		for _, leaked := range []string{"sql", "no such table", "tunnel", "forward"} {
+			if strings.Contains(lower, leaked) {
+				t.Fatalf("%s leaked internal keyword %q in msg=%q", path, leaked, res.Msg)
+			}
+		}
+		if got := h.diagnosisInFlightCount(actorID); got != 0 {
+			t.Fatalf("%s leaked diagnosis concurrency slot for user %d: %d", path, actorID, got)
+		}
+	}
+
+	withBrokenTable := func(t *testing.T, table string, fn func()) {
+		t.Helper()
+		broken := table + "_broken_diag_test"
+		if err := r.DB().Exec("ALTER TABLE " + table + " RENAME TO " + broken).Error; err != nil {
+			t.Fatalf("rename %s: %v", table, err)
+		}
+		t.Cleanup(func() {
+			_ = r.DB().Exec("ALTER TABLE " + broken + " RENAME TO " + table).Error
+		})
+		fn()
+		if err := r.DB().Exec("ALTER TABLE " + broken + " RENAME TO " + table).Error; err != nil {
+			t.Fatalf("restore %s: %v", table, err)
+		}
+	}
+
+	t.Run("normal user tunnel query failure is sanitized on both forward endpoints", func(t *testing.T) {
+		withBrokenTable(t, "tunnel", func() {
+			assertSanitizedInternalError(t, userTok, "/api/v1/forward/diagnose", map[string]any{"forwardId": fwdID}, 30)
+			assertSanitizedInternalError(t, userTok, "/api/v1/forward/diagnose/stream", map[string]any{"forwardId": fwdID}, 30)
+			assertSanitizedInternalError(t, adminTok, "/api/v1/tunnel/diagnose", map[string]any{"tunnelId": tunnelID}, 1)
+			assertSanitizedInternalError(t, adminTok, "/api/v1/tunnel/diagnose/stream", map[string]any{"tunnelId": tunnelID}, 1)
+		})
+	})
+
+	t.Run("normal user quota query failure is not misclassified as client error", func(t *testing.T) {
+		withBrokenTable(t, "user_tunnel", func() {
+			assertSanitizedInternalError(t, userTok, "/api/v1/forward/diagnose", map[string]any{"forwardId": fwdID}, 30)
+			assertSanitizedInternalError(t, userTok, "/api/v1/forward/diagnose/stream", map[string]any{"forwardId": fwdID}, 30)
+		})
+	})
+
+	t.Run("chain lookup failure after lease acquisition releases slot and sanitizes error", func(t *testing.T) {
+		withBrokenTable(t, "chain_tunnel", func() {
+			assertSanitizedInternalError(t, userTok, "/api/v1/forward/diagnose", map[string]any{"forwardId": fwdID}, 30)
+			assertSanitizedInternalError(t, userTok, "/api/v1/forward/diagnose/stream", map[string]any{"forwardId": fwdID}, 30)
+			assertSanitizedInternalError(t, adminTok, "/api/v1/tunnel/diagnose", map[string]any{"tunnelId": tunnelID}, 1)
+			assertSanitizedInternalError(t, adminTok, "/api/v1/tunnel/diagnose/stream", map[string]any{"tunnelId": tunnelID}, 1)
+		})
 	})
 }

@@ -400,7 +400,7 @@ func (h *Handler) forwardDiagnose(w http.ResponseWriter, r *http.Request) {
 	}
 	prepared, err := h.prepareForwardDiagnosisRequest(r, id)
 	if err != nil {
-		writeDiagnosisError(w, err)
+		writeDiagnosisError(w, "forward.diagnose", err)
 		return
 	}
 	defer prepared.release()

@@ -8,6 +8,7 @@ import { SharedDiagnosisModal } from "@/components/diagnosis-modal";
 export interface DiagnosisModalProps {
   currentDiagnosisForward: Forward | null;
   diagnosisAbortRef: MutableRefObject<AbortController | null>;
+  diagnosisError?: string | null;
   diagnosisLoading: boolean;
   diagnosisModalOpen: boolean;
   diagnosisProgress: DiagnosisProgress;
@@ -21,6 +22,7 @@ export interface DiagnosisModalProps {
 export function DiagnosisModal({
   currentDiagnosisForward,
   diagnosisAbortRef,
+  diagnosisError,
   diagnosisLoading,
   diagnosisModalOpen,
   diagnosisProgress,
@@ -31,6 +33,7 @@ export function DiagnosisModal({
 }: DiagnosisModalProps) {
   return (
     <SharedDiagnosisModal
+      error={diagnosisError}
       isOpen={diagnosisModalOpen}
       loading={diagnosisLoading}
       progress={diagnosisProgress}

@@ -47,9 +47,51 @@ export interface DiagnosisResultBase {
 export interface DiagnosisStreamState<TResult extends DiagnosisResultBase> {
   result: TResult | null;
   progress: DiagnosisProgress;
+  error?: string | null;
 }
 
 export type DiagnosisStartPayload = Record<string, unknown>;
+
+export interface DiagnosisJsonApiError {
+  code: number;
+  message: string;
+  unauthorized: boolean;
+  passwordChangeRequired: boolean;
+}
+
+export interface DiagnosisStreamItemEventPayload<TItem = DiagnosisEntry> {
+  index: number;
+  result: TItem;
+  progress: DiagnosisProgressInput;
+}
+
+export interface DiagnosisStreamFetchCallbacks<TItem = DiagnosisEntry> {
+  onStart?: (payload: Record<string, unknown>) => void;
+  onItem: (payload: DiagnosisStreamItemEventPayload<TItem>) => void;
+  onDone?: (payload: DiagnosisProgressInput) => void;
+  onError?: (message: string) => void;
+}
+
+export interface DiagnosisStreamFetchResult {
+  fallback: boolean;
+  completed: boolean;
+  timedOut: boolean;
+  receivedItems: number;
+}
+
+export interface ExecuteDiagnosisStreamFetchOptions<TItem = DiagnosisEntry>
+  extends DiagnosisStreamFetchCallbacks<TItem> {
+  url: string;
+  body: Record<string, unknown>;
+  fetchFn?: typeof fetch;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+  onUnauthorized?: () => void;
+  onPasswordChangeRequired?: () => void;
+}
+
+const DEFAULT_DIAGNOSIS_STREAM_TIMEOUT_MS = 2 * 60 * 1000;
+const MAX_SPARSE_DIAGNOSIS_SLOT_INDEX = 512;
 
 export function createInitialDiagnosisProgress(): DiagnosisProgress {
   return {
@@ -77,6 +119,7 @@ export function createInitialDiagnosisStreamState<
   return {
     result,
     progress: createInitialDiagnosisProgress(),
+    error: null,
   };
 }
 
@@ -171,6 +214,44 @@ export function isSameDiagnosisEntry(
   );
 }
 
+export function isValidDiagnosisItemIndex(index: unknown): index is number {
+  return typeof index === "number" && Number.isInteger(index) && index >= 0;
+}
+
+export function extractDiagnosisJsonApiError(
+  payload: unknown,
+  fallbackMessage = "诊断失败",
+): DiagnosisJsonApiError | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return null;
+  }
+
+  const record = payload as Record<string, unknown>;
+
+  if (typeof record.type === "string" && record.type.trim() !== "") {
+    return null;
+  }
+
+  if (
+    typeof record.code !== "number" ||
+    !Number.isFinite(record.code) ||
+    record.code === 0
+  ) {
+    return null;
+  }
+
+  const rawMessage = typeof record.msg === "string" ? record.msg.trim() : "";
+  const message = rawMessage || fallbackMessage;
+
+  return {
+    code: record.code,
+    message,
+    unauthorized: record.code === 401,
+    passwordChangeRequired:
+      record.code === 403 && rawMessage === "请先修改默认用户名和密码",
+  };
+}
+
 export function mergeDiagnosisStartResults(
   prevResults: readonly DiagnosisEntry[] | undefined,
   payloadItems: unknown,
@@ -206,15 +287,50 @@ export function applyDiagnosisStartProgress(
   };
 }
 
+const createPendingSlotPlaceholder = (): DiagnosisEntry => ({
+  success: false,
+  diagnosing: true,
+  description: "诊断中...",
+  nodeName: "-",
+  nodeId: "-",
+  targetIp: "-",
+  message: "诊断中...",
+});
+
 export function mergeDiagnosisResultItem(
   prevResults: readonly DiagnosisEntry[] | undefined,
   incoming: DiagnosisEntry,
+  itemIndex?: number,
 ): DiagnosisEntry[] {
   const nextResults = prevResults ? [...prevResults] : [];
   const mergedItem: DiagnosisEntry = {
     ...incoming,
     diagnosing: false,
   };
+
+  if (isValidDiagnosisItemIndex(itemIndex)) {
+    if (itemIndex < nextResults.length) {
+      nextResults[itemIndex] = mergedItem;
+
+      return nextResults;
+    }
+
+    if (itemIndex === nextResults.length) {
+      nextResults.push(mergedItem);
+
+      return nextResults;
+    }
+
+    if (itemIndex < MAX_SPARSE_DIAGNOSIS_SLOT_INDEX) {
+      while (nextResults.length < itemIndex) {
+        nextResults.push(createPendingSlotPlaceholder());
+      }
+      nextResults[itemIndex] = mergedItem;
+
+      return nextResults;
+    }
+  }
+
   const existingIndex = nextResults.findIndex((item) =>
     isSameDiagnosisEntry(item, incoming),
   );
@@ -269,6 +385,7 @@ export function applyDiagnosisStreamStart<TResult extends DiagnosisResultBase>(
   return {
     result: buildResult(prev.result, payload, results, now),
     progress: applyDiagnosisStartProgress(prev.progress, payload.total),
+    error: null,
   };
 }
 
@@ -278,6 +395,7 @@ export function applyDiagnosisStreamItem<TResult extends DiagnosisResultBase>(
   progress: DiagnosisProgressInput,
   createEmpty: (timestamp: number) => TResult,
   now = Date.now(),
+  itemIndex?: number,
 ): DiagnosisStreamState<TResult> {
   const base = prev.result ?? createEmpty(now);
 
@@ -285,19 +403,61 @@ export function applyDiagnosisStreamItem<TResult extends DiagnosisResultBase>(
     result: {
       ...base,
       timestamp: now,
-      results: mergeDiagnosisResultItem(base.results, incoming),
+      results: mergeDiagnosisResultItem(base.results, incoming, itemIndex),
     },
     progress: normalizeDiagnosisProgress(progress),
+    error: null,
   };
 }
 
 export function applyDiagnosisStreamDone<TResult extends DiagnosisResultBase>(
   prev: DiagnosisStreamState<TResult>,
   progress: DiagnosisProgressInput,
+  now = Date.now(),
 ): DiagnosisStreamState<TResult> {
+  const normalized = normalizeDiagnosisProgress(progress);
+
+  if (!prev.result || prev.result.results.length === 0) {
+    return {
+      ...prev,
+      progress: normalized,
+      error: null,
+    };
+  }
+
+  const finalMessage = normalized.timedOut ? "诊断超时" : "诊断未返回结果";
+  const { results, changed } = finalizeIncompleteDiagnosisEntries(
+    prev.result.results,
+    finalMessage,
+  );
+
+  if (!changed) {
+    return {
+      ...prev,
+      progress: normalized,
+      error: null,
+    };
+  }
+
+  const summarized = summarizeDiagnosisResultsProgress(
+    results,
+    normalized.timedOut,
+  );
+
   return {
-    ...prev,
-    progress: normalizeDiagnosisProgress(progress),
+    result: {
+      ...prev.result,
+      timestamp: now,
+      results,
+    },
+    progress: {
+      total: Math.max(normalized.total, summarized.total),
+      completed: Math.max(normalized.completed, summarized.completed),
+      success: summarized.success,
+      failed: Math.max(normalized.failed, summarized.failed),
+      timedOut: normalized.timedOut,
+    },
+    error: null,
   };
 }
 
@@ -311,13 +471,14 @@ export function applyDiagnosisStreamInterrupted<
 ): DiagnosisStreamState<TResult> {
   const nextTimedOut = Boolean(timedOut || prev.progress.timedOut);
 
-  if (!prev.result) {
-    return nextTimedOut === prev.progress.timedOut
-      ? prev
-      : {
-          ...prev,
-          progress: { ...prev.progress, timedOut: nextTimedOut },
-        };
+  if (!prev.result || prev.result.results.length === 0) {
+    const resolvedError = message.trim() || "诊断失败";
+
+    return {
+      ...prev,
+      progress: { ...prev.progress, timedOut: nextTimedOut },
+      error: resolvedError,
+    };
   }
 
   const { results, changed } = finalizeIncompleteDiagnosisEntries(
@@ -346,6 +507,7 @@ export function applyDiagnosisStreamInterrupted<
       ...summarized,
       total: Math.max(prev.progress.total, summarized.total),
     },
+    error: null,
   };
 }
 
@@ -355,6 +517,7 @@ export function applyDiagnosisFallbackSuccess<
   return {
     result: resultData,
     progress: summarizeDiagnosisResultsProgress(resultData.results),
+    error: null,
   };
 }
 
@@ -364,5 +527,401 @@ export function applyDiagnosisFallbackFailure<
   return {
     result: fallbackResult,
     progress: createFailedDiagnosisProgress(),
+    error: null,
   };
+}
+
+const normalizeStreamEventProgress = (
+  payload: unknown,
+  fallback: DiagnosisProgressInput,
+): DiagnosisProgressInput => {
+  if (!payload || typeof payload !== "object") {
+    return fallback;
+  }
+  const candidate = payload as Record<string, unknown>;
+  const total = Number(candidate.total);
+  const completed = Number(candidate.completed);
+  const success = Number(candidate.success);
+  const failed = Number(candidate.failed);
+
+  return {
+    total: Number.isFinite(total) && total >= 0 ? total : fallback.total,
+    completed:
+      Number.isFinite(completed) && completed >= 0
+        ? completed
+        : fallback.completed,
+    success:
+      Number.isFinite(success) && success >= 0 ? success : fallback.success,
+    failed: Number.isFinite(failed) && failed >= 0 ? failed : fallback.failed,
+    timedOut:
+      typeof candidate.timedOut === "boolean"
+        ? candidate.timedOut
+        : fallback.timedOut,
+  };
+};
+
+const combineAbortSignals = (signals: AbortSignal[]): AbortSignal => {
+  const controller = new AbortController();
+  const onAbort = () => {
+    if (!controller.signal.aborted) {
+      controller.abort();
+    }
+  };
+
+  signals.forEach((signal) => {
+    if (signal.aborted) {
+      onAbort();
+
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
+  return controller.signal;
+};
+
+const parseStreamErrorMessage = (err: unknown, fallback: string): string => {
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+
+  return fallback;
+};
+
+export async function executeDiagnosisStreamFetch<TItem = DiagnosisEntry>({
+  url,
+  body,
+  fetchFn = fetch,
+  signal,
+  timeoutMs = DEFAULT_DIAGNOSIS_STREAM_TIMEOUT_MS,
+  onStart,
+  onItem,
+  onDone,
+  onError,
+  onUnauthorized,
+  onPasswordChangeRequired,
+}: ExecuteDiagnosisStreamFetchOptions<TItem>): Promise<DiagnosisStreamFetchResult> {
+  let receivedItems = 0;
+  let completed = false;
+  let timedOut = false;
+  let jsonApiErrorHandled = false;
+  let currentProgress: DiagnosisProgressInput = {
+    total: 0,
+    completed: 0,
+    success: 0,
+    failed: 0,
+  };
+
+  const timeoutController = new AbortController();
+  const timeoutId = setTimeout(() => {
+    timedOut = true;
+    timeoutController.abort();
+  }, timeoutMs);
+
+  const mergedSignal = signal
+    ? combineAbortSignals([timeoutController.signal, signal])
+    : timeoutController.signal;
+
+  const dispatchJsonApiError = (apiErr: DiagnosisJsonApiError) => {
+    jsonApiErrorHandled = true;
+    if (apiErr.unauthorized) {
+      onUnauthorized?.();
+
+      return;
+    }
+    if (apiErr.passwordChangeRequired) {
+      onPasswordChangeRequired?.();
+
+      return;
+    }
+    onError?.(apiErr.message);
+  };
+
+  const processLine = (line: string): boolean => {
+    if (!line) {
+      return true;
+    }
+    let parsed: Record<string, unknown>;
+
+    try {
+      const value = JSON.parse(line) as unknown;
+
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return true;
+      }
+      parsed = value as Record<string, unknown>;
+    } catch {
+      return true;
+    }
+
+    const apiError = extractDiagnosisJsonApiError(parsed, "诊断失败");
+
+    if (apiError) {
+      dispatchJsonApiError(apiError);
+
+      return false;
+    }
+
+    const eventType =
+      typeof parsed.type === "string" ? parsed.type.toLowerCase() : "";
+
+    if (eventType === "start") {
+      if (parsed.data && typeof parsed.data === "object") {
+        const startData = parsed.data as Record<string, unknown>;
+        const startTotal = Number(startData.total);
+
+        if (Number.isFinite(startTotal) && startTotal >= 0) {
+          currentProgress = { ...currentProgress, total: startTotal };
+        }
+        onStart?.(startData);
+      }
+
+      return true;
+    }
+
+    if (eventType === "item") {
+      if (!parsed.data || typeof parsed.data !== "object") {
+        return true;
+      }
+      const itemData = parsed.data as Record<string, unknown>;
+      const index = Number(itemData.index);
+      const result = itemData.result as TItem | undefined;
+
+      if (!Number.isFinite(index) || !result || typeof result !== "object") {
+        return true;
+      }
+      const progress = normalizeStreamEventProgress(
+        itemData.progress,
+        currentProgress,
+      );
+
+      currentProgress = progress;
+      receivedItems += 1;
+      onItem({
+        index,
+        result,
+        progress,
+      });
+
+      return true;
+    }
+
+    if (eventType === "done") {
+      completed = true;
+      const donePayload =
+        parsed.data && typeof parsed.data === "object"
+          ? (parsed.data as Record<string, unknown>)
+          : {};
+      const doneProgress = normalizeStreamEventProgress(
+        donePayload.progress ?? donePayload,
+        currentProgress,
+      );
+
+      if (typeof donePayload.timedOut === "boolean") {
+        doneProgress.timedOut = donePayload.timedOut;
+        timedOut = donePayload.timedOut;
+      }
+      currentProgress = doneProgress;
+      onDone?.(doneProgress);
+    }
+
+    return true;
+  };
+
+  try {
+    const response = await fetchFn(url, {
+      method: "POST",
+      credentials: "include",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/x-ndjson, application/json",
+        "X-FLZX-Browser": "1",
+      },
+      body: JSON.stringify(body),
+      signal: mergedSignal,
+    });
+
+    if (response.status === 401) {
+      onUnauthorized?.();
+
+      return {
+        fallback: false,
+        completed: false,
+        timedOut: false,
+        receivedItems,
+      };
+    }
+
+    if (response.status === 404) {
+      return {
+        fallback: true,
+        completed: false,
+        timedOut: false,
+        receivedItems,
+      };
+    }
+
+    const contentType = (
+      response.headers.get("content-type") || ""
+    ).toLowerCase();
+
+    if (
+      !response.ok ||
+      !response.body ||
+      contentType.includes("application/json")
+    ) {
+      const fallbackMessage = !response.ok
+        ? `请求失败(${response.status})`
+        : "诊断失败";
+      let rawText = "";
+
+      try {
+        rawText = await response.text();
+      } catch {}
+
+      const trimmedText = rawText.trim();
+
+      if (trimmedText) {
+        try {
+          const parsedBody = JSON.parse(trimmedText) as unknown;
+          const apiErr = extractDiagnosisJsonApiError(
+            parsedBody,
+            fallbackMessage,
+          );
+
+          if (apiErr) {
+            dispatchJsonApiError(apiErr);
+
+            return {
+              fallback: false,
+              completed: false,
+              timedOut: false,
+              receivedItems,
+            };
+          }
+        } catch {}
+      }
+
+      if (!response.ok || !response.body) {
+        onError?.(fallbackMessage);
+
+        return {
+          fallback: false,
+          completed: false,
+          timedOut: false,
+          receivedItems,
+        };
+      }
+
+      for (const rawLine of rawText.split("\n")) {
+        if (!processLine(rawLine.trim())) {
+          break;
+        }
+      }
+
+      return {
+        fallback: false,
+        completed,
+        timedOut,
+        receivedItems,
+      };
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+
+      if (done) {
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+
+      buffer = lines.pop() ?? "";
+      for (const rawLine of lines) {
+        if (!processLine(rawLine.trim())) {
+          try {
+            await reader.cancel();
+          } catch {}
+          buffer = "";
+          break;
+        }
+      }
+      if (jsonApiErrorHandled) {
+        break;
+      }
+    }
+
+    if (!jsonApiErrorHandled) {
+      const tail = buffer.trim();
+
+      if (tail) {
+        processLine(tail);
+      }
+    }
+
+    if (!jsonApiErrorHandled && !completed && timedOut) {
+      const timeoutProgress = {
+        ...currentProgress,
+        timedOut: true,
+      };
+
+      onDone?.(timeoutProgress);
+    }
+
+    return {
+      fallback: false,
+      completed,
+      timedOut,
+      receivedItems,
+    };
+  } catch (error) {
+    if (timedOut) {
+      const timeoutProgress = {
+        ...currentProgress,
+        timedOut: true,
+      };
+
+      onDone?.(timeoutProgress);
+
+      return {
+        fallback: false,
+        completed: false,
+        timedOut: true,
+        receivedItems,
+      };
+    }
+
+    if (signal?.aborted) {
+      return {
+        fallback: false,
+        completed: false,
+        timedOut: false,
+        receivedItems,
+      };
+    }
+
+    if (receivedItems === 0) {
+      return {
+        fallback: true,
+        completed: false,
+        timedOut: false,
+        receivedItems,
+      };
+    }
+
+    onError?.(parseStreamErrorMessage(error, "流式诊断中断"));
+
+    return {
+      fallback: false,
+      completed: false,
+      timedOut: false,
+      receivedItems,
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }

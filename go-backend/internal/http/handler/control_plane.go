@@ -12,8 +12,9 @@ import (
 )
 
 var (
-	errForwardNotFound = errors.New("forward not found")
-	errTunnelNotFound  = errors.New("隧道不存在")
+	errForwardNotFound    = errors.New("forward not found")
+	errTunnelNotFound     = errors.New("隧道不存在")
+	errNodeRecordNotFound = errors.New("服务器不存在")
 )
 
 type forwardRecord = model.ForwardRecord
@@ -104,7 +105,7 @@ func (h *Handler) getNodeRecord(nodeID int64) (*nodeRecord, error) {
 		return nil, err
 	}
 	if n == nil {
-		return nil, errors.New("服务器不存在")
+		return nil, errNodeRecordNotFound
 	}
 	return n, nil
 }

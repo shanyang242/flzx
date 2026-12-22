@@ -2,6 +2,7 @@ package handler
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -43,23 +44,73 @@ type nodeMutationInput struct {
 	UDPListenAddr string
 }
 
+func optionalNodeStringField(req map[string]interface{}, key, typeErrMsg string) (string, bool, error) {
+	raw, exists := req[key]
+	if !exists {
+		return "", false, nil
+	}
+	switch v := raw.(type) {
+	case nil:
+		return "", true, nil
+	case string:
+		return strings.TrimSpace(v), true, nil
+	default:
+		return "", true, errors.New(typeErrMsg)
+	}
+}
+
+func optionalNodePortField(req map[string]interface{}) (string, bool, error) {
+	raw, exists := req["port"]
+	if !exists {
+		return "", false, nil
+	}
+	switch v := raw.(type) {
+	case nil:
+		return "", true, nil
+	case string:
+		return strings.TrimSpace(v), true, nil
+	case json.Number:
+		s := strings.TrimSpace(v.String())
+		if _, err := strconv.Atoi(s); err != nil {
+			return "", true, errors.New("端口格式错误，应为 1-65535 范围内的端口或区间")
+		}
+		return s, true, nil
+	default:
+		return "", true, errors.New("端口格式错误，应为 1-65535 范围内的端口或区间")
+	}
+}
+
+func nullStringTrimmed(ns sql.NullString) string {
+	if !ns.Valid {
+		return ""
+	}
+	return strings.TrimSpace(ns.String)
+}
+
 // parseNodeMutationInput parses and validates the fields shared by nodeCreate
 // and nodeUpdate. When existing is nil (create), name and serverIp are required
-// and an omitted expiryTime defaults to NULL; when existing is non-nil (update),
-// omitted name, serverIp, and expiryTime preserve the existing values while
-// explicit empty or invalid values are rejected.
+// and omitted optional fields take create defaults; when existing is non-nil
+// (update), omitted fields preserve existing values while explicit empty values
+// clear optional fields (or reset listen addresses to "[::]") and reject empty
+// required fields (name, serverIp, port).
 func parseNodeMutationInput(req map[string]interface{}, existing *model.Node) (nodeMutationInput, error) {
 	var out nodeMutationInput
 
-	rawName, hasName := req["name"]
-	rawServerIP, hasServerIP := req["serverIp"]
+	nameVal, hasName, err := optionalNodeStringField(req, "name", "服务器名称格式错误")
+	if err != nil {
+		return out, err
+	}
+	serverIPVal, hasServerIP, err := optionalNodeStringField(req, "serverIp", "服务器地址格式错误")
+	if err != nil {
+		return out, err
+	}
 	if existing == nil || hasName {
-		out.Name = asString(rawName)
+		out.Name = nameVal
 	} else {
 		out.Name = strings.TrimSpace(existing.Name)
 	}
 	if existing == nil || hasServerIP {
-		out.ServerIP = asString(rawServerIP)
+		out.ServerIP = serverIPVal
 	} else {
 		out.ServerIP = strings.TrimSpace(existing.ServerIP)
 	}
@@ -70,8 +121,20 @@ func parseNodeMutationInput(req map[string]interface{}, existing *model.Node) (n
 		return out, err
 	}
 
-	portSpec := defaultString(asString(req["port"]), defaultNodePortSpec)
-	if len(portrange.Parse(portSpec)) == 0 {
+	portVal, hasPort, err := optionalNodePortField(req)
+	if err != nil {
+		return out, err
+	}
+	var portSpec string
+	switch {
+	case existing == nil:
+		portSpec = defaultString(portVal, defaultNodePortSpec)
+	case !hasPort:
+		portSpec = defaultString(strings.TrimSpace(existing.Port), defaultNodePortSpec)
+	default:
+		portSpec = portVal
+	}
+	if strings.TrimSpace(portSpec) == "" || len(portrange.Parse(portSpec)) == 0 {
 		return out, errors.New("端口格式错误，应为 1-65535 范围内的端口或区间")
 	}
 	out.PortSpec = portSpec
@@ -86,14 +149,100 @@ func parseNodeMutationInput(req map[string]interface{}, existing *model.Node) (n
 	}
 	out.ExpiryTime = expiryTime
 
-	out.ServerIPV4 = nullableText(asString(req["serverIpV4"]))
-	out.ServerIPV6 = nullableText(asString(req["serverIpV6"]))
-	out.InterfaceName = strings.TrimSpace(asString(req["interfaceName"]))
-	out.ExtraIPs = nullableText(asString(req["extraIPs"]))
-	out.Remark = nullableText(strings.TrimSpace(asString(req["remark"])))
-	out.RenewalCycle = nullableText(normalizeNodeRenewalCycle(asString(req["renewalCycle"])))
-	out.TCPListenAddr = defaultString(asString(req["tcpListenAddr"]), defaultNodeListenAddr)
-	out.UDPListenAddr = defaultString(asString(req["udpListenAddr"]), defaultNodeListenAddr)
+	v4Val, hasV4, err := optionalNodeStringField(req, "serverIpV4", "IPv4地址格式错误")
+	if err != nil {
+		return out, err
+	}
+	if hasV4 && v4Val != "" {
+		if ip, ipErr := netip.ParseAddr(v4Val); ipErr != nil || !ip.Is4() {
+			return out, errors.New("请输入有效的IPv4地址")
+		}
+	}
+	if existing != nil && !hasV4 {
+		out.ServerIPV4 = nullableText(nullStringTrimmed(existing.ServerIPV4))
+	} else {
+		out.ServerIPV4 = nullableText(v4Val)
+	}
+
+	v6Val, hasV6, err := optionalNodeStringField(req, "serverIpV6", "IPv6地址格式错误")
+	if err != nil {
+		return out, err
+	}
+	if hasV6 && v6Val != "" {
+		trimmedV6 := v6Val
+		if strings.HasPrefix(trimmedV6, "[") && strings.HasSuffix(trimmedV6, "]") {
+			trimmedV6 = trimmedV6[1 : len(trimmedV6)-1]
+		}
+		if ip, ipErr := netip.ParseAddr(trimmedV6); ipErr != nil || !ip.Is6() {
+			return out, errors.New("请输入有效的IPv6地址")
+		}
+	}
+	if existing != nil && !hasV6 {
+		out.ServerIPV6 = nullableText(nullStringTrimmed(existing.ServerIPV6))
+	} else {
+		out.ServerIPV6 = nullableText(v6Val)
+	}
+
+	ifaceVal, hasIface, err := optionalNodeStringField(req, "interfaceName", "出口网卡格式错误")
+	if err != nil {
+		return out, err
+	}
+	if existing != nil && !hasIface {
+		out.InterfaceName = nullStringTrimmed(existing.InterfaceName)
+	} else {
+		out.InterfaceName = ifaceVal
+	}
+
+	extraVal, hasExtra, err := optionalNodeStringField(req, "extraIPs", "附加IP格式错误")
+	if err != nil {
+		return out, err
+	}
+	if existing != nil && !hasExtra {
+		out.ExtraIPs = nullableText(nullStringTrimmed(existing.ExtraIPs))
+	} else {
+		out.ExtraIPs = nullableText(extraVal)
+	}
+
+	remarkVal, hasRemark, err := optionalNodeStringField(req, "remark", "备注格式错误")
+	if err != nil {
+		return out, err
+	}
+	if existing != nil && !hasRemark {
+		out.Remark = nullableText(nullStringTrimmed(existing.Remark))
+	} else {
+		out.Remark = nullableText(remarkVal)
+	}
+
+	cycleVal, hasCycle, err := optionalNodeStringField(req, "renewalCycle", "续期周期格式错误")
+	if err != nil {
+		return out, err
+	}
+	if existing != nil && !hasCycle {
+		out.RenewalCycle = nullableText(normalizeNodeRenewalCycle(nullStringTrimmed(existing.RenewalCycle)))
+	} else {
+		out.RenewalCycle = nullableText(normalizeNodeRenewalCycle(cycleVal))
+	}
+
+	tcpVal, hasTCP, err := optionalNodeStringField(req, "tcpListenAddr", "TCP监听地址格式错误")
+	if err != nil {
+		return out, err
+	}
+	if existing != nil && !hasTCP {
+		out.TCPListenAddr = defaultString(strings.TrimSpace(existing.TCPListenAddr), defaultNodeListenAddr)
+	} else {
+		out.TCPListenAddr = defaultString(tcpVal, defaultNodeListenAddr)
+	}
+
+	udpVal, hasUDP, err := optionalNodeStringField(req, "udpListenAddr", "UDP监听地址格式错误")
+	if err != nil {
+		return out, err
+	}
+	if existing != nil && !hasUDP {
+		out.UDPListenAddr = defaultString(strings.TrimSpace(existing.UDPListenAddr), defaultNodeListenAddr)
+	} else {
+		out.UDPListenAddr = defaultString(udpVal, defaultNodeListenAddr)
+	}
+
 	return out, nil
 }
 

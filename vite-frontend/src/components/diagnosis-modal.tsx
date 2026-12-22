@@ -303,6 +303,7 @@ export function DiagnosisResultsList({
 }
 
 export interface SharedDiagnosisModalProps {
+  error?: string | null;
   isOpen: boolean;
   loading: boolean;
   onOpenChange: (open: boolean) => void;
@@ -317,6 +318,7 @@ export interface SharedDiagnosisModalProps {
 
 /** Shared modal view for streaming forward and tunnel diagnosis results. */
 export function SharedDiagnosisModal({
+  error,
   isOpen,
   loading,
   onOpenChange,
@@ -328,6 +330,12 @@ export function SharedDiagnosisModal({
   subjectTypeLabel,
   title,
 }: SharedDiagnosisModalProps) {
+  const hasEntries =
+    Boolean(results && results.length > 0) || progress.total > 0;
+  const showActiveView = Boolean(
+    loading || error || progress.timedOut || hasEntries,
+  );
+
   return (
     <Modal
       classNames={{
@@ -358,7 +366,7 @@ export function SharedDiagnosisModal({
               )}
             </ModalHeader>
             <ModalBody className="bg-transparent">
-              {results ? (
+              {showActiveView ? (
                 <div className="space-y-4">
                   {loading && <DiagnosisProgressBanner progress={progress} />}
 
@@ -371,12 +379,28 @@ export function SharedDiagnosisModal({
                     />
                   )}
 
-                  <DiagnosisSummaryBar progress={progress} results={results} />
+                  {error && !progress.timedOut && (
+                    <Alert
+                      color="danger"
+                      description={error}
+                      title="诊断失败"
+                      variant="flat"
+                    />
+                  )}
 
-                  <DiagnosisResultsList
-                    results={results}
-                    sectionTitle={sectionTitle}
-                  />
+                  {hasEntries && results && (
+                    <>
+                      <DiagnosisSummaryBar
+                        progress={progress}
+                        results={results}
+                      />
+
+                      <DiagnosisResultsList
+                        results={results}
+                        sectionTitle={sectionTitle}
+                      />
+                    </>
+                  )}
                 </div>
               ) : (
                 <div className="py-16 text-center">

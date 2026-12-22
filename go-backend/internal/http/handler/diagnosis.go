@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -168,7 +169,7 @@ func (h *Handler) acquireDiagnosisLease(userID int64, roleID int) (func(), error
 	}, nil
 }
 
-func writeDiagnosisError(w http.ResponseWriter, err error) {
+func writeDiagnosisError(w http.ResponseWriter, op string, err error) {
 	switch {
 	case errors.Is(err, errDiagnosisRateLimited):
 		response.WriteJSON(w, response.Err(429, errDiagnosisRateLimited.Error()))
@@ -177,11 +178,12 @@ func writeDiagnosisError(w http.ResponseWriter, err error) {
 	case errors.Is(err, errTunnelNotFound):
 		response.WriteJSON(w, response.ErrDefault("隧道不存在"))
 	case errors.Is(err, errDiagnosisClient),
+		errors.Is(err, errForwardActionDenied),
 		errors.Is(err, errForwardRuntimeInvalid),
 		errors.Is(err, errDiagnosisStreamUnsupported):
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 	default:
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeInternalError(w, op, err)
 	}
 }
 
@@ -199,7 +201,7 @@ func (h *Handler) prepareForwardDiagnosisRequest(r *http.Request, forwardID int6
 			return nil, newDiagnosisClientError("隧道已禁用，无法诊断转发")
 		}
 		if qErr := h.checkUserForwardActionAllowed(actorUserID, actorRole, forward.TunnelID, "诊断"); qErr != nil {
-			return nil, newDiagnosisClientError(qErr.Error())
+			return nil, qErr
 		}
 	}
 	release, err := h.acquireDiagnosisLease(actorUserID, actorRole)
@@ -220,7 +222,10 @@ func (h *Handler) prepareForwardDiagnosisRequest(r *http.Request, forwardID int6
 }
 
 func (h *Handler) prepareTunnelDiagnosisRequest(r *http.Request, tunnelID int64) (*preparedTunnelDiagnosis, error) {
-	actorUserID, actorRole, _ := userRoleFromRequest(r)
+	actorUserID, actorRole, err := userRoleFromRequest(r)
+	if err != nil {
+		return nil, err
+	}
 	release, err := h.acquireDiagnosisLease(actorUserID, actorRole)
 	if err != nil {
 		return nil, err
@@ -535,7 +540,12 @@ func (h *Handler) appendPathDiagnosis(ctx context.Context, results *[]map[string
 	fromNode, err := h.cachedNode(nodeCache, fromNodeID)
 	if err != nil {
 		item["success"] = false
-		item["message"] = err.Error()
+		if errors.Is(err, errNodeRecordNotFound) {
+			item["message"] = err.Error()
+		} else {
+			log.Printf("internal error (diagnosis.cachedNode): %v", err)
+			item["message"] = response.InternalErrorMessage
+		}
 		*results = append(*results, item)
 		return
 	}

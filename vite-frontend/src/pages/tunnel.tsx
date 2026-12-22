@@ -196,8 +196,11 @@ export default function TunnelPage({
   const [diagnosisState, setDiagnosisState] = useState<
     DiagnosisStreamState<DiagnosisResult>
   >(() => createInitialDiagnosisStreamState());
-  const { result: diagnosisResult, progress: diagnosisProgress } =
-    diagnosisState;
+  const {
+    result: diagnosisResult,
+    progress: diagnosisProgress,
+    error: diagnosisError,
+  } = diagnosisState;
   const diagnosisAbortRef = useRef<AbortController | null>(null);
 
   // 表单状态
@@ -633,7 +636,7 @@ export default function TunnelPage({
               ),
             );
           },
-          onItem: ({ result, progress }) => {
+          onItem: ({ index, result, progress }) => {
             if (abortController.signal.aborted) {
               return;
             }
@@ -643,6 +646,8 @@ export default function TunnelPage({
                 result,
                 progress,
                 createEmptyResult,
+                Date.now(),
+                index,
               ),
             );
           },
@@ -1813,6 +1818,7 @@ export default function TunnelPage({
       <TunnelDiagnosisModal
         currentDiagnosisTunnel={currentDiagnosisTunnel}
         diagnosisAbortRef={diagnosisAbortRef}
+        diagnosisError={diagnosisError ?? null}
         diagnosisLoading={diagnosisLoading}
         diagnosisModalOpen={diagnosisModalOpen}
         diagnosisProgress={diagnosisProgress}

@@ -216,14 +216,18 @@ func forwardListenAddr(addr string, port int) string {
 }
 
 // IsValidNodeAddress ensures the address is strictly a host or host:port.
-// It explicitly denies schemes (http://, https://), paths (/...), and query params (?).
+// It explicitly denies schemes (http://, https://), paths (/...), query/fragment
+// components, whitespace, malformed hostnames, and non-numeric or out-of-range ports.
 func IsValidNodeAddress(addr string) error {
 	addr = strings.TrimSpace(addr)
+	if addr == "" {
+		return fmt.Errorf("服务器地址不能为空")
+	}
 	if strings.Contains(addr, "://") {
 		return fmt.Errorf("address must not contain scheme (e.g. http://)")
 	}
-	if strings.ContainsAny(addr, "/?") {
-		return fmt.Errorf("address must not contain path or query parameters")
+	if strings.ContainsAny(addr, "/?# \t\n\r@") {
+		return fmt.Errorf("address must not contain path, query, fragment, or whitespace")
 	}
 	// A bare IPv6 literal contains multiple colons, so net.SplitHostPort treats
 	// it as a malformed host:port pair. Accept IP literals before attempting
@@ -231,12 +235,62 @@ func IsValidNodeAddress(addr string) error {
 	if _, err := netip.ParseAddr(addr); err == nil {
 		return nil
 	}
+	if strings.HasPrefix(addr, "[") && strings.HasSuffix(addr, "]") {
+		inner := addr[1 : len(addr)-1]
+		if ip, err := netip.ParseAddr(inner); err == nil && ip.Is6() {
+			return nil
+		}
+		return fmt.Errorf("invalid address format")
+	}
 
-	_, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		if !strings.Contains(err.Error(), "missing port in address") {
+	if strings.Contains(addr, ":") || strings.ContainsAny(addr, "[]") {
+		host, portStr, err := net.SplitHostPort(addr)
+		if err != nil || host == "" || portStr == "" {
 			return fmt.Errorf("invalid address format")
 		}
+		port, err := strconv.ParseUint(portStr, 10, 16)
+		if err != nil || port < 1 || port > 65535 {
+			return fmt.Errorf("invalid port in address")
+		}
+		if strings.HasPrefix(addr, "[") {
+			if ip, ipErr := netip.ParseAddr(host); ipErr != nil || !ip.Is6() {
+				return fmt.Errorf("invalid IPv6 host in address")
+			}
+			return nil
+		}
+		if ip, ipErr := netip.ParseAddr(host); ipErr == nil && ip.Is4() {
+			return nil
+		}
+		if !isValidNodeHostname(host) {
+			return fmt.Errorf("invalid host in address")
+		}
+		return nil
+	}
+
+	if !isValidNodeHostname(addr) {
+		return fmt.Errorf("invalid address format")
 	}
 	return nil
+}
+
+func isValidNodeHostname(host string) bool {
+	trimmed := strings.TrimSuffix(host, ".")
+	if trimmed == "" || len(trimmed) > 253 {
+		return false
+	}
+	labels := strings.Split(trimmed, ".")
+	for _, label := range labels {
+		if !panelHostLabel.MatchString(label) {
+			return false
+		}
+	}
+	last := labels[len(labels)-1]
+	allDigits := true
+	for i := 0; i < len(last); i++ {
+		if last[i] < '0' || last[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	return !allDigits
 }

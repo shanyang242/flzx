@@ -20,13 +20,13 @@
 {"name":"入口服务器","serverIp":"203.0.113.10","port":"30000-39999"}
 ```
 
-`serverIp` 不得包含 `https://`、路径或查询参数。它是服务器地址，不是节点连接面板的地址。节点密钥由后端生成，不自行伪造。
+`serverIp` 必须为字符串，仅接受合法 IPv4、IPv6（含 `[IPv6]:端口`）或主机名（可选 `:1-65535` 数字端口），不得为布尔/数值或包含 `https://`、空白字符、路径、查询参数及非法端口。它是服务器地址，不是节点连接面板的地址。节点密钥由后端生成，不自行伪造。
 
 可维护 `serverIpV4`、`serverIpV6`、`extraIPs`、`tcpListenAddr`、`udpListenAddr`、`interfaceName`、`remark`、`expiryTime`、`renewalCycle`。续期周期可为 `month`、`quarter`、`year` 或 `<n>m` / `<n>y`。
 
 `expiryTime` 接受整数毫秒时间戳或对应的十进制字符串，最大值为 `253402300799999`（UTC 9999-12-31 当天最后一毫秒）。传 `0` 或 `null` 清空日期。省略该字段时，创建节点不设到期时间，更新节点保留原日期。负数、超出范围或格式错误的值会导致本次写入失败。
 
-创建成功不保证返回新 ID；再查列表确认。更新时若省略 `name` 或 `serverIp` 会保留原值，显式传空或非法地址会被拒绝；其余可选字段（端口范围、监听配置、备注、续期周期等）更新前仍应读取现值并一并传回，避免遗漏字段被写成空值或默认值。节点连接状态由 agent 上报，不通过编辑 `status` 假装上线。
+创建成功不保证返回新 ID；再查列表确认。更新时省略的字段（`name`、`serverIp`、`port`、`tcpListenAddr`、`udpListenAddr`、`interfaceName`、`serverIpV4`、`serverIpV6`、`extraIPs`、`remark`、`expiryTime`、`renewalCycle`）均保留数据库现值；显式传空字符串或 `null` 会清空可选文本字段（`tcpListenAddr`、`udpListenAddr` 显式传空时恢复为 `[::]`），而显式传空的 `name`、`serverIp`、`port` 或类型/格式非法的地址会被拒绝。节点连接状态由 agent 上报，不通过编辑 `status` 假装上线。
 
 ## 安装命令
 

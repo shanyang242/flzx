@@ -131,8 +131,11 @@ export function useForwardCrud({
   const [diagnosisState, setDiagnosisState] = useState<
     DiagnosisStreamState<ForwardDiagnosisResult>
   >(() => createInitialDiagnosisStreamState());
-  const { result: diagnosisResult, progress: diagnosisProgress } =
-    diagnosisState;
+  const {
+    result: diagnosisResult,
+    progress: diagnosisProgress,
+    error: diagnosisError,
+  } = diagnosisState;
   const diagnosisAbortRef = useRef<AbortController | null>(null);
   const [addressModalTitle, setAddressModalTitle] = useState("");
   const [addressList, setAddressList] = useState<ForwardAddressItem[]>([]);
@@ -606,7 +609,7 @@ export function useForwardCrud({
               ),
             );
           },
-          onItem: ({ result, progress }) => {
+          onItem: ({ index, result, progress }) => {
             if (abortController.signal.aborted) {
               return;
             }
@@ -616,6 +619,8 @@ export function useForwardCrud({
                 result,
                 progress,
                 createEmptyResult,
+                Date.now(),
+                index,
               ),
             );
           },
@@ -782,6 +787,7 @@ export function useForwardCrud({
     forwardToDelete,
     forwardToResetFlow,
     currentDiagnosisForward,
+    diagnosisError: diagnosisError ?? null,
     diagnosisResult,
     diagnosisProgress,
     diagnosisAbortRef,

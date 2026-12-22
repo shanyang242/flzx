@@ -132,7 +132,7 @@ func (h *Handler) tunnelDiagnoseStream(w http.ResponseWriter, r *http.Request) {
 	}
 	prepared, err := h.prepareTunnelDiagnosisRequest(r, id)
 	if err != nil {
-		writeDiagnosisError(w, err)
+		writeDiagnosisError(w, "tunnel.diagnose.stream", err)
 		return
 	}
 	defer prepared.release()
@@ -149,7 +149,7 @@ func (h *Handler) tunnelDiagnoseStream(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(err, errDiagnosisStreamUnsupported) {
-			writeDiagnosisError(w, err)
+			writeDiagnosisError(w, "tunnel.diagnose.stream", err)
 			return
 		}
 		return
@@ -167,7 +167,7 @@ func (h *Handler) forwardDiagnoseStream(w http.ResponseWriter, r *http.Request) 
 	}
 	prepared, err := h.prepareForwardDiagnosisRequest(r, id)
 	if err != nil {
-		writeDiagnosisError(w, err)
+		writeDiagnosisError(w, "forward.diagnose.stream", err)
 		return
 	}
 	defer prepared.release()
@@ -183,7 +183,7 @@ func (h *Handler) forwardDiagnoseStream(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if errors.Is(err, errDiagnosisStreamUnsupported) {
-			writeDiagnosisError(w, err)
+			writeDiagnosisError(w, "forward.diagnose.stream", err)
 			return
 		}
 		return

@@ -715,7 +715,7 @@ func (h *Handler) tunnelDiagnose(w http.ResponseWriter, r *http.Request) {
 	}
 	prepared, err := h.prepareTunnelDiagnosisRequest(r, id)
 	if err != nil {
-		writeDiagnosisError(w, err)
+		writeDiagnosisError(w, "tunnel.diagnose", err)
 		return
 	}
 	defer prepared.release()

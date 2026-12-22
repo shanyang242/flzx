@@ -47,7 +47,11 @@ import {
   UNCATEGORIZED_FORWARD_TUNNEL_NAME,
   UNKNOWN_FORWARD_USER_NAME,
 } from "@/pages/forward/grouping";
-import { FORWARD_ORDER_KEY } from "@/pages/forward/order";
+import {
+  FORWARD_ORDER_KEY,
+  reorderForwardsPreservingHiddenSlots,
+  sortForwardsWithFallbackOrder,
+} from "@/pages/forward/order";
 import { saveOrder } from "@/utils/order-storage";
 
 export interface ForwardSearchParams {
@@ -406,6 +410,19 @@ export function useForwardGrouping({
     };
   }, []);
 
+  const fullOrderedForwards = useMemo((): Forward[] => {
+    if (!forwards || forwards.length === 0) {
+      return [];
+    }
+
+    const reorderableForwards =
+      !isAdmin && tokenUserId !== null
+        ? forwards.filter((f) => f.userId === tokenUserId)
+        : forwards;
+
+    return sortForwardsWithFallbackOrder(reorderableForwards, forwardOrder);
+  }, [forwards, forwardOrder, isAdmin, tokenUserId]);
+
   const orderedForwards = useMemo((): Forward[] => {
     if (!forwards || forwards.length === 0) {
       return [];
@@ -451,47 +468,7 @@ export function useForwardGrouping({
       );
     }
 
-    if (!filteredForwards || filteredForwards.length === 0) {
-      return [];
-    }
-
-    const sortedByDb = [...filteredForwards].sort((a, b) => {
-      const aInx = a.inx ?? 0;
-      const bInx = b.inx ?? 0;
-
-      if (aInx !== bInx) {
-        return aInx - bInx;
-      }
-
-      return (a.id ?? 0) - (b.id ?? 0);
-    });
-
-    if (
-      forwardOrder &&
-      forwardOrder.length > 0 &&
-      sortedByDb.every((f) => f.inx === undefined || f.inx === 0)
-    ) {
-      const forwardMap = new Map(filteredForwards.map((f) => [f.id, f]));
-      const localSortedForwards: Forward[] = [];
-
-      forwardOrder.forEach((id) => {
-        const forward = forwardMap.get(id);
-
-        if (forward) {
-          localSortedForwards.push(forward);
-        }
-      });
-
-      filteredForwards.forEach((forward) => {
-        if (!forwardOrder.includes(forward.id)) {
-          localSortedForwards.push(forward);
-        }
-      });
-
-      return localSortedForwards;
-    }
-
-    return sortedByDb;
+    return sortForwardsWithFallbackOrder(filteredForwards, forwardOrder);
   }, [forwards, forwardOrder, searchParams]);
 
   const availableGroupData = useMemo(
@@ -765,7 +742,7 @@ export function useForwardGrouping({
       return;
     }
 
-    if (!forwardOrder || forwardOrder.length === 0) return;
+    if (!forwards || forwards.length === 0) return;
 
     const activeId = Number(active.id);
     const overId = Number(over.id);
@@ -774,14 +751,19 @@ export function useForwardGrouping({
 
     const activeForward = forwards.find((forward) => forward.id === activeId);
     const overForward = forwards.find((forward) => forward.id === overId);
-    const activeUserId = activeForward?.userId ?? 0;
-    const overUserId = overForward?.userId ?? 0;
+
+    if (!activeForward || !overForward) return;
+
+    const activeUserId = activeForward.userId ?? 0;
+    const overUserId = overForward.userId ?? 0;
     const activeTunnelGroupKey = buildForwardTunnelGroupKey(
-      activeForward?.tunnelName,
+      activeForward.tunnelName,
     );
     const overTunnelGroupKey = buildForwardTunnelGroupKey(
-      overForward?.tunnelName,
+      overForward.tunnelName,
     );
+
+    let visibleScopeIds: number[];
 
     // 非精简模式仅允许在同一用户+隧道分组内拖拽，避免混排
     if (!compactMode) {
@@ -791,35 +773,50 @@ export function useForwardGrouping({
       ) {
         return;
       }
-    }
+      const userGroup = groupedForwards.find(
+        (group) => group.userId === activeUserId,
+      );
+      const tunnelGroup = userGroup?.tunnels.find(
+        (tunnel) => tunnel.tunnelKey === activeTunnelGroupKey,
+      );
 
-    let oldIndex: number;
-    let newIndex: number;
-    let currentOrder: number[];
-
-    if (compactMode) {
-      currentOrder = sortedForwards.map((f) => f.id);
-      oldIndex = currentOrder.indexOf(activeId);
-      newIndex = currentOrder.indexOf(overId);
+      visibleScopeIds = tunnelGroup
+        ? tunnelGroup.items.map((f) => f.id)
+        : sortedForwards.map((f) => f.id);
     } else {
-      currentOrder = forwardOrder;
-      oldIndex = forwardOrder.indexOf(activeId);
-      newIndex = forwardOrder.indexOf(overId);
+      visibleScopeIds = sortedForwards.map((f) => f.id);
     }
 
-    if (oldIndex !== -1 && newIndex !== -1 && oldIndex !== newIndex) {
-      const newOrder = arrayMove(currentOrder, oldIndex, newIndex);
+    const fullOrderedIds = fullOrderedForwards.map((f) => f.id);
+    const newFullOrder = reorderForwardsPreservingHiddenSlots(
+      fullOrderedIds,
+      visibleScopeIds,
+      activeId,
+      overId,
+    );
 
-      if (!compactMode) {
-        setForwardOrder(newOrder);
-        saveOrder(FORWARD_ORDER_KEY, newOrder);
-      }
+    if (newFullOrder) {
+      const previousScopedOrder = forwardOrder;
+      const ownForwardIds = new Set(
+        forwards
+          .filter((f) => tokenUserId === null || f.userId === tokenUserId)
+          .map((f) => f.id),
+      );
+      const nextScopedOrder = newFullOrder.filter((id) =>
+        ownForwardIds.has(id),
+      );
+
+      setForwardOrder(nextScopedOrder);
+      saveOrder(FORWARD_ORDER_KEY, nextScopedOrder);
 
       try {
-        const forwardsToUpdate = newOrder.map((id, index) => ({
+        const forwardsToUpdate = newFullOrder.map((id, index) => ({
           id,
           inx: index,
         }));
+        const indexById = new Map<number, number>(
+          forwardsToUpdate.map((item) => [item.id, item.inx]),
+        );
 
         const response = await updateForwardOrder({
           forwards: forwardsToUpdate,
@@ -828,21 +825,23 @@ export function useForwardGrouping({
         if (response.code === 0) {
           setForwards((prev) =>
             prev.map((forward) => {
-              const updatedForward = forwardsToUpdate.find(
-                (f) => f.id === forward.id,
-              );
+              const updatedInx = indexById.get(forward.id);
 
-              if (updatedForward) {
-                return { ...forward, inx: updatedForward.inx };
+              if (updatedInx !== undefined) {
+                return { ...forward, inx: updatedInx };
               }
 
               return forward;
             }),
           );
         } else {
+          setForwardOrder(previousScopedOrder);
+          saveOrder(FORWARD_ORDER_KEY, previousScopedOrder);
           toast.error("保存排序失败：" + (response.msg || "未知错误"));
         }
       } catch {
+        setForwardOrder(previousScopedOrder);
+        saveOrder(FORWARD_ORDER_KEY, previousScopedOrder);
         toast.error("保存排序失败，请重试");
       }
     }

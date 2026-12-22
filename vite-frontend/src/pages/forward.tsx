@@ -263,6 +263,7 @@ export default function ForwardPage({
     forwardToDelete,
     forwardToResetFlow,
     currentDiagnosisForward,
+    diagnosisError,
     diagnosisResult,
     diagnosisProgress,
     diagnosisAbortRef,
@@ -627,6 +628,7 @@ export default function ForwardPage({
       <DiagnosisModal
         currentDiagnosisForward={currentDiagnosisForward}
         diagnosisAbortRef={diagnosisAbortRef}
+        diagnosisError={diagnosisError}
         diagnosisLoading={diagnosisLoading}
         diagnosisModalOpen={diagnosisModalOpen}
         diagnosisProgress={diagnosisProgress}

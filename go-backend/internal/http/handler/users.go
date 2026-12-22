@@ -111,6 +111,19 @@ func (h *Handler) checkUserForwardQuotaForResume(userID int64, roleID int, tunne
 	return h.checkUserTunnelQuotaForAction(userID, roleID, tunnelID, false, "恢复")
 }
 
+var errForwardActionDenied = errors.New("forward action denied")
+
+type forwardActionDeniedError struct {
+	msg string
+}
+
+func (e forwardActionDeniedError) Error() string { return e.msg }
+func (e forwardActionDeniedError) Unwrap() error { return errForwardActionDenied }
+
+func newForwardActionDeniedError(msg string) error {
+	return forwardActionDeniedError{msg: msg}
+}
+
 func (h *Handler) checkUserForwardActionAllowed(userID int64, roleID int, tunnelID int64, actionVerb string) error {
 	if roleID == 0 {
 		return nil
@@ -120,14 +133,14 @@ func (h *Handler) checkUserForwardActionAllowed(userID int64, roleID int, tunnel
 		return err
 	}
 	if u == nil || u.Status != 1 {
-		return errors.New("账号已停用，无法" + actionVerb + "转发")
+		return newForwardActionDeniedError("账号已停用，无法" + actionVerb + "转发")
 	}
 	nowMs := time.Now().UnixMilli()
 	if isUserForwardExpired(u, nowMs) {
-		return errors.New("账号中转已到期，无法" + actionVerb + "转发")
+		return newForwardActionDeniedError("账号中转已到期，无法" + actionVerb + "转发")
 	}
 	if isUserForwardFlowExceeded(u) {
-		return errors.New("中转流量已用完，无法" + actionVerb + "转发")
+		return newForwardActionDeniedError("中转流量已用完，无法" + actionVerb + "转发")
 	}
 	return h.checkUserTunnelQuotaForAction(userID, roleID, tunnelID, false, actionVerb)
 }
