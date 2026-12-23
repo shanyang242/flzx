@@ -125,15 +125,8 @@ const KEYBOARD_SENSOR_OPTIONS = {
 };
 
 export default function NodePage({
-  embedded = false,
-  active = true,
-  addRequest = 0,
   onEditorChange,
 }: {
-  embedded?: boolean;
-  active?: boolean;
-  /** Bumped by the 节点 page header's 新建节点 when embedded. */
-  addRequest?: number;
   onEditorChange?: (open: boolean) => void;
 }) {
   const { t: tr } = useI18n();
@@ -158,7 +151,6 @@ export default function NodePage({
   const [submitLoading, setSubmitLoading] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
-  const isActive = active;
   const [nodeToDelete, setNodeToDelete] = useState<Node | null>(null);
   const [form, setForm] = useState<NodeForm>({
     id: null,
@@ -251,9 +243,9 @@ export default function NodePage({
   }, []);
 
   useEffect(() => {
-    if (isActive) void loadBizCounts();
-  }, [isActive, loadBizCounts]);
-  useVisiblePolling(loadBizCounts, 60_000, isActive);
+    void loadBizCounts();
+  }, [loadBizCounts]);
+  useVisiblePolling(loadBizCounts, 60_000);
 
   const handleNodeOffline = useCallback((nodeId: number) => {
     setNodeList((prev) =>
@@ -268,11 +260,10 @@ export default function NodePage({
     );
   }, []);
 
-  const { clearOfflineTimer, scheduleNodeOffline, clearAllOfflineTimers } =
-    useNodeOfflineTimers({
-      delayMs: 3000,
-      onNodeOffline: handleNodeOffline,
-    });
+  const { clearOfflineTimer, scheduleNodeOffline } = useNodeOfflineTimers({
+    delayMs: 3000,
+    onNodeOffline: handleNodeOffline,
+  });
 
   // 加载节点列表
   const nodesLoadingRef = useRef(false);
@@ -373,23 +364,17 @@ export default function NodePage({
   );
 
   const { wsConnected, wsConnecting, wsStarting, usingPollingFallback } =
-    useNodeRealtime({ onMessages: handleWebSocketMessages, enabled: isActive });
+    useNodeRealtime({ onMessages: handleWebSocketMessages });
 
   useEffect(() => {
-    if (!isActive) {
-      clearAllOfflineTimers();
-
-      return;
-    }
     // With cached data on screen, reload without the loading state.
-    loadNodes({ silent: pageCached(PAGE) });
-  }, [isActive, clearAllOfflineTimers, loadNodes]);
+    void loadNodes({ silent: pageCached(PAGE) });
+  }, [loadNodes]);
 
   // Periodic silent refresh keeps non-WebSocket node fields up to date.
   useVisiblePolling(
     useCallback(() => loadNodes({ silent: true }), [loadNodes]),
     15_000,
-    isActive,
   );
 
   const validateHostname = (host: string): boolean => {
@@ -522,11 +507,6 @@ export default function NodePage({
     resetForm();
   };
 
-  useEffect(() => {
-    if (addRequest > 0) handleAdd();
-    // Only a new request opens the dialog.
-  }, [addRequest]);
-
   // 编辑节点
   const handleEdit = useCallback((node: Node) => {
     setDialogTitle("编辑服务器");
@@ -568,16 +548,16 @@ export default function NodePage({
   }, [dialogVisible, onEditorChange]);
 
   useEffect(() => {
-    if (!dialogVisible || !form.id || import.meta.env.VITE_DEMO === "true") {
+    if (
+      !dialogVisible ||
+      !form.id ||
+      import.meta.env.VITE_DEMO === "true" ||
+      document.visibilityState === "hidden" ||
+      navigator.onLine === false
+    )
       return;
-    }
+    // Refresh once on entry. The page poll also runs while editing.
     void loadNodes({ silent: true });
-    const timer = window.setInterval(
-      () => void loadNodes({ silent: true }),
-      15000,
-    );
-
-    return () => window.clearInterval(timer);
   }, [dialogVisible, form.id, loadNodes]);
 
   useEffect(() => {
@@ -1147,18 +1127,16 @@ export default function NodePage({
   );
 
   return (
-    <PageShell embedded={embedded}>
-      {!embedded && (
-        <PageHeader
-          description={tr("查看节点负载、网络速率和到期时间")}
-          primary={{
-            key: "add",
-            label: tr("新建服务器"),
-            onPress: handleAdd,
-          }}
-          title={tr("服务器")}
-        />
-      )}
+    <PageShell>
+      <PageHeader
+        description={tr("查看节点负载、网络速率和到期时间")}
+        primary={{
+          key: "add",
+          label: tr("新建服务器"),
+          onPress: handleAdd,
+        }}
+        title={tr("服务器")}
+      />
 
       {selectMode ? (
         <SelectionBar
@@ -1184,8 +1162,6 @@ export default function NodePage({
         />
       ) : (
         <PageToolbar
-          // Inside the 服务器 hub the action sits here, as on the other
-          // tabbed pages; standalone, it is in the header.
           more={[
             {
               key: "batch",
@@ -1195,11 +1171,6 @@ export default function NodePage({
             },
           ]}
           placeholder={tr("搜索名称或 IP")}
-          primary={
-            embedded
-              ? { key: "add", label: tr("新建服务器"), onPress: handleAdd }
-              : undefined
-          }
           search={currentSearchKeyword}
           onSearch={setCurrentSearchKeyword}
         >

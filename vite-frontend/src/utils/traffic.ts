@@ -1,9 +1,6 @@
-import { t } from "@/i18n";
-
 export type TrafficUnit = "MB" | "GB" | "TB" | "PB";
 
 export const MIB = 1024 * 1024;
-export const GIB = 1024 * MIB;
 
 export const TRAFFIC_UNIT_MIB: Record<TrafficUnit, number> = {
   MB: 1,
@@ -80,12 +77,6 @@ export function flowLimitMiB(flowGB: number, flowMiB?: number): number {
 
 export function flowLimitBytes(flowGB: number, flowMiB?: number): number {
   return flowLimitMiB(flowGB, flowMiB) * MIB;
-}
-
-export function formatFlowLimit(flowGB: number, flowMiB?: number): string {
-  if (flowGB === 99999 && !flowMiB) return t("无限制");
-
-  return formatTraffic(flowLimitBytes(flowGB, flowMiB));
 }
 
 export function preferredTrafficUnit(mib: number): TrafficUnit {

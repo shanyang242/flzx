@@ -1,4 +1,3 @@
-import { formatTraffic } from "@/utils/traffic";
 // 格式化速度
 export const formatSpeed = (bytesPerSecond: number): string => {
   if (!Number.isFinite(bytesPerSecond) || bytesPerSecond < 0) return "—";
@@ -34,10 +33,4 @@ export const formatUptime = (seconds: number): string => {
   } else {
     return `${minutes}分钟`;
   }
-};
-
-// 格式化流量
-
-export const formatFlow = (bytes: number): string => {
-  return formatTraffic(bytes);
 };

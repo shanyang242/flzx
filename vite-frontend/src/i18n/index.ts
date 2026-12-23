@@ -1,11 +1,5 @@
-export type Locale = "zh-CN";
-
 if (typeof document !== "undefined") {
   document.documentElement.lang = "zh-CN";
-}
-
-export function getLocale(): Locale {
-  return "zh-CN";
 }
 
 function interpolate(

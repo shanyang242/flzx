@@ -7,8 +7,6 @@ import {
 
 import { getPublicConfigByName } from "@/api";
 
-export type SiteConfig = typeof siteConfig;
-
 // 缓存相关常量
 const VERSION = import.meta.env.VITE_APP_VERSION || "dev";
 const APP_VERSION = VERSION;

@@ -13,7 +13,6 @@ type Config struct {
 	DBPath         string
 	DatabaseURL    string
 	JWTSecret      string
-	LogDir         string
 	TrustedProxies string
 	AllowedOrigins string
 }
@@ -25,7 +24,6 @@ func FromEnv() Config {
 		DBPath:         getEnv("DB_PATH", "/app/data/flzx.db"),
 		DatabaseURL:    getEnv("DATABASE_URL", ""),
 		JWTSecret:      getEnv("JWT_SECRET", ""),
-		LogDir:         getEnv("LOG_DIR", "/app/logs"),
 		TrustedProxies: os.Getenv("FLZX_TRUSTED_PROXIES"),
 		AllowedOrigins: os.Getenv("FLZX_ALLOWED_ORIGINS"),
 	}

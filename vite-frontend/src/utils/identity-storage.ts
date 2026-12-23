@@ -6,7 +6,3 @@ export function getStoredValue(storage: Storage, key: string): string | null {
 export function setStoredValue(storage: Storage, key: string, value: string) {
   storage.setItem(key, value);
 }
-
-export function removeStoredValue(storage: Storage, key: string) {
-  storage.removeItem(key);
-}

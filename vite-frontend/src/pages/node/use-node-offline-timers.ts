@@ -56,6 +56,5 @@ export const useNodeOfflineTimers = ({
   return {
     clearOfflineTimer,
     scheduleNodeOffline,
-    clearAllOfflineTimers,
   };
 };

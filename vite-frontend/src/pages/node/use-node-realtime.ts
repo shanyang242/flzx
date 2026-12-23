@@ -14,7 +14,6 @@ export interface NodeRealtimeMessage {
 interface UseNodeRealtimeOptions {
   onMessage?: (message: NodeRealtimeMessage) => void;
   onMessages?: (messages: NodeRealtimeMessage[]) => void;
-  enabled?: boolean;
 }
 
 const MAX_STANDARD_RECONNECT_ATTEMPTS = 5;
@@ -275,20 +274,13 @@ function subscribeState(listener: () => void) {
 }
 
 const getState = () => state;
-const inactiveState = { ...state };
-const getInactiveState = () => inactiveState;
-const subscribeInactive = () => () => {};
 
 export const useNodeRealtime = ({
   onMessage,
   onMessages,
-  enabled = true,
 }: UseNodeRealtimeOptions) => {
   const handlersRef = useRef({ onMessage, onMessages });
-  const shared = useSyncExternalStore(
-    enabled ? subscribeState : subscribeInactive,
-    enabled ? getState : getInactiveState,
-  );
+  const shared = useSyncExternalStore(subscribeState, getState);
   // A page that subscribes while the shared socket is already open has
   // nothing to wait for; until its effect runs, report the shared state.
   const [subscribed, setSubscribed] = useState(false);
@@ -298,7 +290,6 @@ export const useNodeRealtime = ({
   }, [onMessage, onMessages]);
 
   useEffect(() => {
-    if (!enabled) return;
     // The online demo has no server to stream from.
     const deliver = (messages: NodeRealtimeMessage[]) => {
       if (handlersRef.current.onMessages) {
@@ -317,7 +308,7 @@ export const useNodeRealtime = ({
       unsubscribe();
       setSubscribed(false);
     };
-  }, [enabled]);
+  }, []);
 
   if (IS_DEMO) {
     // The demo shows the nodes as connected (it has no live stream).
@@ -337,7 +328,7 @@ export const useNodeRealtime = ({
     wsConnected: shared.connected,
     wsConnecting: shared.connecting && !shared.starting,
     /** Connecting for the first time; not worth a notice yet. */
-    wsStarting: enabled && starting,
+    wsStarting: starting,
     usingPollingFallback: shared.usingPollingFallback,
   };
 };

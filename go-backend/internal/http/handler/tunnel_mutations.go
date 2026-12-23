@@ -663,14 +663,8 @@ func (h *Handler) syncTunnelForwardsEntryPortsWithRepo(r *repo.Repository, tunne
 	return nil
 }
 
-// resolvePortForNewEntryNode determines the port for a forward on a newly added
-// entry node. It tries to reuse referencePort (from existing entries); if that
-// port is out of range or already occupied, it picks a random available port
-// for this specific node.
-func (h *Handler) resolvePortForNewEntryNode(nodeID int64, referencePort int, forwardID int64) int {
-	return h.resolvePortForNewEntryNodeWithRepo(h.repo, nodeID, referencePort, forwardID)
-}
-
+// Reuse the existing entry port when possible, otherwise pick a free port
+// on the new node using the caller's transaction.
 func (h *Handler) resolvePortForNewEntryNodeWithRepo(r *repo.Repository, nodeID int64, referencePort int, forwardID int64) int {
 	node, err := r.GetNodeRecord(nodeID)
 	if err != nil || node == nil {

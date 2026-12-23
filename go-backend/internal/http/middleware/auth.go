@@ -138,16 +138,5 @@ func allowsOptionalAuth(path string) bool {
 }
 
 func shouldSkip(path string) bool {
-	switch {
-	case path == "/flow/test":
-		return true
-	case path == "/api/v1/captcha/check":
-		return true
-	case path == "/api/v1/config/get":
-		return false
-	case path == "/api/v1/public/config/get":
-		return true
-	default:
-		return false
-	}
+	return path == "/api/v1/captcha/check" || path == "/api/v1/public/config/get"
 }

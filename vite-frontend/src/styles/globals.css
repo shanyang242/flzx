@@ -319,12 +319,6 @@ body {
   }
 }
 
-/* Content under a segmented tab, after the tab changes (PageTabs marks the
-   parent for a moment). */
-.tabs-switched > .page-tabs ~ * {
-  animation: uiFadeIn 180ms ease-out;
-}
-
 /* Where a search result lands: a short flash around the setting. */
 .config-field-flash {
   animation: configFieldFlash 0.6s ease-in-out 2;
@@ -455,7 +449,6 @@ body {
   border-color: var(--muted-data);
 }
 
-.page-tabs > [role="tab"]:focus-visible,
 .list-row:focus-visible,
 .filter-pills button:focus-visible {
   outline-offset: -2px;
@@ -604,66 +597,6 @@ tr:hover .table-name,
   background-color: var(--default-50);
 }
 
-/* Tabs become a segmented control. */
-.h5-shell .page-tabs {
-  width: max-content;
-  max-width: 100%;
-  gap: 0.125rem;
-  border-bottom-width: 0;
-  border-radius: 0.75rem;
-  background-color: var(--default-200);
-  padding: 0.1875rem;
-}
-
-.dark .h5-shell .page-tabs {
-  background-color: var(--default-100);
-}
-
-.h5-shell .page-tabs > [role="tab"] {
-  margin-bottom: 0;
-  border-bottom-width: 0;
-  border-radius: 0.5625rem;
-  padding: 0.3125rem 0.875rem;
-}
-
-/* The selected tab's white pill is one element that slides between tabs
-   (PageTabs measures the selected tab); until it is measured, the tab
-   itself carries the pill. */
-.h5-shell .page-tabs {
-  position: relative;
-}
-
-.h5-shell .page-tabs > [role="tab"] {
-  position: relative;
-  z-index: 1;
-}
-
-.h5-shell .page-tabs:not([data-indicator]) > [role="tab"][aria-selected="true"],
-.h5-shell .page-tabs-indicator {
-  background-color: var(--content1);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.1);
-}
-
-.dark .h5-shell .page-tabs:not([data-indicator]) > [role="tab"][aria-selected="true"],
-.dark .h5-shell .page-tabs-indicator {
-  background-color: var(--default-300);
-  box-shadow: none;
-}
-
-.page-tabs-indicator {
-  display: none;
-}
-
-.h5-shell .page-tabs-indicator {
-  display: block;
-  position: absolute;
-  top: 0.1875rem;
-  bottom: 0.1875rem;
-  left: 0;
-  border-radius: 0.5625rem;
-  pointer-events: none;
-}
-
 .h5-shell .page-search {
   height: 2.5rem;
   border-color: var(--divider);
@@ -675,32 +608,7 @@ tr:hover .table-name,
   background-color: var(--default-50);
 }
 
-/* Desktop navigation and tabs */
-.desktop-shell .page-tabs {
-  position: relative;
-}
-
-.desktop-shell .page-tabs[data-indicator] > [role="tab"][aria-selected="true"] {
-  border-bottom-color: transparent;
-}
-
-.desktop-shell .page-tabs-indicator {
-  display: block;
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  height: 2px;
-  border-radius: 9999px;
-  background-color: var(--foreground);
-  pointer-events: none;
-}
-
-.page-tabs[data-indicator="moving"] .page-tabs-indicator {
-  transition:
-    transform 260ms var(--ease-slide),
-    width 260ms var(--ease-slide);
-}
-
+/* Desktop navigation */
 .desktop-shell .sidebar-active-indicator {
   position: absolute;
   left: 0;
@@ -896,7 +804,6 @@ tr:hover .table-name,
   .h5-shell .route-pop,
   .h5-shell .route-fade,
   .desktop-shell .desktop-page-enter,
-  .tabs-switched > .page-tabs ~ *,
   .ui-fade-in,
   .captcha-modal-enter,
   .captcha-backdrop-enter {
@@ -917,7 +824,6 @@ tr:hover .table-name,
     animation: uiFadeOut 120ms ease-in;
   }
 
-  .page-tabs[data-indicator="moving"] .page-tabs-indicator,
   .desktop-shell .sidebar-nav[data-indicator="moving"] .sidebar-active-indicator,
   [data-slot="switch-thumb"],
   .transition-transform {
