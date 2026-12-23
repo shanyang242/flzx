@@ -17,6 +17,7 @@ import (
 // nft script, path, table name or counter seed on the metering channel.
 type controller interface {
 	Apply(ApplyRequest) (State, error)
+	ConfirmReceipt(string) error
 	Control(string, string) (State, error)
 	Status(string) Status
 	Restore()
@@ -26,7 +27,8 @@ type controller interface {
 
 type counterStore interface {
 	available() error
-	syncDetailed([]Port, bool) (nftSyncResult, error)
+	syncForScope([]Port, bool, string) (nftSyncResult, error)
+	confirmReceipt(string) error
 	read() ([]Counter, string, error)
 	removeTables() error
 }
@@ -140,9 +142,11 @@ func serve[T any](conn net.Conn, limit uint32, execute func(T) (reply, error)) e
 }
 
 type meterRequest struct {
-	Op       string
-	Ports    []Port
-	Snapshot bool
+	Op        string
+	Ports     []Port
+	Snapshot  bool
+	Scope     string
+	ReceiptID string
 }
 type meterClient struct{ link }
 
@@ -152,16 +156,29 @@ func (c *meterClient) read() ([]Counter, string, error) {
 	out, err := c.call(meterRequest{Op: "read"})
 	return out.Status.Counters, out.Status.Epoch, err
 }
-func (c *meterClient) syncDetailed(ports []Port, snapshot bool) (nftSyncResult, error) {
-	out, err := c.call(meterRequest{Op: "sync", Ports: ports, Snapshot: snapshot})
-	return nftSyncResult{flushed: out.State.FlushedCounters, flushedEpoch: out.State.FlushedEpoch, newCounters: out.State.NewCounters}, err
+func (c *meterClient) syncForScope(ports []Port, snapshot bool, scope string) (nftSyncResult, error) {
+	out, err := c.call(meterRequest{Op: "sync", Ports: ports, Snapshot: snapshot, Scope: scope})
+	return nftSyncResult{
+		flushed: out.State.FlushedCounters, flushedEpoch: out.State.FlushedEpoch,
+		newCounters: out.State.NewCounters, receiptID: out.State.ReceiptID, prior: out.State.PriorReceipt,
+	}, err
+}
+func (c *meterClient) confirmReceipt(id string) error {
+	_, err := c.call(meterRequest{Op: "confirm", ReceiptID: id})
+	return err
 }
 
 func meterCommand(n counterStore, r meterRequest) (out reply, err error) {
-	if r.Op != "sync" && (r.Ports != nil || r.Snapshot) {
+	if len(r.Scope) > 128 || r.Op != "sync" && (r.Ports != nil || r.Snapshot || r.Scope != "") ||
+		r.Op != "confirm" && r.ReceiptID != "" {
 		return out, errors.New("非法计费参数")
 	}
 	switch r.Op {
+	case "confirm":
+		if len(r.ReceiptID) != 32 {
+			return out, errors.New("非法计量回执")
+		}
+		err = n.confirmReceipt(r.ReceiptID)
 	case "probe":
 		err = n.available()
 	case "read":
@@ -181,11 +198,12 @@ func meterCommand(n counterStore, r meterRequest) (out reply, err error) {
 				return out, errors.New("非法计费协议")
 			}
 		}
-		result, e := n.syncDetailed(r.Ports, r.Snapshot)
+		result, e := n.syncForScope(r.Ports, r.Snapshot, r.Scope)
 		if e != nil {
 			return out, e
 		}
 		out.State.FlushedCounters, out.State.FlushedEpoch, out.State.NewCounters = result.flushed, result.flushedEpoch, result.newCounters
+		out.State.ReceiptID, out.State.PriorReceipt = result.receiptID, result.prior
 	default:
 		err = errors.New("非法计费操作")
 	}
@@ -199,6 +217,7 @@ func ServeMeter(conn net.Conn, dir string) error {
 
 type kernelRequest struct {
 	Op, Type, Action string
+	ReceiptID        string
 	Apply            *ApplyRequest
 }
 type kernelClient struct{ link }
@@ -214,6 +233,10 @@ func ConnectWorker(conn net.Conn) error {
 func (c *kernelClient) Apply(r ApplyRequest) (State, error) {
 	out, err := c.call(kernelRequest{Op: "apply", Apply: &r})
 	return out.State, err
+}
+func (c *kernelClient) ConfirmReceipt(id string) error {
+	_, err := c.call(kernelRequest{Op: "confirm", ReceiptID: id})
+	return err
 }
 func (c *kernelClient) Control(typ, action string) (State, error) {
 	out, err := c.call(kernelRequest{Op: "control", Type: typ, Action: action})
@@ -254,6 +277,8 @@ func ServeKernel(conn, meter net.Conn, bin string) error {
 			}
 		case "restore":
 			m.Restore()
+		case "confirm":
+			err = m.ConfirmReceipt(r.ReceiptID)
 		case "apply":
 			if r.Apply == nil {
 				return out, errors.New("缺少内核参数")

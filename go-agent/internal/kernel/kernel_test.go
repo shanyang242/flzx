@@ -259,6 +259,17 @@ table inet other {
 		t.Fatalf("start did not run kernel: %+v", st)
 	}
 
+	// Final settlement needs the complete output for this table, including
+	// the idle TCP/UDP rule omitted from the mixed-table status fixture.
+	rec.listOut = `table inet flzx_kernel {
+	counter in_7_tcp { packets 3 bytes 1200 }
+	counter out_7_tcp { packets 1 bytes 99 }
+	counter in_8_tcp { packets 0 bytes 0 }
+	counter out_8_tcp { packets 0 bytes 0 }
+	counter in_8_udp { packets 0 bytes 0 }
+	counter out_8_udp { packets 0 bytes 0 }
+}
+`
 	if _, err := m2.Control("realm", "remove"); err != nil {
 		t.Fatalf("remove: %v", err)
 	}

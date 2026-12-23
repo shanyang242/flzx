@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,11 +16,59 @@ import (
 // A successful apply may be the only place a stopped listener's counters
 // are ever returned. Store that receipt separately from the ledger write.
 type kernelSettlement struct {
+	ReceiptID   string
+	Prior       bool
 	Active      []int64
 	ThroughID   int64
 	Epoch       string
 	Flushed     []agentKernelCounter
 	NewCounters []agentKernelCounter
+}
+
+// Send the ACK only after both the ledger and the duplicate guard commit.
+// A lost ACK causes another delivery of the same immutable receipt.
+func (h *Handler) settleApply(nodeID int64, state agentKernelState, active []int64, throughID, now int64) string {
+	if state.NftError != "" {
+		return state.NftError
+	}
+	if (throughID > 0 || state.ReceiptID != "" || state.PriorReceipt) && !state.confirmsSnapshot() {
+		return errSnapshotPending.Error()
+	}
+	if state.NftSyncPending {
+		return "计量规则等待重新同步"
+	}
+	if state.ReceiptID != "" || state.PriorReceipt {
+		if id, err := hex.DecodeString(state.ReceiptID); err != nil || len(id) != 16 {
+			return "计量回执编号无效"
+		}
+		for _, c := range state.NewCounters {
+			if _, ok := kernel.RealmForwardID(c.InboundID); !ok || c.Bytes != 0 || c.Epoch == "" ||
+				(c.Dir != "in" && c.Dir != "out") || (c.Proto != "tcp" && c.Proto != "udp") {
+				return "计量回执的初始计数无效"
+			}
+		}
+	}
+	if state.PriorReceipt {
+		// This sample predates the current render. Only the following apply
+		// can confirm its active set or transfer billing ownership.
+		active, throughID = nil, 0
+	}
+	err := h.commitKernelApplyCounters(nodeID, kernelSettlement{
+		ReceiptID: state.ReceiptID, Prior: state.PriorReceipt,
+		Active: active, ThroughID: throughID,
+		Epoch: state.FlushedEpoch, Flushed: state.FlushedCounters, NewCounters: state.NewCounters,
+	}, now)
+	if err != nil {
+		log.Printf("kernel accounting node_id=%d: %v", nodeID, err)
+		return "计量回执未结算，请检查数据库和面板日志"
+	}
+	if state.ReceiptID != "" {
+		resp, err := h.sendNodeCommandWithTimeout(nodeID, "KernelReceiptAck", map[string]string{"receiptId": state.ReceiptID}, kernelCommandTimeout, false)
+		if err != nil || resp.Type != "KernelReceiptAckResponse" {
+			return "计量已入账，等待节点确认"
+		}
+	}
+	return ""
 }
 
 func (h *Handler) commitKernelApplyCounters(nodeID int64, receipt kernelSettlement, now int64) error {
@@ -49,6 +98,15 @@ func (h *Handler) retryKernelSettlements(nodeID int64) error {
 			if err := json.Unmarshal(row.Payload, &receipt); err != nil {
 				return err
 			}
+			if receipt.ReceiptID != "" {
+				first, err := tx.ClaimKernelReceipt(nodeID, receipt.ReceiptID)
+				if err != nil {
+					return err
+				}
+				if !first {
+					return tx.FinishKernelSettlement(row.ID)
+				}
+			}
 			seq, err := tx.NextCounterSnapshot(nodeID, "kernel")
 			if err != nil {
 				return err
@@ -65,8 +123,10 @@ func (h *Handler) retryKernelSettlements(nodeID int64) error {
 						return err
 					}
 				}
-				if err := ledger.ResetRemovedNftCounterStates(nodeID, receipt.Active, row.ReceivedAt); err != nil {
-					return err
+				if !receipt.Prior {
+					if err := ledger.ResetRemovedNftCounterStates(nodeID, receipt.Active, row.ReceivedAt); err != nil {
+						return err
+					}
 				}
 				if err := accounting.seedNewCounters(nodeID, receipt, now); err != nil {
 					return err
@@ -108,7 +168,9 @@ func (h *Handler) seedNewCounters(nodeID int64, s kernelSettlement, now time.Tim
 	var zeros []agentKernelCounter
 	for _, c := range s.NewCounters {
 		id, ok := kernel.RealmForwardID(c.InboundID)
-		if ok && active[id] && c.Epoch != "" && c.Bytes == 0 {
+		// A previous render may include newly created ports the next
+		// render removes. NodeAccountingMetas still checks their ownership.
+		if ok && (active[id] || s.Prior) && c.Epoch != "" && c.Bytes == 0 {
 			zeros = append(zeros, c)
 		}
 	}

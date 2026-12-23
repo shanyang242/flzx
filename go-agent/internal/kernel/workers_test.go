@@ -19,7 +19,8 @@ func (s *stubMeter) read() ([]Counter, string, error) {
 	s.calls++
 	return []Counter{{Bytes: 124, InboundID: 17}}, "before", s.err
 }
-func (s *stubMeter) syncDetailed(p []Port, snapshot bool) (nftSyncResult, error) {
+func (s *stubMeter) confirmReceipt(string) error { s.calls++; return s.err }
+func (s *stubMeter) syncForScope(p []Port, snapshot bool, scope string) (nftSyncResult, error) {
 	s.calls++
 	if snapshot && len(p) == 1 {
 		return nftSyncResult{flushed: []Counter{{Bytes: 124}}, flushedEpoch: "before", newCounters: []Counter{{Epoch: "after"}}}, s.err
@@ -31,6 +32,7 @@ func TestMeterBoundary(t *testing.T) {
 	n := &stubMeter{}
 	for _, r := range []meterRequest{
 		{Op: "exec"}, {Op: "clear", Snapshot: true}, {Op: "read", Ports: []Port{}},
+		{Op: "confirm"}, {Op: "confirm", ReceiptID: "bad"}, {Op: "read", Scope: "other"},
 		{Op: "sync", Ports: make([]Port, maxKernelPortsPerApply+1)},
 		{Op: "sync", Ports: []Port{{1, 65536, "tcp"}}}, {Op: "sync", Ports: []Port{{0, 4, "tcp"}}},
 		{Op: "sync", Ports: []Port{{1, 21961, "tcp\nother"}}},
@@ -75,7 +77,7 @@ func TestMeterLinkPreservesEpochAndErrors(t *testing.T) {
 	if err != nil || ep != "before" || len(rows) != 1 || rows[0].Bytes != 124 {
 		t.Fatalf("missing read %v", err)
 	}
-	out, err := c.syncDetailed([]Port{{17, 21961, "tcp,udp"}}, true)
+	out, err := c.syncForScope([]Port{{17, 21961, "tcp,udp"}}, true, "")
 	if err != nil || out.flushedEpoch != ep || out.flushed[0].Bytes != 124 || out.newCounters[0].Epoch != "after" {
 		t.Fatal("snapshot changed")
 	}

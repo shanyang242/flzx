@@ -2,6 +2,8 @@ package repo
 
 import (
 	"go-backend/internal/store/model"
+
+	"gorm.io/gorm/clause"
 )
 
 // At most one generation of a rule runs on a node. If the node was offline
@@ -65,6 +67,19 @@ func (r *Repository) QueueKernelSettlement(row *model.PendingKernelSettlement) e
 		return err
 	}
 	return r.db.Create(row).Error
+}
+
+// ClaimKernelReceipt must run in the ledger transaction. The node-scoped
+// generation key survives queue deletion, restarts and a lost acknowledgement.
+// Keep it separate from the stream of retired nft table epochs.
+func (r *Repository) ClaimKernelReceipt(nodeID int64, id string) (bool, error) {
+	if err := r.ensureReady(); err != nil {
+		return false, err
+	}
+	res := r.db.Clauses(clause.OnConflict{DoNothing: true}).Create(&model.CounterEpoch{
+		NodeID: nodeID, Source: "kernel-receipt", Epoch: id,
+	})
+	return res.RowsAffected == 1, res.Error
 }
 
 func (r *Repository) OldestKernelSettlement(nodeID int64) (*model.PendingKernelSettlement, error) {

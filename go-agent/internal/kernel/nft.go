@@ -145,10 +145,10 @@ func expandPorts(ports []Port) []counterRule {
 // counters are initialized with their prior packets/bytes so traffic is not lost on
 // port-set updates.
 func nftScript(rules []counterRule) string {
-	return nftScriptWithPreserved(rules, nil)
+	return nftScriptWithPreserved(rules, nil, "")
 }
 
-func nftScriptWithPreserved(rules []counterRule, preserved map[string]nftCounterValue) string {
+func nftScriptWithPreserved(rules []counterRule, preserved map[string]nftCounterValue, marker string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "table inet %s {}\n", nftTable)
 	fmt.Fprintf(&b, "delete table inet %s\n", nftTable)
@@ -156,6 +156,11 @@ func nftScriptWithPreserved(rules []counterRule, preserved map[string]nftCounter
 		return b.String()
 	}
 	fmt.Fprintf(&b, "table inet %s {\n", nftTable)
+	if marker != "" {
+		// Unhooked and empty. It identifies this atomic replacement even
+		// when only a port changed and every counter name stayed the same.
+		fmt.Fprintf(&b, "\tchain flzx_tx_%s {}\n", marker)
+	}
 	for _, r := range rules {
 		for _, dir := range []string{"in", "out"} {
 			name := r.name(dir)
@@ -182,6 +187,9 @@ type nftState struct {
 	Signature  string           `json:"signature"`
 	Epoch      string           `json:"epoch"`
 	RuleEpochs map[int64]string `json:"ruleEpochs,omitempty"`
+	Marker     string           `json:"marker,omitempty"`
+	Prepared   *nftState        `json:"prepared,omitempty"`
+	Pending    *nftReceipt      `json:"pending,omitempty"`
 }
 
 func (n *nftCounters) ruleEpoch(inboundID int64) string {
@@ -213,6 +221,9 @@ func newNftCounters(baseDir string) *nftCounters {
 	b, err := os.ReadFile(n.statePath)
 	if err == nil {
 		err = json.Unmarshal(b, &n.state)
+		if err == nil {
+			err = n.state.validateJournal()
+		}
 	}
 	if err != nil && !os.IsNotExist(err) {
 		n.stateErr = fmt.Errorf("无法读取计费周期，拒绝重建计数: %w", err)
@@ -220,17 +231,17 @@ func newNftCounters(baseDir string) *nftCounters {
 	return n
 }
 
-// A failed state write must not make the next unchanged apply look
-// successful. Keep the in-memory epoch and retry it before any new sync.
-func (n *nftCounters) saveEpoch() error {
-	b, err := json.Marshal(n.state)
+// Never advance the in-memory cursor past the durable journal.
+func (n *nftCounters) saveState(state nftState) error {
+	b, err := json.Marshal(state)
 	if err == nil {
-		err = writeFileAtomic(n.statePath, b, 0600)
+		err = replaceFile(n.statePath, b, 0600, true)
 	}
 	n.dirty = err != nil
 	if err != nil {
 		return fmt.Errorf("保存计费周期失败: %w", err)
 	}
+	n.state = state
 	return nil
 }
 
@@ -279,6 +290,8 @@ type nftSyncResult struct {
 	flushed      []Counter
 	flushedEpoch string
 	newCounters  []Counter
+	receiptID    string
+	prior        bool
 }
 
 func (n *nftCounters) sync(ports []Port) ([]Counter, string, error) {
@@ -287,15 +300,14 @@ func (n *nftCounters) sync(ports []Port) ([]Counter, string, error) {
 }
 
 func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSyncResult, error) {
+	return n.syncForScope(ports, snapshotCounters, "")
+}
+
+func (n *nftCounters) syncForScope(ports []Port, snapshotCounters bool, scope string) (nftSyncResult, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.stateErr != nil {
 		return nftSyncResult{}, n.stateErr
-	}
-	if n.dirty {
-		if err := n.saveEpoch(); err != nil {
-			return nftSyncResult{}, err
-		}
 	}
 	if err := nftAvailable(); err != nil {
 		n.lastErr = nftUnavailableText(err)
@@ -314,7 +326,29 @@ func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSync
 	rules := expandPorts(ports)
 	sig := hashString(nftScript(rules))
 
-	unchanged := sig == n.state.Signature && (len(rules) == 0 || exists)
+	if n.state.Prepared != nil {
+		if err := n.recoverPrepared(ctx, exists); err != nil {
+			return nftSyncResult{}, err
+		}
+	}
+	if n.state.Pending != nil {
+		if exists && n.state.Marker != "" {
+			marker, err := liveMeterMarker(ctx)
+			if err != nil {
+				return nftSyncResult{}, err
+			}
+			if marker != n.state.Marker {
+				return nftSyncResult{}, errors.New("待结算回执与当前 nft 计量表不一致")
+			}
+		}
+		return n.deliverReceipt(scope, sig, exists)
+	}
+	if n.dirty {
+		if err := n.saveState(n.state); err != nil {
+			return nftSyncResult{}, err
+		}
+	}
+	unchanged := sig == n.state.Signature && (len(rules) != 0) == exists
 	if unchanged && (!snapshotCounters || !exists) {
 		n.lastErr = ""
 		return nftSyncResult{}, nil
@@ -340,7 +374,7 @@ func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSync
 			return nftSyncResult{}, parseErr
 		}
 		parsed := countersFromListing(values)
-		if snapshotCounters {
+		if snapshotCounters || scope != "" {
 			// An existing table with unidentifiable counters is not proof
 			// of an empty snapshot. Leave it intact until it can be read.
 			if len(parsed) != len(values) || (len(parsed) > 0 && n.state.Epoch == "") {
@@ -363,7 +397,16 @@ func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSync
 					return nftSyncResult{}, nil
 				}
 				n.attachRuleEpochs(parsed)
-				return nftSyncResult{flushed: parsed, flushedEpoch: n.state.Epoch}, nil
+				res := nftSyncResult{flushed: parsed, flushedEpoch: n.state.Epoch}
+				if scope != "" {
+					state := n.state
+					state.Pending = newNftReceipt(scope, res)
+					if err := n.saveState(state); err != nil {
+						return nftSyncResult{}, err
+					}
+					res.receiptID = state.Pending.ID
+				}
+				return res, nil
 			}
 		}
 		if n.state.Epoch != "" {
@@ -386,12 +429,6 @@ func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSync
 		}
 	}
 
-	script := nftScriptWithPreserved(rules, preserved)
-	if _, err := nftRunner(ctx, script, "-f", "-"); err != nil {
-		n.lastErr = err.Error()
-		return nftSyncResult{}, err
-	}
-	n.lastErr = ""
 	nextEpoch := newEpoch()
 	var nextRuleEpochs map[int64]string
 	var newCounters []Counter
@@ -431,15 +468,37 @@ func (n *nftCounters) syncDetailed(ports []Port, snapshotCounters bool) (nftSync
 			}
 		}
 	}
-	n.state = nftState{Signature: sig, Epoch: nextEpoch, RuleEpochs: nextRuleEpochs}
-	if err := n.saveEpoch(); err != nil {
-		return nftSyncResult{}, err
-	}
-	return nftSyncResult{
+	res := nftSyncResult{
 		flushed:      flushed,
 		flushedEpoch: flushedEpoch,
 		newCounters:  newCounters,
-	}, nil
+	}
+	next := nftState{Signature: sig, Epoch: nextEpoch, RuleEpochs: nextRuleEpochs, Pending: newNftReceipt(scope, res)}
+	if len(rules) != 0 {
+		next.Marker = next.Pending.ID
+	}
+	script := nftScriptWithPreserved(rules, preserved, next.Marker)
+	prepared := n.state
+	prepared.Prepared = &next
+	if err := n.saveState(prepared); err != nil {
+		return nftSyncResult{}, err
+	}
+	if _, err := nftRunner(ctx, script, "-f", "-"); err != nil {
+		// Even a timeout can arrive after the kernel committed the transaction.
+		n.lastErr = err.Error()
+		return nftSyncResult{}, err
+	}
+	n.lastErr = ""
+	applied := next
+	if scope == "" {
+		applied.Pending = nil
+	} else {
+		res.receiptID = next.Pending.ID
+	}
+	if err := n.saveState(applied); err != nil {
+		return nftSyncResult{}, err
+	}
+	return res, nil
 }
 
 // read returns the current counters together with the epoch they belong to.
@@ -449,7 +508,7 @@ func (n *nftCounters) read() ([]Counter, string, error) {
 	if n.stateErr != nil {
 		return nil, "", n.stateErr
 	}
-	if n.dirty {
+	if n.dirty || n.state.Prepared != nil || n.state.Pending != nil {
 		return nil, "", errors.New("计费周期尚未持久化")
 	}
 	if err := nftAvailable(); err != nil {

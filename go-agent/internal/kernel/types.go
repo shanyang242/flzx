@@ -55,6 +55,7 @@ type ApplyRequest struct {
 	Enabled          bool       `json:"enabled"`
 	Ports            []Port     `json:"ports"`
 	SnapshotCounters bool       `json:"snapshotCounters,omitempty"`
+	CounterScope     string     `json:"counterScope,omitempty"`
 }
 
 type State struct {
@@ -74,6 +75,8 @@ type State struct {
 	FlushedCounters []Counter    `json:"flushedCounters,omitempty"`
 	FlushedEpoch    string       `json:"flushedEpoch,omitempty"`
 	NewCounters     []Counter    `json:"newCounters,omitempty"`
+	ReceiptID       string       `json:"receiptId,omitempty"`
+	PriorReceipt    bool         `json:"priorReceipt,omitempty"`
 	NftSyncPending  bool         `json:"nftSyncPending,omitempty"`
 	NftError        string       `json:"nftError,omitempty"`
 }

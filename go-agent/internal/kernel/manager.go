@@ -41,6 +41,8 @@ type Manager struct {
 	lastNftErr         string
 	nftSyncPending     bool
 	nftSnapshotPending bool
+	awaitingReceipt    string
+	needsMeterSync     bool
 	restoreOnce        sync.Once
 }
 
@@ -138,16 +140,18 @@ func (m *Manager) allPorts() []Port {
 
 // syncNft updates nftables traffic counters; counter failures are logged once
 // and reported via Status/State without blocking kernel startup.
-func (m *Manager) syncNft(snapshotCounters bool) nftSyncResult {
+func (m *Manager) syncNft(snapshotCounters bool, scope string) nftSyncResult {
 	m.mu.Lock()
 	needSnapshot := snapshotCounters || m.nftSnapshotPending
 	m.mu.Unlock()
-	res, err := m.meter.syncDetailed(m.allPorts(), needSnapshot)
+	res, err := m.meter.syncForScope(m.allPorts(), needSnapshot, scope)
 	if err == nil {
 		m.mu.Lock()
 		m.lastNftErr = ""
 		m.nftSyncPending = false
 		m.nftSnapshotPending = false
+		m.awaitingReceipt = res.receiptID
+		m.needsMeterSync = res.prior
 		m.mu.Unlock()
 		return res
 	}
@@ -292,7 +296,11 @@ func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 	if !leavingFilter && (!req.Enabled || changed || !running) {
 		m.stopProcess(inst)
 	}
-	syncRes := m.syncNft(req.SnapshotCounters)
+	scope := req.CounterScope
+	if restoring {
+		scope = localMeterScope
+	}
+	syncRes := m.syncNft(req.SnapshotCounters, scope)
 	if req.Enabled && (changed || !running) {
 		m.startProcess(inst)
 		time.Sleep(startupProbeIn)
@@ -326,7 +334,7 @@ func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 	st := m.state(req.Type, false)
 	st.FlushedCounters = syncRes.flushed
 	st.FlushedEpoch = syncRes.flushedEpoch
-	if req.SnapshotCounters {
+	if req.SnapshotCounters || syncRes.receiptID != "" {
 		switch {
 		case failure != nil || st.NftSyncPending || st.NftError != "":
 			st.SnapshotStatus = "pending"
@@ -339,6 +347,8 @@ func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 	}
 	if failure == nil {
 		st.NewCounters = syncRes.newCounters
+		st.ReceiptID = syncRes.receiptID
+		st.PriorReceipt = syncRes.prior
 	}
 	return st, failure
 }
@@ -370,7 +380,7 @@ func (m *Manager) rollback(inst *instance, runDir string, prev prevApply) error 
 	inst.bin = prev.bin
 	inst.version = prev.version
 	m.mu.Unlock()
-	m.syncNft(false)
+	m.syncNft(false, localMeterScope)
 	if restoreErr != nil || !prev.req.Enabled {
 		return restoreErr
 	}
@@ -471,7 +481,7 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 			_ = os.RemoveAll(filepath.Join(m.baseDir, kernelType))
 		}
 		persistErr := m.persist()
-		m.syncNft(false)
+		m.syncNft(false, localMeterScope)
 		return m.state(kernelType, false), persistErr
 	}
 	if inst == nil {
@@ -498,7 +508,7 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 		inst.req.Enabled = true
 		inst.err = ""
 		m.mu.Unlock()
-		m.syncNft(false)
+		m.syncNft(false, localMeterScope)
 		m.startProcess(inst)
 		time.Sleep(startupProbeIn)
 	default:
@@ -541,6 +551,26 @@ func (m *Manager) state(kernelType string, withLogs bool) State {
 	return st
 }
 
+func (m *Manager) ConfirmReceipt(id string) error {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+	if err := m.meter.confirmReceipt(id); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if m.awaitingReceipt == id {
+		m.awaitingReceipt = ""
+	}
+	m.mu.Unlock()
+	return nil
+}
+
+// Do not let polling establish a non-zero initial baseline or retire the
+// previous table generation while its receipt is in flight. Caller holds mu.
+func (m *Manager) meterPending() bool {
+	return m.nftSyncPending || m.awaitingReceipt != "" || m.needsMeterSync
+}
+
 // Status reports every kernel plus the nft traffic counters. logsFor selects
 // one kernel whose recent output is included.
 func (m *Manager) Status(logsFor string) Status {
@@ -560,7 +590,7 @@ func (m *Manager) Status(logsFor string) Status {
 		out.Kernels = append(out.Kernels, m.state(t, t == logsFor))
 	}
 	m.mu.Lock()
-	nftSyncPending := m.nftSyncPending
+	nftSyncPending := m.meterPending()
 	lastNftErr := m.lastNftErr
 	var ports []Port
 	for _, inst := range m.instances {
@@ -583,7 +613,7 @@ func (m *Manager) Status(logsFor string) Status {
 	}
 	counters, epoch, err := m.meter.read()
 	m.mu.Lock()
-	nftSyncPending = m.nftSyncPending
+	nftSyncPending = m.meterPending()
 	lastNftErr = m.lastNftErr
 	m.mu.Unlock()
 	if nftSyncPending || lastNftErr != "" {
@@ -612,6 +642,8 @@ func (m *Manager) Uninstall() error {
 	m.lastNftErr = ""
 	m.nftSyncPending = false
 	m.nftSnapshotPending = false
+	m.awaitingReceipt = ""
+	m.needsMeterSync = false
 	m.mu.Unlock()
 	return nil
 }

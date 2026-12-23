@@ -801,7 +801,7 @@ func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage
 		err = w.handleUninstallAgent()
 		response.Type = "UninstallAgentResponse"
 
-	case "KernelApply", "KernelControl", "KernelStatus":
+	case "KernelApply", "KernelControl", "KernelStatus", "KernelReceiptAck":
 		response.Type = cmd.Type + "Response"
 		response.Data, err = handleKernelCommand(cmd.Type, cmd.Data)
 

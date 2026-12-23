@@ -17,6 +17,14 @@ func handleKernelCommand(cmdType string, data interface{}) (interface{}, error) 
 	}
 	m := kernel.Active()
 	switch cmdType {
+	case "KernelReceiptAck":
+		var req struct {
+			ID string `json:"receiptId"`
+		}
+		if err := json.Unmarshal(raw, &req); err != nil || len(req.ID) != 32 {
+			return nil, fmt.Errorf("非法计量回执")
+		}
+		return nil, m.ConfirmReceipt(req.ID)
 	case "KernelApply":
 		var req kernel.ApplyRequest
 		if err := json.Unmarshal(raw, &req); err != nil {

@@ -58,6 +58,8 @@ type agentKernelState struct {
 	FlushedCounters []agentKernelCounter `json:"flushedCounters,omitempty"`
 	FlushedEpoch    string               `json:"flushedEpoch,omitempty"`
 	NewCounters     []agentKernelCounter `json:"newCounters,omitempty"`
+	ReceiptID       string               `json:"receiptId,omitempty"`
+	PriorReceipt    bool                 `json:"priorReceipt,omitempty"`
 	NftSyncPending  bool                 `json:"nftSyncPending,omitempty"`
 	NftError        string               `json:"nftError,omitempty"`
 }
@@ -236,64 +238,60 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 	if throughID > 0 {
 		payload["snapshotCounters"] = true
 	}
+	// Bind recovery to the rendered config and the exact migration boundary.
+	// Older agents ignore this field and do not return a receipt ID.
+	enabled, hasEnabled := payload["enabled"].(bool)
+	payload["counterScope"] = fmt.Sprintf("%s:%t:%d", hash, enabled, throughID)
 	_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{"config_hash": hash, "updated_time": now})
 
 	timeout := kernelCommandTimeout
 	if install || k.InstalledVersion == "" || k.Version != "latest" && !strings.Contains(k.InstalledVersion, k.Version) {
 		timeout = kernelApplyTimeout
 	}
-	res, err := h.sendNodeCommandWithTimeout(k.NodeID, "KernelApply", payload, timeout, false)
-	now = time.Now().UnixMilli()
-	if err != nil {
-		status := kernelStatusError
-		if isNodeOfflineOrTimeoutError(err) {
-			status = kernelStatusPending
-		}
-		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
-			"status": status, "last_error": err.Error(), "updated_time": now,
-		})
-		return err
-	}
-
-	var state agentKernelState
-	enabled, hasEnabled := payload["enabled"].(bool)
 	filter, _ := payload["tcpFilter"].(*kernel.TCPFilter)
-	if res.Type != "KernelApplyResponse" || json.Unmarshal(res.KernelData, &state) != nil ||
-		state.Type != k.KernelType || hash == "" || state.ConfigHash != hash || !hasEnabled || state.Running != enabled ||
-		(enabled && filter != nil && (state.TCPFilter == nil || state.TCPFilter.Listeners != len(filter.Listeners))) ||
-		(filter == nil && state.TCPFilter != nil) {
-		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
-			"status": kernelStatusPending, "last_error": errUnconfirmedApply.Error(), "updated_time": now,
-		})
-		return errUnconfirmedApply
+	if k.Enabled == 0 {
+		activeForwardIDs = nil
+	}
+	var state agentKernelState
+	var accountingErr string
+	// At most one outstanding receipt. Drain it before retrying the current
+	// render; a different operation must never confirm this migration.
+	for attempt := 0; ; attempt++ {
+		res, err := h.sendNodeCommandWithTimeout(k.NodeID, "KernelApply", payload, timeout, false)
+		now = time.Now().UnixMilli()
+		state = agentKernelState{}
+		if err == nil && (res.Type != "KernelApplyResponse" || json.Unmarshal(res.KernelData, &state) != nil ||
+			state.Type != k.KernelType || hash == "" || state.ConfigHash != hash || !hasEnabled || state.Running != enabled ||
+			(enabled && filter != nil && (state.TCPFilter == nil || state.TCPFilter.Listeners != len(filter.Listeners))) ||
+			(filter == nil && state.TCPFilter != nil)) {
+			err = errUnconfirmedApply
+		}
+		if err != nil {
+			status := kernelStatusError
+			if errors.Is(err, errUnconfirmedApply) || isNodeOfflineOrTimeoutError(err) {
+				status = kernelStatusPending
+			}
+			_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
+				"status": status, "last_error": err.Error(), "updated_time": now,
+			})
+			return err
+		}
+		if state.PriorReceipt && attempt > 0 {
+			accountingErr = errSnapshotPending.Error()
+			break
+		}
+		accountingErr = h.settleApply(k.NodeID, state, activeForwardIDs, throughID, now)
+		if accountingErr != "" || !state.PriorReceipt {
+			break
+		}
 	}
 	if state.TCPFilter != nil {
 		h.filterReports.Store(k.NodeID, filterReport{Supported: true, Stats: state.TCPFilter})
 	} else if prev, ok := h.filterReports.Load(k.NodeID); ok {
 		h.filterReports.Store(k.NodeID, filterReport{Supported: prev.(filterReport).Supported})
 	}
-	if k.Enabled == 0 {
-		activeForwardIDs = nil
-	}
 	// Realm may already be serving the new configuration even when accounting
 	// is delayed. Preserve this distinction instead of rolling back the service.
-	accountingErr := state.NftError
-	missingSnapshot := throughID > 0 && !state.confirmsSnapshot()
-	if missingSnapshot {
-		if accountingErr == "" {
-			accountingErr = errSnapshotPending.Error()
-		}
-	} else if state.NftSyncPending || accountingErr != "" {
-		if accountingErr == "" {
-			accountingErr = "计量规则等待重新同步"
-		}
-	} else if err := h.commitKernelApplyCounters(k.NodeID, kernelSettlement{
-		Active: activeForwardIDs, ThroughID: throughID,
-		Epoch: state.FlushedEpoch, Flushed: state.FlushedCounters, NewCounters: state.NewCounters,
-	}, now); err != nil {
-		log.Printf("kernel accounting node_id=%d: %v", k.NodeID, err)
-		accountingErr = "计量回执未结算，请检查数据库和面板日志"
-	}
 	fields := map[string]interface{}{
 		"applied_hash": hash,
 		"status":       kernelStateStatus(state, k.Enabled == 1),

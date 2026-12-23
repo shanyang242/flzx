@@ -56,6 +56,8 @@ func stubNftController(t *testing.T) *nftController {
 				return nil, nil
 			}
 			return []byte("table inet " + nftTable + "\n"), nil
+		case joined == "list table inet "+nftTable && ctrl.tablePresent && len(ctrl.scripts) > 0:
+			return []byte(ctrl.scripts[len(ctrl.scripts)-1]), nil
 		case strings.HasPrefix(joined, "list counters"):
 			ctrl.listCountersCalls++
 			if ctrl.listCountersErr != nil {

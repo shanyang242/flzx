@@ -85,6 +85,7 @@ func TestUninitializedRepositoryReturnsSentinelWithoutPanic(t *testing.T) {
 				{"PendingMigrationBound", func() error { _, err := r.PendingMigrationBound(1); return err }()},
 				{"SettleMigrations", r.SettleMigrations(1, 0, "")},
 				{"QueueKernelSettlement", r.QueueKernelSettlement(&model.PendingKernelSettlement{NodeID: 1})},
+				{"ClaimKernelReceipt", func() error { _, err := r.ClaimKernelReceipt(1, "id"); return err }()},
 				{"OldestKernelSettlement", func() error { _, err := r.OldestKernelSettlement(1); return err }()},
 				{"FinishKernelSettlement", r.FinishKernelSettlement(1)},
 				{"MarkForwardResumePending", r.MarkForwardResumePending(1, 1)},
