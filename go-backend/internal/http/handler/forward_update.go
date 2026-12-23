@@ -49,21 +49,14 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	forward, err := h.beginForwardEdit(actorUserID, actorRole, id)
 	if err != nil {
-		switch {
-		case errors.Is(err, errForwardNotFound):
-			response.WriteJSON(w, response.ErrDefault("转发不存在"))
-		case errors.Is(err, errForwardSaveBusy):
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
-		default:
-			response.WriteJSON(w, response.Err(-2, err.Error()))
-		}
+		writeForwardError(w, "forward.update.access", err)
 		return
 	}
 	defer h.finishForwardSave(id)
 
 	oldPorts, err := h.listForwardPorts(id)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeForwardError(w, "forward.update.ports", err)
 		return
 	}
 
@@ -75,21 +68,21 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 	if tunnelID != forward.TunnelID {
 		if actorRole != 0 {
 			if err := h.checkUserForwardActionAllowed(actorUserID, actorRole, tunnelID, "迁移"); err != nil {
-				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				writeForwardError(w, "forward.update.migration", err)
 				return
 			}
 		}
 		if err := h.checkForwardMigrationOwner(h.repo, forward, tunnelID, 0); err != nil {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			writeForwardError(w, "forward.update.owner", err)
 			return
 		}
 	} else if err := h.checkUserForwardActionAllowed(actorUserID, actorRole, tunnelID, "更新"); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		writeForwardError(w, "forward.update.quota", err)
 		return
 	}
 	tunnel, err := h.getTunnelRecord(tunnelID)
 	if err != nil {
-		response.WriteJSON(w, response.ErrDefault("隧道不存在"))
+		writeForwardError(w, "forward.update.tunnel", err)
 		return
 	}
 	if tunnel.Status != 1 {
@@ -114,7 +107,7 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.prepareForwardForRuntime(&forwardRecord{UserID: forward.UserID, RemoteAddr: remoteAddr}); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		writeForwardError(w, "forward.update.target", err)
 		return
 	}
 	strategy, err := normalizeForwardStrategy(asString(req["strategy"]), forward.Strategy)
@@ -137,14 +130,14 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 				current = oldPorts
 			}
 			if err := h.validateUserListenIP(tunnelID, inIp, current); err != nil {
-				response.WriteJSON(w, response.ErrDefault(err.Error()))
+				writeForwardError(w, "forward.update.address", err)
 				return
 			}
 		}
 	}
 	fwdEntryNodes, err := h.tunnelEntryNodeIDs(tunnelID)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeForwardError(w, "forward.update.entries", err)
 		return
 	}
 	if hasInIP && strings.TrimSpace(inIp) != "" && len(fwdEntryNodes) > 1 {
@@ -216,7 +209,7 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if port <= 0 {
-				validation = errors.New("入口服务器没有共同的可用端口")
+				validation = newForwardActionDeniedError("入口服务器没有共同的可用端口")
 				return
 			}
 			if err := h.validateForwardPortOnEntryNodes(fwdEntryNodes, port, id); err != nil {
@@ -254,24 +247,21 @@ func (h *Handler) forwardUpdate(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	if validation != nil {
-		response.WriteJSON(w, response.ErrDefault(validation.Error()))
+		writeForwardError(w, "forward.update.validate", validation)
 		return
 	}
 	if updateErr != nil {
-		if errors.Is(updateErr, repo.ErrForwardPortConflict) {
-			response.WriteJSON(w, response.ErrDefault(updateErr.Error()))
-			return
-		}
-		response.WriteJSON(w, response.Err(-2, updateErr.Error()))
+		writeForwardError(w, "forward.update.save", updateErr)
 		return
 	}
 	warnings, err := h.deployForwardChange(forward, oldPorts, keptNodeIDs, removedNodeIDs)
 	if err != nil {
 		if rbErr := h.rollbackForwardMutationWithRelease(forward, oldPorts, &slotReserved, &portResToken); rbErr != nil {
-			response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("%v（回滚失败：%v）", err, rbErr)))
+			log.Printf("forward.update rollback failed id=%d: deploy=%T rollback=%T", id, err, rbErr)
+			response.WriteJSON(w, response.Err(-2, "转发下发并回滚失败，请刷新并核对配置"))
 			return
 		}
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		writeForwardError(w, "forward.update.deploy", err)
 		return
 	}
 	if len(warnings) > 0 {
@@ -334,7 +324,7 @@ func (h *Handler) saveForwardChange(old *forwardRecord, target int64, entries []
 				return err
 			}
 			if current == nil || current.TunnelID != old.TunnelID || current.UserID != old.UserID {
-				return errors.New("转发已变更，请刷新后重试")
+				return newForwardActionDeniedError("转发已变更，请刷新后重试")
 			}
 			if err := h.checkForwardMigrationOwner(tx, old, target, 0); err != nil {
 				return err
@@ -451,7 +441,8 @@ func (h *Handler) deployForwardChange(old *forwardRecord, oldPorts []forwardPort
 	}
 	for _, id := range removed {
 		if err := h.flushForwardCleanups(id); err != nil {
-			warnings = append(warnings, fmt.Sprintf("服务器 %s 旧监听等待清理，稍后重试。%v", h.nodeLabel(id), err))
+			log.Printf("forward.update cleanup pending node=%d: %T", id, err)
+			warnings = append(warnings, fmt.Sprintf("服务器 %s 旧监听等待清理，稍后重试。", h.nodeLabel(id)))
 		}
 	}
 	return warnings, nil

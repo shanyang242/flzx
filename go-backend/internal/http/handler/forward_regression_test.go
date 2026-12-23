@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -16,8 +17,54 @@ import (
 	"go-backend/internal/store/repo"
 	"go-backend/internal/ws"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
+
+func TestForwardStorageErrorsArePrivate(t *testing.T) {
+	a, router, admin := setupForwardReconciliation(t, nil)
+	user, err := authtest.Session(a.h.repo, 2, "local-review-key")
+	mustWriteFixture(t, err)
+	db := a.h.repo.DB()
+	const marker = "private-forward-storage-marker"
+	var injected atomic.Int32
+	fail := func(tx *gorm.DB) {
+		if tx.Statement.Table == "forward" {
+			injected.Add(1)
+			tx.AddError(errors.New(marker))
+		}
+	}
+	// Fail only the list SELECT. The update must reach its actual write.
+	mustWriteFixture(t, db.Callback().Query().After("gorm:query").Register("test:forward-list", func(tx *gorm.DB) {
+		if strings.Contains(tx.Statement.SQL.String(), "AS tunnel_name") {
+			fail(tx)
+		}
+	}))
+	mustWriteFixture(t, db.Callback().Create().Before("gorm:create").Register("test:forward-create", fail))
+	mustWriteFixture(t, db.Callback().Update().Before("gorm:update").Register("test:forward-update", fail))
+
+	create := map[string]any{"name": "new", "tunnelId": 10, "remoteAddr": "192.0.2.9:80", "inPort": 30002}
+	for role, token := range map[string]string{"user": user, "admin": admin} {
+		for action, body := range map[string]map[string]any{
+			"list":   {},
+			"create": create,
+			"update": {"id": 31, "name": "renamed"},
+		} {
+			t.Run(role+"/"+action, func(t *testing.T) {
+				before := injected.Load()
+				got := postJSON(t, router, token, "/api/v1/forward/"+action, body)
+				if injected.Load() == before || got.Code != -2 || got.Msg != response.InternalErrorMessage || got.Data != nil {
+					t.Fatalf("injected=%d, unexpected response %+v", injected.Load()-before, got)
+				}
+			})
+		}
+	}
+	create["inPort"] = 30001
+	got := postJSON(t, router, user, "/api/v1/forward/create", create)
+	if got.Code != -1 || !strings.Contains(got.Msg, "已被其他转发占用") {
+		t.Fatalf("expected actionable port conflict, got %+v", got)
+	}
+}
 
 func setupForwardReconciliation(t *testing.T, reply func(cleanupAgentCommand) ws.CommandResult) (*cleanupAgent, http.Handler, string) {
 	t.Helper()

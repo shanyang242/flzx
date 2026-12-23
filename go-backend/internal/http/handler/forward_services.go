@@ -22,27 +22,27 @@ const (
 // Check the rule owner's eligibility even when an administrator initiates a redeploy.
 func checkForwardRuntimeAccess(owner *model.User, grant *model.UserTunnel, now int64) error {
 	if owner == nil || owner.Status != 1 {
-		return errors.New("转发所属账号已停用或不存在")
+		return newForwardActionDeniedError("转发所属账号已停用或不存在")
 	}
 	if owner.RoleID == 0 {
 		return nil
 	}
 	switch userPauseReason(owner, now) {
 	case model.ForwardPauseReasonExpired:
-		return errors.New("账号中转已到期，无法下发转发")
+		return newForwardActionDeniedError("账号中转已到期，无法下发转发")
 	case model.ForwardPauseReasonQuota:
-		return errors.New("中转流量已用完，无法下发转发")
+		return newForwardActionDeniedError("中转流量已用完，无法下发转发")
 	}
 	if grant == nil {
-		return errors.New("转发所属用户没有该隧道的权限")
+		return newForwardActionDeniedError("转发所属用户没有该隧道的权限")
 	}
 	switch userTunnelPauseReason(grant, now) {
 	case model.ForwardPauseReasonDisabled:
-		return errors.New("该隧道权限已禁用，无法下发转发")
+		return newForwardActionDeniedError("该隧道权限已禁用，无法下发转发")
 	case model.ForwardPauseReasonExpired:
-		return errors.New("该隧道权限已到期，无法下发转发")
+		return newForwardActionDeniedError("该隧道权限已到期，无法下发转发")
 	case model.ForwardPauseReasonQuota:
-		return errors.New("该隧道流量已用完，无法下发转发")
+		return newForwardActionDeniedError("该隧道流量已用完，无法下发转发")
 	}
 	return nil
 }

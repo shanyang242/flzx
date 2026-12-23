@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -105,7 +104,7 @@ func (h *Handler) checkForwardMigrationOwner(r *repo.Repository, f *forwardRecor
 		return err
 	}
 	if owner == nil {
-		return errors.New("转发所属用户不存在")
+		return newForwardActionDeniedError("转发所属用户不存在")
 	}
 	return h.checkTunnelGrant(r, f.UserID, owner.RoleID, target, true, "迁移", planned)
 }

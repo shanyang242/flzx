@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -74,6 +75,37 @@ func parseForwardPort(raw any) (int, error) {
 	return port, nil
 }
 
+// Only return known business messages. A wrapped error can include SQL or
+// internal agent details even when the underlying cause is safe to display.
+func writeForwardError(w http.ResponseWriter, op string, err error) {
+	var denied forwardActionDeniedError
+	var invalid forwardRuntimeInvalidError
+	var msg string
+	switch {
+	case errors.As(err, &denied):
+		msg = denied.Error()
+	case errors.As(err, &invalid):
+		msg = invalid.Error()
+	case errors.Is(err, errForwardNotFound):
+		msg = "转发不存在"
+	case errors.Is(err, errTunnelNotFound):
+		msg = errTunnelNotFound.Error()
+	case errors.Is(err, errNodeRecordNotFound):
+		msg = errNodeRecordNotFound.Error()
+	case errors.Is(err, repo.ErrForwardPortConflict):
+		msg = repo.ErrForwardPortConflict.Error()
+	case errors.Is(err, errForwardSaveBusy):
+		msg = errForwardSaveBusy.Error()
+	case errors.Is(err, errUnconfirmedApply):
+		msg = errUnconfirmedApply.Error()
+	default:
+		log.Printf("internal error (%s): %T", op, err)
+		response.WriteJSON(w, response.ErrInternal())
+		return
+	}
+	response.WriteJSON(w, response.ErrDefault(msg))
+}
+
 func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 	var req map[string]interface{}
 	if err := decodeJSON(r.Body, &req); err != nil {
@@ -91,12 +123,12 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.checkUserForwardQuotaForCreate(userID, roleID, tunnelID); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		writeForwardError(w, "forward.create.quota", err)
 		return
 	}
 	tunnel, err := h.getTunnelRecord(tunnelID)
 	if err != nil {
-		response.WriteJSON(w, response.ErrDefault("隧道不存在"))
+		writeForwardError(w, "forward.create.tunnel", err)
 		return
 	}
 	if tunnel.Status != 1 {
@@ -118,12 +150,12 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := h.prepareForwardForRuntime(&forwardRecord{UserID: userID, RemoteAddr: remoteAddr}); err != nil {
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		writeForwardError(w, "forward.create.target", err)
 		return
 	}
 	entryNodes, err := h.tunnelEntryNodeIDs(tunnelID)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeForwardError(w, "forward.create.entries", err)
 		return
 	}
 	inIp := strings.TrimSpace(asString(req["inIp"]))
@@ -133,7 +165,7 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	if roleID != 0 {
 		if err := h.validateUserListenIP(tunnelID, inIp, nil); err != nil {
-			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			writeForwardError(w, "forward.create.address", err)
 			return
 		}
 	}
@@ -176,8 +208,11 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		h.forwardPortMu.Lock()
 		defer h.forwardPortMu.Unlock()
 
-		if current, e := h.getTunnelRecord(tunnelID); e != nil || current.Status != 1 {
-			validation = errors.New("隧道不存在或已禁用")
+		if current, e := h.getTunnelRecord(tunnelID); e != nil {
+			validation = e
+			return
+		} else if current.Status != 1 {
+			validation = newForwardActionDeniedError("隧道不存在或已禁用")
 			return
 		}
 		if err := h.checkUserForwardQuotaForCreate(userID, roleID, tunnelID); err != nil {
@@ -190,7 +225,7 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 			port = h.pickTunnelPort(tunnelID)
 		}
 		if port <= 0 {
-			validation = errors.New("入口服务器没有共同的可用端口")
+			validation = newForwardActionDeniedError("入口服务器没有共同的可用端口")
 			return
 		}
 		if err := h.validateForwardPortOnEntryNodes(entryNodes, port, 0); err != nil {
@@ -218,23 +253,19 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		})
 	}()
 	if validation != nil {
-		response.WriteJSON(w, response.ErrDefault(validation.Error()))
+		writeForwardError(w, "forward.create.validate", validation)
 		return
 	}
 	if forwardID > 0 {
 		defer h.finishForwardSave(forwardID)
 	}
 	if createErr != nil {
-		if errors.Is(createErr, repo.ErrForwardPortConflict) {
-			response.WriteJSON(w, response.ErrDefault(createErr.Error()))
-			return
-		}
-		response.WriteJSON(w, response.Err(-2, createErr.Error()))
+		writeForwardError(w, "forward.create.save", createErr)
 		return
 	}
 	createdForward, err := h.getForwardRecord(forwardID)
 	if err != nil {
-		response.WriteJSON(w, response.Err(-2, err.Error()))
+		writeForwardError(w, "forward.create.read", err)
 		return
 	}
 	syncWarnings, err := h.syncForwardServicesWithWarnings(createdForward)
@@ -243,7 +274,7 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 		for _, nodeID := range uniqueInt64s(entryNodes) {
 			h.cleanupNodeForwards(nodeID)
 		}
-		response.WriteJSON(w, response.ErrDefault(err.Error()))
+		writeForwardError(w, "forward.create.deploy", err)
 		return
 	}
 	if len(syncWarnings) > 0 {
@@ -582,7 +613,7 @@ func (h *Handler) hasReservedPortsOnNode(nodeID int64) bool {
 
 func validateLocalNodePort(node *nodeRecord, port int) error {
 	if port < 1 || port > 65535 {
-		return fmt.Errorf("端口必须在 1-65535 范围内")
+		return newForwardActionDeniedError("端口必须在 1-65535 范围内")
 	}
 	if node == nil {
 		return nil
@@ -592,14 +623,14 @@ func validateLocalNodePort(node *nodeRecord, port int) error {
 		return nil
 	}
 	if !portrange.Parse(portRange).Contains(port) {
-		return fmt.Errorf("端口 %d 超出服务器 %s 允许范围 %s", port, node.Name, portRange)
+		return newForwardActionDeniedErrorf("端口 %d 超出服务器 %s 允许范围 %s", port, node.Name, portRange)
 	}
 	return nil
 }
 
 func (h *Handler) validateForwardPortOnEntryNodes(entryNodes []int64, port int, currentForwardID int64) error {
 	if len(entryNodes) == 0 {
-		return errors.New("目标隧道缺少入口服务器")
+		return newForwardActionDeniedError("目标隧道缺少入口服务器")
 	}
 	for _, nodeID := range entryNodes {
 		node, nodeErr := h.getNodeRecord(nodeID)
@@ -628,7 +659,7 @@ func (h *Handler) checkForwardPortAvailabilityWithRepo(r *repo.Repository, node 
 		return err
 	}
 	if h != nil && node != nil && port > 0 && h.isForwardPortReservedByOther(node.ID, port, currentForwardID) {
-		return fmt.Errorf("服务器 %s 端口 %d 已被其他转发占用", node.Name, port)
+		return newForwardActionDeniedErrorf("服务器 %s 端口 %d 已被其他转发占用", node.Name, port)
 	}
 	return nil
 }
@@ -642,7 +673,7 @@ func checkForwardPortAvailability(r *repo.Repository, node *nodeRecord, port int
 		return err
 	}
 	if occupied {
-		return fmt.Errorf("服务器 %s 端口 %d 已被其他转发占用", node.Name, port)
+		return newForwardActionDeniedErrorf("服务器 %s 端口 %d 已被其他转发占用", node.Name, port)
 	}
 	return nil
 }
@@ -673,5 +704,5 @@ func (h *Handler) validateUserListenIP(tunnelID int64, inIp string, current []fo
 			return nil
 		}
 	}
-	return fmt.Errorf("监听 IP %s 不是该隧道入口服务器的地址", inIp)
+	return newForwardActionDeniedErrorf("监听 IP %s 不是该隧道入口服务器的地址", inIp)
 }

@@ -64,14 +64,14 @@ func (h *Handler) checkUserForwardQuotaForCreate(userID int64, roleID int, tunne
 		return err
 	}
 	if u == nil || u.Status != 1 {
-		return errors.New("账号已停用，无法创建转发")
+		return newForwardActionDeniedError("账号已停用，无法创建转发")
 	}
 	nowMs := time.Now().UnixMilli()
 	if isUserForwardExpired(u, nowMs) {
-		return errors.New("账号中转已到期，无法创建转发")
+		return newForwardActionDeniedError("账号中转已到期，无法创建转发")
 	}
 	if isUserForwardFlowExceeded(u) {
-		return errors.New("中转流量已用完，无法创建转发")
+		return newForwardActionDeniedError("中转流量已用完，无法创建转发")
 	}
 	if err := h.checkUserTunnelQuotaForAction(userID, roleID, tunnelID, true, "创建"); err != nil {
 		return err
@@ -82,7 +82,7 @@ func (h *Handler) checkUserForwardQuotaForCreate(userID int64, roleID int, tunne
 			return err
 		}
 		if cnt >= int64(u.Num) {
-			return errors.New("已达到最大转发规则数上限")
+			return newForwardActionDeniedError("已达到最大转发规则数上限")
 		}
 	}
 	return nil

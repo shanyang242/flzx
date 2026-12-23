@@ -511,7 +511,7 @@ func (h *Handler) forwardList(w http.ResponseWriter, r *http.Request) {
 		h.forwardUpdates.Range(func(key, value any) bool { pending[key.(int64)] = true; return true })
 		items, err := h.repo.ListForwards(userID)
 		if err != nil {
-			response.WriteJSON(w, response.Err(-2, err.Error()))
+			writeForwardError(w, "forward.list", err)
 			return
 		}
 		// If another save started during the read, re-read once. During
