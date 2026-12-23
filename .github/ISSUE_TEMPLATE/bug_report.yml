@@ -1,12 +1,15 @@
-name: 问题反馈
-description: 功能出错、显示不对、安装或升级失败
+name: 软件缺陷反馈
+description: 仅接受 FLZX 自身的软件缺陷反馈，不受理功能建议或使用咨询。
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        提交前请先搜索已有的 issue，可能已经有答案。
-        **不要贴出** 面板地址、密码、节点密钥等敏感信息，截图里也请打码。
+        FLZX 是个人自用的开源端口转发管理工具，**仅接受 FLZX 自身的软件缺陷反馈**。
+
+        本项目不提供服务器、转发线路或代搭建服务，也不为商业运营或第三方业务提供技术支持。
+
+        提交前请先搜索已有的 Issue，避免重复反馈。请在正文、日志和截图中**隐藏面板地址、密码、节点密钥等敏感信息**。
   - type: input
     id: panel-version
     attributes:
