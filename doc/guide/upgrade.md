@@ -2,6 +2,15 @@
 
 第一次部署请按[安装面板](./install.md)创建空数据卷。面板可以反复重启并复用本版数据，遇到不兼容的数据库会停止启动，不会自动转换或清空原库。
 
+## 从 1.0.4 升级至 1.0.5
+
+1. 先[备份主控](#备份)，保留原有 `JWT_SECRET`、数据卷名称、端口和反向代理配置。此版本无需手动迁移数据库或重新创建转发规则。
+2. 在原部署目录使用 [1.0.5 完整发布](https://github.com/shanyang242/flzx/releases/tag/1.0.5) 中的 `docker-compose-v4.yml`。在 `.env` 中设置 `FLZX_VERSION=1.0.5`。如果此前单独固定过组件版本，检查[版本覆盖项](#使用不同的组件版本)，移除不再需要的覆盖项。要使用随版 Agent 安装命令，请同时移除旧的 `FLZX_AGENT_VERSION` 和 `FLZX_INSTALL_SCRIPT_SHA256` 覆盖项。
+3. 运行 `docker compose -f docker-compose-v4.yml config --images`，确认前后端镜像都指向 `1.0.5`，再运行 `docker compose -f docker-compose-v4.yml up -d --pull always`。登录确认服务器在线、转发和流量统计正常。
+4. 在低流量时段逐台升级统计流量的 Linux Agent。先备份节点配置和状态目录。脚本安装选择 **4. 保留配置升级**，Docker 安装使用 `ghcr.io/shanyang242/flzx-agent:1.0.5` 并沿用原数据卷。重启会断开该节点的现有连接。确认节点重新上线、端口可用、流量正常入账后，再操作下一台。
+
+旧版 Agent 可以分批升级。只有主控和对应节点都升级后，新的[计量回执确认机制](./agent.md#迁移与计费确认)才会生效。若面板提示“切换快照尚未确认”，请保留节点的 `meter-state/nft.json`，先检查节点连接、磁盘空间和目录权限，等待结算完成再迁移转发。
+
 ## 从 1.0.3 升级至 1.0.4
 
 1. 按下文[备份](#备份)数据和配置，保留原有 `JWT_SECRET`、数据卷名称及端口设置。使用 [1.0.4 完整发布](https://github.com/shanyang242/flzx/releases/tag/1.0.4) 中的 `docker-compose-v4.yml`，设置 `FLZX_VERSION=1.0.4`。检查并移除不再需要的组件版本覆盖项。
@@ -50,7 +59,7 @@ docker compose -f docker-compose-v4.yml -f frontend-pin.yml up -d --no-deps --pu
 
 | 发布标签示例 | 部署配置 | 生效范围 |
 | --- | --- | --- |
-| `1.0.4` | `FLZX_VERSION=1.0.4` | 前后端的默认版本 |
+| `1.0.5` | `FLZX_VERSION=1.0.5` | 前后端的默认版本 |
 | `frontend-1.2.0` | `FLZX_FRONTEND_VERSION=1.2.0` | 仅前端 |
 | `backend-1.2.0` | `FLZX_BACKEND_VERSION=1.2.0` | 仅后端 |
 | `agent-1.2.0` | [Agent 标签和校验值](./agent.md#单独发布的-agent) | 节点安装命令 |
