@@ -13,13 +13,18 @@ type stubMeter struct {
 	err   error
 }
 
-func (s *stubMeter) available() error    { return s.err }
-func (s *stubMeter) removeTables() error { s.calls++; return s.err }
+func (s *stubMeter) available() error         { return s.err }
+func (s *stubMeter) verifyPorts([]Port) error { s.calls++; return s.err }
+func (s *stubMeter) removeTables() error      { s.calls++; return s.err }
 func (s *stubMeter) read() ([]Counter, string, error) {
 	s.calls++
 	return []Counter{{Bytes: 124, InboundID: 17}}, "before", s.err
 }
 func (s *stubMeter) confirmReceipt(string) error { s.calls++; return s.err }
+func (s *stubMeter) pendingPrior([]Port, string) (nftSyncResult, bool, error) {
+	s.calls++
+	return nftSyncResult{}, false, s.err
+}
 func (s *stubMeter) syncForScope(p []Port, snapshot bool, scope string) (nftSyncResult, error) {
 	s.calls++
 	if snapshot && len(p) == 1 {
@@ -33,6 +38,10 @@ func TestMeterBoundary(t *testing.T) {
 	for _, r := range []meterRequest{
 		{Op: "exec"}, {Op: "clear", Snapshot: true}, {Op: "read", Ports: []Port{}},
 		{Op: "confirm"}, {Op: "confirm", ReceiptID: "bad"}, {Op: "read", Scope: "other"},
+		{Op: "prior", Snapshot: true}, {Op: "prior", ReceiptID: "11111111111111111111111111111111"},
+		{Op: "verify", Scope: "other"}, {Op: "verify", Snapshot: true}, {Op: "verify", ReceiptID: "unexpected"},
+		{Op: "verify", Ports: []Port{{1, 65536, "tcp"}}}, {Op: "verify", Ports: []Port{{1, 21961, "icmp"}}},
+		{Op: "prior", Ports: []Port{{1, 65536, "tcp"}}}, {Op: "prior", Ports: []Port{{1, 21961, "icmp"}}},
 		{Op: "sync", Ports: make([]Port, maxKernelPortsPerApply+1)},
 		{Op: "sync", Ports: []Port{{1, 65536, "tcp"}}}, {Op: "sync", Ports: []Port{{0, 4, "tcp"}}},
 		{Op: "sync", Ports: []Port{{1, 21961, "tcp\nother"}}},

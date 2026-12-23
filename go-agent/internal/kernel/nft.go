@@ -501,6 +501,85 @@ func (n *nftCounters) syncForScope(ports []Port, snapshotCounters bool, scope st
 	return res, nil
 }
 
+// verifyPorts is read-only. A pending receipt can describe either the old or
+// the requested listeners. Even a failed save can follow a successful nft -f.
+// Check the active generation and both directions before opening sockets.
+func (n *nftCounters) verifyPorts(ports []Port) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.stateErr != nil {
+		return n.stateErr
+	}
+	if err := nftAvailable(); err != nil {
+		// Installations which never had access to nft can still forward.
+		// Losing access to an existing meter is a different failure.
+		if n.state.Signature == "" && n.state.Pending == nil && n.state.Prepared == nil &&
+			(errors.Is(err, errNftDenied) || errors.Is(err, exec.ErrNotFound)) {
+			return nil
+		}
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	exists, err := n.tableExists(ctx)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return errors.New("nft 计量表不存在")
+	}
+	out, err := nftRunner(ctx, "", "list", "table", "inet", nftTable)
+	if err != nil {
+		return err
+	}
+	marker, err := meterMarker(out)
+	if err != nil {
+		return err
+	}
+	active := &n.state
+	if next := active.Prepared; next != nil && marker != "" && marker == next.Marker {
+		active = next
+	}
+	if active.Epoch == "" || marker != active.Marker {
+		return errors.New("无法确认当前 nft 计量周期")
+	}
+	return checkPortRules(out, ports)
+}
+
+// A rollback may need only a subset of the active table. Match the listener,
+// protocol and counter owner, not just the presence of a counter with that ID.
+func checkPortRules(out []byte, ports []Port) error {
+	type binding struct{ chain, proto, field, port, counter string }
+	want := make(map[binding]bool)
+	for _, r := range expandPorts(ports) {
+		port := strconv.Itoa(r.Port)
+		want[binding{"input", r.Proto, "dport", port, r.name("in")}] = true
+		want[binding{"output", r.Proto, "sport", port, r.name("out")}] = true
+	}
+	if len(want) == 0 && len(ports) != 0 {
+		return errors.New("端口缺少有效的计量协议")
+	}
+	var chain string
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 3 && fields[0] == "chain" {
+			chain = strings.Trim(fields[1], `"`)
+		}
+		if len(fields) == 1 && fields[0] == "}" {
+			chain = ""
+		}
+		if len(fields) != 6 || fields[3] != "counter" || fields[4] != "name" {
+			continue
+		}
+		name := strings.Trim(fields[5], `"`)
+		delete(want, binding{chain, fields[0], fields[1], fields[2], name})
+	}
+	if len(want) != 0 {
+		return errors.New("端口的 nft 计量规则尚未就绪")
+	}
+	return nil
+}
+
 // read returns the current counters together with the epoch they belong to.
 func (n *nftCounters) read() ([]Counter, string, error) {
 	n.mu.Lock()

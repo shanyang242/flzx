@@ -44,7 +44,7 @@ func (h *Handler) flushForwardCleanups(nodeID int64) error {
 		if len(rows) == 0 {
 			return nil
 		}
-		warnings, err := h.syncRealmNodes([]int64{nodeID}, realmRenderOptions{})
+		warnings, err := h.syncRealmNodes([]int64{nodeID}, realmRenderOptions{snapshotCounters: true})
 		if err != nil {
 			return err
 		}

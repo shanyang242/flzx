@@ -110,7 +110,7 @@ func (h *Handler) applyManualForwardStatusChange(forward *forwardRecord, targetS
 	if err := h.repo.SetManualForwardStatus(cur.UserID, cur.ID, targetStatus, now); err != nil {
 		return err
 	}
-	appliedNodes, syncErr := h.syncRealmForwardControlNodes(cur, action, realmRenderOptions{requiredForwardID: cur.ID})
+	appliedNodes, _, syncErr := h.syncRealmForwardControlNodes(cur, action, realmRenderOptions{requiredForwardID: cur.ID})
 	if syncErr != nil {
 		if rbErr := h.repo.RestoreForwardControlState(cur.ID, cur.Status, cur.PauseReason, cur.PausePending, cur.ResumePending, time.Now().UnixMilli()); rbErr != nil {
 			log.Printf("rollback forward status failed forward=%d err=%v", cur.ID, rbErr)
@@ -144,7 +144,10 @@ func (h *Handler) deleteForwardWithControl(forward *forwardRecord) error {
 	if err := h.repo.MarkForwardPausePending(cur.ID, model.ForwardPauseReasonManual, now); err != nil {
 		return err
 	}
-	appliedNodes, syncErr := h.syncRealmForwardControlNodes(cur, forwardActionDelete, realmRenderOptions{requiredForwardID: cur.ID})
+	appliedNodes, settledNodes, syncErr := h.syncRealmForwardControlNodes(cur, forwardActionDelete, realmRenderOptions{
+		requiredForwardID: cur.ID,
+		snapshotCounters:  true,
+	})
 	if syncErr != nil {
 		if rbErr := h.repo.RestoreForwardControlState(cur.ID, cur.Status, cur.PauseReason, cur.PausePending, cur.ResumePending, time.Now().UnixMilli()); rbErr != nil {
 			log.Printf("rollback forward delete marker failed forward=%d err=%v", cur.ID, rbErr)
@@ -156,7 +159,7 @@ func (h *Handler) deleteForwardWithControl(forward *forwardRecord) error {
 		}
 		return syncErr
 	}
-	if err := h.deleteForwardByID(cur.ID); err != nil {
+	if err := h.deleteForwardByIDSettled(cur.ID, settledNodes); err != nil {
 		if rbErr := h.repo.RestoreForwardControlState(cur.ID, cur.Status, cur.PauseReason, cur.PausePending, cur.ResumePending, time.Now().UnixMilli()); rbErr != nil {
 			log.Printf("rollback forward delete marker after db error failed forward=%d err=%v", cur.ID, rbErr)
 		}

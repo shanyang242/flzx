@@ -52,6 +52,46 @@ func queueForwardAccountingTx(tx, ids *gorm.DB) error {
         WHERE f.id IN (?)`, ids).Error
 }
 
+// Preserve original billing ownership for every entry node that has not yet
+// confirmed final counter settlement for this forward (including nodes whose
+// initial state write failed before any nft_counter_state row was recorded).
+func queueUnsettledForwardAccountingTx(tx *gorm.DB, forwardID int64, settledNodeIDs []int64) error {
+	settled := make([]int64, 0, len(settledNodeIDs))
+	seen := make(map[int64]struct{}, len(settledNodeIDs))
+	for _, id := range settledNodeIDs {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		settled = append(settled, id)
+	}
+	unsettledCond := `EXISTS (SELECT 1 FROM nft_counter_state c WHERE c.forward_id=p.forward_id
+			AND c.node_id=p.node_id AND c.rule_hash LIKE 'realm:%' AND c.rule_hash <> 'realm:removed')
+		OR EXISTS (SELECT 1 FROM pending_kernel_settlement s WHERE s.node_id=p.node_id)`
+	var args []interface{}
+	var nodeCond string
+	if len(settled) == 0 {
+		nodeCond = `EXISTS (SELECT 1 FROM node_kernel k WHERE k.node_id=p.node_id) OR ` + unsettledCond
+		args = []interface{}{forwardID}
+	} else {
+		nodeCond = `(p.node_id NOT IN ? AND EXISTS (SELECT 1 FROM node_kernel k WHERE k.node_id=p.node_id)) OR ` + unsettledCond
+		args = []interface{}{forwardID, settled}
+	}
+	return tx.Exec(`
+        INSERT INTO pending_forward_cleanup
+            (node_id, forward_id, previous_user_id, previous_user_tunnel_id,
+             previous_tunnel_id, previous_traffic_ratio, previous_tunnel_flow)
+        SELECT DISTINCT p.node_id, f.id, f.user_id, COALESCE(ut.id, 0),
+               f.tunnel_id, COALESCE(t.traffic_ratio, 1), COALESCE(t.flow, 1)
+        FROM forward_port p JOIN forward f ON f.id = p.forward_id
+        LEFT JOIN tunnel t ON t.id = f.tunnel_id
+        LEFT JOIN user_tunnel ut ON ut.user_id = f.user_id AND ut.tunnel_id = f.tunnel_id
+        WHERE p.forward_id = ? AND (`+nodeCond+`)`, args...).Error
+}
+
 // The caller removes the grant or tunnel in this same transaction.
 func deleteTunnelForwardsTx(tx *gorm.DB, tunnelID, userID int64) error {
 	query := tx.Where("tunnel_id = ?", tunnelID)

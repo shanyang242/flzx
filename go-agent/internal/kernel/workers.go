@@ -27,6 +27,8 @@ type controller interface {
 
 type counterStore interface {
 	available() error
+	verifyPorts([]Port) error
+	pendingPrior([]Port, string) (nftSyncResult, bool, error)
 	syncForScope([]Port, bool, string) (nftSyncResult, error)
 	confirmReceipt(string) error
 	read() ([]Counter, string, error)
@@ -150,11 +152,25 @@ type meterRequest struct {
 }
 type meterClient struct{ link }
 
-func (c *meterClient) available() error    { _, err := c.call(meterRequest{Op: "probe"}); return err }
+func (c *meterClient) available() error { _, err := c.call(meterRequest{Op: "probe"}); return err }
+func (c *meterClient) verifyPorts(ports []Port) error {
+	_, err := c.call(meterRequest{Op: "verify", Ports: ports})
+	return err
+}
 func (c *meterClient) removeTables() error { _, err := c.call(meterRequest{Op: "clear"}); return err }
 func (c *meterClient) read() ([]Counter, string, error) {
 	out, err := c.call(meterRequest{Op: "read"})
 	return out.Status.Counters, out.Status.Epoch, err
+}
+func (c *meterClient) pendingPrior(ports []Port, scope string) (nftSyncResult, bool, error) {
+	out, err := c.call(meterRequest{Op: "prior", Ports: ports, Scope: scope})
+	if err != nil || !out.State.PriorReceipt {
+		return nftSyncResult{}, false, err
+	}
+	return nftSyncResult{
+		flushed: out.State.FlushedCounters, flushedEpoch: out.State.FlushedEpoch,
+		newCounters: out.State.NewCounters, receiptID: out.State.ReceiptID, prior: true,
+	}, true, nil
 }
 func (c *meterClient) syncForScope(ports []Port, snapshot bool, scope string) (nftSyncResult, error) {
 	out, err := c.call(meterRequest{Op: "sync", Ports: ports, Snapshot: snapshot, Scope: scope})
@@ -169,9 +185,16 @@ func (c *meterClient) confirmReceipt(id string) error {
 }
 
 func meterCommand(n counterStore, r meterRequest) (out reply, err error) {
-	if len(r.Scope) > 128 || r.Op != "sync" && (r.Ports != nil || r.Snapshot || r.Scope != "") ||
-		r.Op != "confirm" && r.ReceiptID != "" {
+	scoped := r.Op == "sync" || r.Op == "prior"
+	if len(r.Scope) > 128 || (!scoped && r.Scope != "") ||
+		(!scoped && r.Op != "verify" && r.Ports != nil) ||
+		(r.Op != "sync" && r.Snapshot) || (r.Op != "confirm" && r.ReceiptID != "") {
 		return out, errors.New("非法计费参数")
+	}
+	if scoped || r.Op == "verify" {
+		if err := validateMeterPorts(r.Ports); err != nil {
+			return out, err
+		}
 	}
 	switch r.Op {
 	case "confirm":
@@ -181,23 +204,24 @@ func meterCommand(n counterStore, r meterRequest) (out reply, err error) {
 		err = n.confirmReceipt(r.ReceiptID)
 	case "probe":
 		err = n.available()
+	case "verify":
+		err = n.verifyPorts(r.Ports)
 	case "read":
 		out.Status.Counters, out.Status.Epoch, err = n.read()
 	case "clear":
 		if err = n.available(); err == nil {
 			err = n.removeTables()
 		}
+	case "prior":
+		result, hasPrior, e := n.pendingPrior(r.Ports, r.Scope)
+		if e != nil {
+			return out, e
+		}
+		if hasPrior {
+			out.State.FlushedCounters, out.State.FlushedEpoch, out.State.NewCounters = result.flushed, result.flushedEpoch, result.newCounters
+			out.State.ReceiptID, out.State.PriorReceipt = result.receiptID, true
+		}
 	case "sync":
-		if err = (&ApplyRequest{Ports: r.Ports}).validatePorts(); err != nil {
-			return out, err
-		}
-		for _, p := range r.Ports {
-			switch p.Network {
-			case "tcp", "udp", "tcp,udp", "udp,tcp":
-			default:
-				return out, errors.New("非法计费协议")
-			}
-		}
 		result, e := n.syncForScope(r.Ports, r.Snapshot, r.Scope)
 		if e != nil {
 			return out, e
@@ -208,6 +232,20 @@ func meterCommand(n counterStore, r meterRequest) (out reply, err error) {
 		err = errors.New("非法计费操作")
 	}
 	return
+}
+
+func validateMeterPorts(ports []Port) error {
+	if err := (&ApplyRequest{Ports: ports}).validatePorts(); err != nil {
+		return err
+	}
+	for _, p := range ports {
+		switch p.Network {
+		case "tcp", "udp", "tcp,udp", "udp,tcp":
+		default:
+			return errors.New("非法计费协议")
+		}
+	}
+	return nil
 }
 
 func ServeMeter(conn net.Conn, dir string) error {

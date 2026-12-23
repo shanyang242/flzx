@@ -240,7 +240,9 @@ func (h *Handler) forwardCreate(w http.ResponseWriter, r *http.Request) {
 	syncWarnings, err := h.syncForwardServicesWithWarnings(createdForward)
 	if err != nil {
 		_ = h.deleteForwardByID(forwardID)
-		_ = h.syncRealmNodesBestEffort(entryNodes, realmRenderOptions{})
+		for _, nodeID := range uniqueInt64s(entryNodes) {
+			h.cleanupNodeForwards(nodeID)
+		}
 		response.WriteJSON(w, response.ErrDefault(err.Error()))
 		return
 	}
@@ -293,9 +295,11 @@ func (h *Handler) forwardForceDelete(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
 		return
 	}
-	// realm renders from the database: the forward drops out on the
-	// next apply, now or when the node reconnects.
-	_ = h.syncRealmNodesBestEffort(forwardPortNodeIDs(oldPorts), realmRenderOptions{})
+	// realm renders from the database: settle any final counters and clear
+	// pending cleanup rows now, or when the node reconnects.
+	for _, nodeID := range forwardPortNodeIDs(oldPorts) {
+		h.cleanupNodeForwards(nodeID)
+	}
 	response.WriteJSON(w, response.OKEmpty())
 }
 
@@ -455,6 +459,10 @@ func (h *Handler) forwardUpdateOrder(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) deleteForwardByID(id int64) error {
 	return h.repo.DeleteForwardCascade(id)
+}
+
+func (h *Handler) deleteForwardByIDSettled(id int64, settledNodeIDs []int64) error {
+	return h.repo.DeleteForwardCascadeSettled(id, settledNodeIDs)
 }
 
 func nodeLabelWithRepo(r *repo.Repository, nodeID int64) string {

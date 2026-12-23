@@ -27,11 +27,11 @@ type kernelSettlement struct {
 
 // Send the ACK only after both the ledger and the duplicate guard commit.
 // A lost ACK causes another delivery of the same immutable receipt.
-func (h *Handler) settleApply(nodeID int64, state agentKernelState, active []int64, throughID, now int64) string {
+func (h *Handler) settleApply(nodeID int64, state agentKernelState, active []int64, throughID int64, requireSnapshot bool, now int64) string {
 	if state.NftError != "" {
 		return state.NftError
 	}
-	if (throughID > 0 || state.ReceiptID != "" || state.PriorReceipt) && !state.confirmsSnapshot() {
+	if (throughID > 0 || requireSnapshot || state.ReceiptID != "" || state.PriorReceipt) && !state.confirmsSnapshot() {
 		return errSnapshotPending.Error()
 	}
 	if state.NftSyncPending {

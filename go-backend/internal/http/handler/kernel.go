@@ -187,8 +187,16 @@ func (h *Handler) applyKernel(kernelID int64, install bool) error {
 	return h.applyKernelWith(kernelID, install, realmRenderOptions{})
 }
 
+func kernelApplyConfirmed(state agentKernelState, hash string, enabled bool, filter *kernel.TCPFilter) bool {
+	return hash != "" &&
+		state.ConfigHash == hash &&
+		state.Running == enabled &&
+		(!enabled || filter == nil || (state.TCPFilter != nil && state.TCPFilter.Listeners == len(filter.Listeners))) &&
+		(filter != nil || state.TCPFilter == nil)
+}
+
 func (h *Handler) applyKernelWith(kernelID int64, install bool, opts realmRenderOptions) error {
-	return h.applyKernelInternal(kernelID, install, func(k *model.NodeKernel) (map[string]interface{}, string, []int64, error) {
+	return h.applyKernelInternal(kernelID, install, opts.snapshotCounters, func(k *model.NodeKernel) (map[string]interface{}, string, []int64, error) {
 		return h.buildKernelApplyPayloadInternal(k, opts)
 	})
 }
@@ -197,7 +205,7 @@ func (h *Handler) applyKernelWith(kernelID int64, install bool, opts realmRender
 // matches the current DB render, skipping duplicate applies when a concurrent
 // operation has already converged the kernel after pollStartedAt.
 func (h *Handler) repairKernelDrift(kernelID int64, pollStartedAt int64) error {
-	return h.applyKernelInternal(kernelID, true, func(k *model.NodeKernel) (map[string]interface{}, string, []int64, error) {
+	return h.applyKernelInternal(kernelID, true, false, func(k *model.NodeKernel) (map[string]interface{}, string, []int64, error) {
 		payload, hash, activeForwardIDs, err := h.buildKernelApplyPayloadInternal(k, realmRenderOptions{})
 		if err != nil {
 			return nil, "", nil, err
@@ -209,7 +217,7 @@ func (h *Handler) repairKernelDrift(kernelID int64, pollStartedAt int64) error {
 	})
 }
 
-func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*model.NodeKernel) (map[string]interface{}, string, []int64, error)) error {
+func (h *Handler) applyKernelInternal(kernelID int64, install bool, requireSnapshot bool, build func(*model.NodeKernel) (map[string]interface{}, string, []int64, error)) error {
 	unlock := lockKernelApply(kernelID)
 	defer unlock()
 
@@ -235,7 +243,7 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 		})
 		return err
 	}
-	if throughID > 0 {
+	if throughID > 0 || requireSnapshot {
 		payload["snapshotCounters"] = true
 	}
 	// Bind recovery to the rendered config and the exact migration boundary.
@@ -261,9 +269,10 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 		now = time.Now().UnixMilli()
 		state = agentKernelState{}
 		if err == nil && (res.Type != "KernelApplyResponse" || json.Unmarshal(res.KernelData, &state) != nil ||
-			state.Type != k.KernelType || hash == "" || state.ConfigHash != hash || !hasEnabled || state.Running != enabled ||
-			(enabled && filter != nil && (state.TCPFilter == nil || state.TCPFilter.Listeners != len(filter.Listeners))) ||
-			(filter == nil && state.TCPFilter != nil)) {
+			state.Type != k.KernelType || hash == "" || !hasEnabled) {
+			err = errUnconfirmedApply
+		}
+		if err == nil && !state.PriorReceipt && !kernelApplyConfirmed(state, hash, enabled, filter) {
 			err = errUnconfirmedApply
 		}
 		if err != nil {
@@ -280,10 +289,27 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 			accountingErr = errSnapshotPending.Error()
 			break
 		}
-		accountingErr = h.settleApply(k.NodeID, state, activeForwardIDs, throughID, now)
+		accountingErr = h.settleApply(k.NodeID, state, activeForwardIDs, throughID, requireSnapshot, now)
 		if accountingErr != "" || !state.PriorReceipt {
 			break
 		}
+	}
+	if state.PriorReceipt && !kernelApplyConfirmed(state, hash, enabled, filter) {
+		// The agent withheld the new config while draining a prior receipt and
+		// the follow-up apply did not run. Never mark applied_hash or succeed.
+		errMsg := accountingErr
+		if errMsg == "" {
+			errMsg = errUnconfirmedApply.Error()
+		}
+		if accountingErr != "" {
+			_, _ = h.repo.SetNodeNftError(k.NodeID, truncate(accountingErr, 500))
+		}
+		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
+			"status":       kernelStatusPending,
+			"last_error":   truncate(errMsg, 500),
+			"updated_time": now,
+		})
+		return fmt.Errorf("%w: %s", errUnconfirmedApply, errMsg)
 	}
 	if state.TCPFilter != nil {
 		h.filterReports.Store(k.NodeID, filterReport{Supported: true, Stats: state.TCPFilter})
@@ -309,7 +335,7 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 	if err := h.repo.UpdateNodeKernelFields(k.ID, fields); err != nil {
 		return err
 	}
-	if throughID > 0 && accountingErr != "" {
+	if (throughID > 0 || requireSnapshot) && accountingErr != "" {
 		return errSnapshotPending
 	}
 	return nil

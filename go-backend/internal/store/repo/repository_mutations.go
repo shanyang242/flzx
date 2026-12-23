@@ -623,18 +623,18 @@ func (r *Repository) UpdateForwardTunnel(forwardID, tunnelID int64, now int64) e
 }
 
 func (r *Repository) DeleteForwardCascade(forwardID int64) error {
+	return r.DeleteForwardCascadeSettled(forwardID, nil)
+}
+
+func (r *Repository) DeleteForwardCascadeSettled(forwardID int64, settledNodeIDs []int64) error {
 	if err := r.ensureReady(); err != nil {
 		return err
 	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		// A normal, confirmed delete already reset the realm counters. A
-		// force-delete or a failed ledger write still needs the old owner.
-		unsettled := tx.Table("forward_port AS p").Select("p.forward_id").
-			Where("p.forward_id = ?", forwardID).
-			Where(`EXISTS (SELECT 1 FROM nft_counter_state c WHERE c.forward_id=p.forward_id
-				AND c.node_id=p.node_id AND c.rule_hash LIKE 'realm:%' AND c.rule_hash <> 'realm:removed')
-				OR EXISTS (SELECT 1 FROM pending_kernel_settlement s WHERE s.node_id=p.node_id)`)
-		if err := queueForwardAccountingTx(tx, unsettled); err != nil {
+		// Preserve billing ownership per entry node until that node has
+		// confirmed final settlement (including when an initial nft state
+		// write failed before any nft_counter_state row existed).
+		if err := queueUnsettledForwardAccountingTx(tx, forwardID, settledNodeIDs); err != nil {
 			return err
 		}
 		return deleteForwardRowsTx(tx, tx.Where("id = ?", forwardID))

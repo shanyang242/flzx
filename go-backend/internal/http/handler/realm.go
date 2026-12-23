@@ -20,6 +20,9 @@ type realmRenderOptions struct {
 	// Return validation errors only for the caller's own target. Other
 	// rules on this node may belong to different users.
 	requiredForwardID int64
+	// Require a confirmed final counter snapshot before treating this sync
+	// as settled (used when deleting a forward).
+	snapshotCounters bool
 }
 
 // realmIPHash maps the forward strategy: realm only balances by round robin
@@ -373,16 +376,20 @@ func (h *Handler) syncRealmForward(forward *forwardRecord, opts realmRenderOptio
 	return h.syncRealmNodes(forwardPortNodeIDs(ports), opts)
 }
 
-func (h *Handler) syncRealmForwardControlNodes(forward *forwardRecord, action forwardControlAction, opts realmRenderOptions) ([]int64, error) {
+func (h *Handler) syncRealmForwardControlNodes(forward *forwardRecord, action forwardControlAction, opts realmRenderOptions) ([]int64, []int64, error) {
 	ports, err := h.listForwardPorts(forward.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if opts.requiredForwardID == 0 {
 		opts.requiredForwardID = forward.ID
 	}
+	if action == forwardActionDelete {
+		opts.snapshotCounters = true
+	}
 	var (
 		rollbackNodes []int64
+		settledNodes  []int64
 		failures      []error
 	)
 	for _, id := range forwardPortNodeIDs(ports) {
@@ -400,8 +407,9 @@ func (h *Handler) syncRealmForwardControlNodes(forward *forwardRecord, action fo
 			}
 			continue
 		}
+		settledNodes = append(settledNodes, id)
 	}
-	return rollbackNodes, errors.Join(failures...)
+	return rollbackNodes, settledNodes, errors.Join(failures...)
 }
 
 func (h *Handler) applyRealmCountersTx(nodeID int64, epoch string, counters []agentKernelCounter, now time.Time) (flowUploadBatch, error) {

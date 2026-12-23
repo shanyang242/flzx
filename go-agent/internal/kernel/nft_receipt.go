@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"strings"
+	"time"
 )
 
 // One outstanding receipt per meter. A new table cannot overtake a receipt
@@ -81,6 +83,10 @@ func liveMeterMarker(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return meterMarker(out)
+}
+
+func meterMarker(out []byte) (string, error) {
 	var marker string
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
@@ -95,6 +101,66 @@ func liveMeterMarker(ctx context.Context) (string, error) {
 		}
 	}
 	return marker, nil
+}
+
+func (n *nftCounters) pendingPrior(ports []Port, scope string) (nftSyncResult, bool, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.stateErr != nil {
+		return nftSyncResult{}, false, n.stateErr
+	}
+	if n.state.Prepared == nil && n.state.Pending == nil {
+		return nftSyncResult{}, false, nil
+	}
+	if err := nftAvailable(); err != nil {
+		n.lastErr = nftUnavailableText(err)
+		if errors.Is(err, errNftDenied) {
+			return nftSyncResult{}, false, err
+		}
+		return nftSyncResult{}, false, fmt.Errorf("未安装 nftables: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	exists, err := n.tableExists(ctx)
+	if err != nil {
+		n.lastErr = err.Error()
+		return nftSyncResult{}, false, err
+	}
+	if n.state.Prepared != nil {
+		if err := n.recoverPrepared(ctx, exists); err != nil {
+			return nftSyncResult{}, false, err
+		}
+	}
+	if n.state.Pending == nil {
+		return nftSyncResult{}, false, nil
+	}
+	if exists && n.state.Marker != "" {
+		marker, err := liveMeterMarker(ctx)
+		if err != nil {
+			return nftSyncResult{}, false, err
+		}
+		if marker != n.state.Marker {
+			return nftSyncResult{}, false, errors.New("待结算回执与当前 nft 计量表不一致")
+		}
+	}
+	rules := expandPorts(ports)
+	sig := hashString(nftScript(rules))
+	p := n.state.Pending
+	prior := sig != n.state.Signature || exists != (n.state.Epoch != "") || scope != p.Scope
+	if !prior {
+		return nftSyncResult{}, false, nil
+	}
+	if scope == "" {
+		if p.Scope != "" && p.Scope != localMeterScope || sig != n.state.Signature {
+			return nftSyncResult{}, false, errors.New("请使用支持计量回执确认的主控完成结算")
+		}
+		return nftSyncResult{}, false, nil
+	}
+	res, err := n.deliverReceipt(scope, sig, exists)
+	if err != nil {
+		return nftSyncResult{}, false, err
+	}
+	return res, true, nil
 }
 
 func (n *nftCounters) deliverReceipt(scope, signature string, exists bool) (nftSyncResult, error) {

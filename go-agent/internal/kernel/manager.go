@@ -138,6 +138,70 @@ func (m *Manager) allPorts() []Port {
 	return ports
 }
 
+func (m *Manager) portsWith(kernelType string, ports []Port) []Port {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]Port, 0, len(ports))
+	for t, inst := range m.instances {
+		if t == kernelType {
+			continue
+		}
+		out = append(out, inst.req.Ports...)
+	}
+	out = append(out, ports...)
+	return out
+}
+
+func hasAddedPorts(prevPorts, nextPorts []Port) bool {
+	existing := make(map[counterRule]struct{})
+	for _, r := range expandPorts(prevPorts) {
+		existing[r] = struct{}{}
+	}
+	for _, r := range expandPorts(nextPorts) {
+		if _, ok := existing[r]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) recordNftErr(err error, snapshotCounters bool) {
+	m.mu.Lock()
+	logIt := err.Error() != m.lastNftErr
+	m.lastNftErr = err.Error()
+	m.nftSyncPending = true
+	if snapshotCounters {
+		m.nftSnapshotPending = true
+	}
+	if logIt {
+		for _, inst := range m.instances {
+			inst.logs.add("[flzx] nftables 规则同步失败: " + err.Error())
+		}
+	}
+	m.mu.Unlock()
+}
+
+func (m *Manager) priorReceiptState(kernelType string, reqSnapshot bool, res nftSyncResult) State {
+	st := m.state(kernelType, false)
+	st.FlushedCounters = res.flushed
+	st.FlushedEpoch = res.flushedEpoch
+	if reqSnapshot || res.receiptID != "" {
+		switch {
+		case st.NftSyncPending || st.NftError != "":
+			st.SnapshotStatus = "pending"
+		case len(st.FlushedCounters) == 0:
+			st.SnapshotStatus = "empty"
+		default:
+			st.SnapshotStatus = "complete"
+			st.SnapshotCount = len(st.FlushedCounters)
+		}
+	}
+	st.NewCounters = res.newCounters
+	st.ReceiptID = res.receiptID
+	st.PriorReceipt = true
+	return st
+}
+
 // syncNft updates nftables traffic counters; counter failures are logged once
 // and reported via Status/State without blocking kernel startup.
 func (m *Manager) syncNft(snapshotCounters bool, scope string) nftSyncResult {
@@ -155,19 +219,7 @@ func (m *Manager) syncNft(snapshotCounters bool, scope string) nftSyncResult {
 		m.mu.Unlock()
 		return res
 	}
-	m.mu.Lock()
-	logIt := err.Error() != m.lastNftErr
-	m.lastNftErr = err.Error()
-	m.nftSyncPending = true
-	if snapshotCounters {
-		m.nftSnapshotPending = true
-	}
-	if logIt {
-		for _, inst := range m.instances {
-			inst.logs.add("[flzx] nftables 规则同步失败: " + err.Error())
-		}
-	}
-	m.mu.Unlock()
+	m.recordNftErr(err, snapshotCounters)
 	return nftSyncResult{}
 }
 
@@ -220,6 +272,41 @@ func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 	m.applyMu.Lock()
 	defer m.applyMu.Unlock()
 
+	scope := req.CounterScope
+	if restoring {
+		scope = localMeterScope
+	}
+	if !restoring {
+		priorRes, hasPrior, priorErr := m.meter.pendingPrior(m.portsWith(req.Type, req.Ports), scope)
+		if priorErr != nil {
+			m.recordNftErr(priorErr, req.SnapshotCounters)
+			m.mu.Lock()
+			var prevPorts []Port
+			if existing := m.instances[req.Type]; existing != nil {
+				prevPorts = existing.req.Ports
+			}
+			m.mu.Unlock()
+			if req.Enabled && hasAddedPorts(prevPorts, req.Ports) {
+				st := m.state(req.Type, false)
+				if req.SnapshotCounters {
+					st.SnapshotStatus = "pending"
+				}
+				return st, priorErr
+			}
+		} else if hasPrior {
+			// Deliver the unconfirmed receipt first without disturbing existing
+			// forwards or opening new ports before their metering rules exist.
+			m.mu.Lock()
+			m.lastNftErr = ""
+			m.nftSyncPending = false
+			m.nftSnapshotPending = false
+			m.awaitingReceipt = priorRes.receiptID
+			m.needsMeterSync = true
+			m.mu.Unlock()
+			return m.priorReceiptState(req.Type, req.SnapshotCounters, priorRes), nil
+		}
+	}
+
 	m.mu.Lock()
 	inst := m.instances[req.Type]
 	if inst == nil {
@@ -246,7 +333,7 @@ func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 	if inst.proc != nil {
 		running, _, _, _, _ = inst.proc.snapshot()
 	}
-	prev := prevApply{req: inst.req, binDir: inst.binDir, bin: inst.bin, version: inst.version}
+	prev := prevApply{req: inst.req, binDir: inst.binDir, bin: inst.bin, version: inst.version, running: running}
 	m.mu.Unlock()
 
 	files := req.Files
@@ -271,8 +358,10 @@ func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 			content = fix(f.Name, content)
 		}
 		if err := writeFileAtomic(filepath.Join(runDir, f.Name), []byte(content), 0o600); err != nil {
-			if leavingFilter && prev.req.Enabled {
-				m.startProcess(inst)
+			if leavingFilter && prev.req.Enabled && running {
+				if restartErr := m.startProcess(inst); restartErr != nil {
+					err = fmt.Errorf("%w，恢复上一次配置失败: %v", err, restartErr)
+				}
 			}
 			m.setErr(inst, err)
 			return m.state(req.Type, false), err
@@ -296,13 +385,30 @@ func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 	if !leavingFilter && (!req.Enabled || changed || !running) {
 		m.stopProcess(inst)
 	}
-	scope := req.CounterScope
-	if restoring {
-		scope = localMeterScope
-	}
 	syncRes := m.syncNft(req.SnapshotCounters, scope)
+	if !restoring && syncRes.prior {
+		// Defensive guard if a custom counterStore only discovers a prior
+		// receipt during sync: do not start un-metered ports or persist req.
+		if err := m.restorePrevious(inst, runDir, prev, false); err != nil {
+			m.setErr(inst, err)
+		}
+		return m.priorReceiptState(req.Type, req.SnapshotCounters, syncRes), nil
+	}
 	if req.Enabled && (changed || !running) {
-		m.startProcess(inst)
+		if err := m.startProcess(inst); err != nil {
+			// Don't publish a failed render or consume its outstanding receipt.
+			// On boot the saved request itself is the recovery target.
+			if !restoring {
+				if restoreErr := m.restorePrevious(inst, runDir, prev, false); restoreErr != nil {
+					err = fmt.Errorf("%w，恢复上一次配置失败: %v", err, restoreErr)
+				}
+			}
+			st := m.state(req.Type, false)
+			if req.SnapshotCounters {
+				st.SnapshotStatus = "pending"
+			}
+			return st, err
+		}
 		time.Sleep(startupProbeIn)
 	}
 
@@ -313,7 +419,7 @@ func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 		failure = fmt.Errorf("内核启动失败: %s", failed)
 		if running && prev.req.Enabled || filterTransition {
 			// Keep the node serving on the previous config instead of leaving it down.
-			if err := m.rollback(inst, runDir, prev); err != nil {
+			if err := m.restorePrevious(inst, runDir, prev, true); err != nil {
 				failure = fmt.Errorf("恢复上一次配置失败: %w", err)
 			} else if m.state(req.Type, false).Running {
 				failure = fmt.Errorf("新配置无法启动，已恢复上一次的配置: %s", failed)
@@ -325,7 +431,7 @@ func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 	if err := m.persist(); err != nil && failure == nil {
 		failure = fmt.Errorf("保存节点规则失败: %w", err)
 		if filterTransition && (changed || prev.req.Enabled != req.Enabled) {
-			if rollbackErr := m.rollback(inst, runDir, prev); rollbackErr != nil {
+			if rollbackErr := m.restorePrevious(inst, runDir, prev, true); rollbackErr != nil {
 				failure = fmt.Errorf("%w，恢复上一次配置失败: %v", failure, rollbackErr)
 			}
 		}
@@ -361,9 +467,12 @@ type prevApply struct {
 	bin     string
 	version string
 	files   map[string][]byte
+	running bool
 }
 
-func (m *Manager) rollback(inst *instance, runDir string, prev prevApply) error {
+// Don't request another table transition on a failed meter check. There
+// may still be a prepared transaction or a receipt awaiting delivery.
+func (m *Manager) restorePrevious(inst *instance, runDir string, prev prevApply, resync bool) error {
 	m.stopProcess(inst)
 	var restoreErr error
 	for name, content := range prev.files {
@@ -375,16 +484,23 @@ func (m *Manager) rollback(inst *instance, runDir string, prev prevApply) error 
 		}
 	}
 	m.mu.Lock()
+	if prev.req.Type == "" {
+		delete(m.instances, inst.req.Type)
+	}
 	inst.req = prev.req
 	inst.binDir = prev.binDir
 	inst.bin = prev.bin
 	inst.version = prev.version
 	m.mu.Unlock()
-	m.syncNft(false, localMeterScope)
-	if restoreErr != nil || !prev.req.Enabled {
+	if resync {
+		m.syncNft(false, localMeterScope)
+	}
+	if restoreErr != nil || !prev.req.Enabled || !prev.running {
 		return restoreErr
 	}
-	m.startProcess(inst)
+	if err := m.startProcess(inst); err != nil {
+		return err
+	}
 	time.Sleep(startupProbeIn)
 	if !m.state(prev.req.Type, false).Running {
 		return fmt.Errorf("内核未运行: %s", lastLines(inst.logs, 5))
@@ -431,13 +547,23 @@ func (m *Manager) setErr(inst *instance, err error) {
 	inst.logs.add("[flzx] " + err.Error())
 }
 
-func (m *Manager) startProcess(inst *instance) {
+func (m *Manager) startProcess(inst *instance) error {
 	m.mu.Lock()
 	req := inst.req
 	runDir := m.runDir(req.Type)
 	bin := inst.bin
+	checkMeter := req.CounterScope != "" || m.needsMeterSync
 	m.mu.Unlock()
 
+	// Acknowledging the previous receipt does not install the new rules.
+	// Use the same check for Apply, rollback, Restore and manual starts.
+	if checkMeter && len(req.Ports) > 0 {
+		if err := m.meter.verifyPorts(req.Ports); err != nil {
+			err = fmt.Errorf("等待端口计量就绪: %w", err)
+			m.recordNftErr(err, req.SnapshotCounters)
+			return err
+		}
+	}
 	p := newProcess(bin, expandArgs(req.Args, runDir, filepath.Dir(bin)), runDir, inst.logs)
 	if req.TCPFilter != nil {
 		p.filterConfig = &filterConfig{plan: req.TCPFilter, template: req.Files[0].Content}
@@ -449,6 +575,7 @@ func (m *Manager) startProcess(inst *instance) {
 	inst.proc = p
 	m.mu.Unlock()
 	p.start()
+	return nil
 }
 
 func (m *Manager) stopProcess(inst *instance) {
@@ -496,6 +623,7 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 		m.mu.Unlock()
 	case "start", "restart":
 		req := inst.req
+		wasEnabled := req.Enabled
 		req.Enabled = true
 		if err := req.validate(); err != nil {
 			return m.state(kernelType, false), err
@@ -509,7 +637,12 @@ func (m *Manager) Control(kernelType, action string) (State, error) {
 		inst.err = ""
 		m.mu.Unlock()
 		m.syncNft(false, localMeterScope)
-		m.startProcess(inst)
+		if err := m.startProcess(inst); err != nil {
+			m.mu.Lock()
+			inst.req.Enabled = wasEnabled
+			m.mu.Unlock()
+			return m.state(kernelType, false), err
+		}
 		time.Sleep(startupProbeIn)
 	default:
 		return State{}, fmt.Errorf("未知操作: %s", action)
