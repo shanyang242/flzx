@@ -81,15 +81,15 @@ function RowGroup({
   return (
     <section>
       {title && (
-        <h2 className="list-group-title border-b border-divider px-1 pb-1.5 text-xs font-medium text-default-500">
+        <h2 className="list-group-title border-b border-divider px-1 pb-1.5 text-xs font-medium text-muted-data">
           {title}
         </h2>
       )}
-      <div className="phone-card divide-y divide-divider md:rounded-xl md:bg-content1 md:px-4 md:shadow-panel">
+      <div className="phone-card divide-y divide-divider md:rounded-xl md:bg-content1 md:px-4 md:shadow-panel @min-[74rem]:grid @min-[74rem]:grid-cols-3 @min-[74rem]:divide-x @min-[74rem]:divide-y-0 @min-[74rem]:px-0">
         {items.map((item) => (
           <button
             key={item.key}
-            className={`list-row flex w-full items-center gap-3 px-1 text-left transition-colors hover:bg-default-50 ${tiles ? "py-2.5" : "py-3"}`}
+            className={`list-row flex w-full min-w-0 items-center gap-3 px-1 text-left transition-colors hover:bg-default-50 @min-[74rem]:px-4 ${tiles ? "py-2.5" : "py-3"}`}
             type="button"
             onClick={item.onPress}
           >
@@ -287,7 +287,7 @@ export default function ProfilePage() {
     {
       key: "password",
       label: t("用户名与密码"),
-      description: t("修改登录用的用户名和密码，改完需要重新登录"),
+      description: t("修改后需要重新登录"),
       status: username,
       icon: KeyRound,
       onPress: onOpen,
@@ -330,7 +330,7 @@ export default function ProfilePage() {
 
   return (
     <div className="flex min-h-full flex-col px-4 py-6 lg:px-10 lg:py-8">
-      <div className="mx-auto w-full max-w-2xl flex-1">
+      <div className="@container w-full flex-1">
         <PageHeader
           description={isH5 ? undefined : t("你的账户和登录方式")}
           title={isH5 ? (admin ? t("更多") : t("我的")) : t("账户与登录")}

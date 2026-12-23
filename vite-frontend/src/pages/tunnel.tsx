@@ -1685,7 +1685,7 @@ export default function TunnelPage({
                 />
                 {!folded &&
                   (viewMode === "cards" ? (
-                    <div className="mt-2.5 grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                    <div className="resource-grid mt-2.5">
                       {g.items.map((tunnel) => (
                         <div key={tunnel.id}>{renderTunnelCard(tunnel)}</div>
                       ))}
@@ -1707,7 +1707,7 @@ export default function TunnelPage({
             items={sortableTunnelIds}
             strategy={rectSortingStrategy}
           >
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+            <div className="resource-grid">
               {sortedTunnels.map((tunnel) => (
                 <SortableItem key={tunnel.id} id={tunnel.id}>
                   {(listeners) => renderTunnelCard(tunnel, listeners)}

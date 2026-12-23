@@ -44,15 +44,16 @@ export function DropdownTrigger({ children }: { children: React.ReactNode }) {
 
 export interface DropdownMenuProps {
   "aria-label"?: string;
+  collisionPadding?: number;
   className?: string;
   children: React.ReactNode;
 }
 
-export function DropdownMenu({ children, className }: DropdownMenuProps) {
+export function DropdownMenu({ children, ...props }: DropdownMenuProps) {
   const { align } = React.useContext(DropdownContext);
 
   return (
-    <DropdownMenuContent align={align} className={className}>
+    <DropdownMenuContent align={align} {...props}>
       {children}
     </DropdownMenuContent>
   );

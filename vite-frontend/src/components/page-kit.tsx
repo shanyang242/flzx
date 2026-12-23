@@ -424,6 +424,7 @@ export function ListRow({
   meta,
   footer,
   inlineFooter,
+  selectionRight,
   right,
   selectMode,
   selected,
@@ -437,8 +438,10 @@ export function ListRow({
   meta?: React.ReactNode;
   /** Below the meta line, e.g. a usage bar. */
   footer?: React.ReactNode;
-  /** Place details beside the name when there is space for both. */
-  inlineFooter?: boolean;
+  /** On wide rows, lay details beside the name or center them between equal sides. */
+  inlineFooter?: boolean | "center";
+  /** Shown in place of the actions when selecting rows. */
+  selectionRight?: React.ReactNode;
   /** Shown at the end of the row; clicks on it do not open the row. */
   right?: React.ReactNode;
   selectMode?: boolean;
@@ -446,6 +449,47 @@ export function ListRow({
   onSelect?: () => void;
   onPress: () => void;
 }) {
+  const leading = (
+    <>
+      {selectMode && (
+        <div
+          className="flex shrink-0"
+          role="presentation"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <Checkbox isSelected={selected} onValueChange={() => onSelect?.()} />
+        </div>
+      )}
+      {status && (
+        <span
+          className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[status]}`}
+          title={statusTitle}
+        />
+      )}
+    </>
+  );
+  const label = (
+    <div className="min-w-0">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="truncate">{title}</span>
+        {badges}
+      </div>
+      {meta && (
+        <div className="mt-0.5 truncate text-xs text-muted-data">{meta}</div>
+      )}
+    </div>
+  );
+  const controls = selectMode
+    ? selectionRight
+    : right && (
+        <div
+          className="flex shrink-0 items-center gap-2"
+          role="presentation"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {right}
+        </div>
+      );
   const activate = selectMode ? onSelect : onPress;
 
   return (
@@ -466,45 +510,34 @@ export function ListRow({
         }
       }}
     >
-      {selectMode && (
-        <div
-          className="flex shrink-0"
-          role="presentation"
-          onClick={(e) => e.stopPropagation()}
-        >
-          <Checkbox isSelected={selected} onValueChange={() => onSelect?.()} />
-        </div>
-      )}
-      {status && (
-        <span
-          className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[status]}`}
-          title={statusTitle}
-        />
-      )}
-      <div
-        className={`min-w-0 flex-1 space-y-1.5 ${inlineFooter ? "@min-[44rem]:grid @min-[44rem]:grid-cols-[2fr_4fr] @min-[44rem]:items-center @min-[44rem]:gap-4 @min-[44rem]:space-y-0" : ""}`}
-      >
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="truncate">{title}</span>
-            {badges}
-          </div>
-          {meta && (
-            <div className="mt-0.5 truncate text-xs text-muted-data">
-              {meta}
+      {inlineFooter === "center" ? (
+        <>
+          <div className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1.5 sm:gap-x-3 @min-[44rem]:contents">
+            <div className="contents min-w-0 flex-1 items-center gap-3 @min-[44rem]:flex">
+              <div className="row-span-2 flex items-center gap-2.5 empty:hidden sm:gap-3">
+                {leading}
+              </div>
+              {label}
             </div>
-          )}
-        </div>
-        {footer && <div className="min-w-0 empty:hidden">{footer}</div>}
-      </div>
-      {right && !selectMode && (
-        <div
-          className="flex shrink-0 items-center gap-2"
-          role="presentation"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {right}
-        </div>
+            <div className="col-start-2 min-w-0 @min-[44rem]:max-w-[44%]">
+              {footer}
+            </div>
+          </div>
+          <div className="flex shrink-0 justify-end @min-[44rem]:flex-1">
+            {controls}
+          </div>
+        </>
+      ) : (
+        <>
+          {leading}
+          <div
+            className={`min-w-0 flex-1 space-y-1.5 ${inlineFooter ? "@min-[44rem]:grid @min-[44rem]:grid-cols-[2fr_4fr] @min-[44rem]:items-center @min-[44rem]:gap-4 @min-[44rem]:space-y-0" : ""}`}
+          >
+            {label}
+            {footer && <div className="min-w-0 empty:hidden">{footer}</div>}
+          </div>
+          {controls}
+        </>
       )}
     </div>
   );

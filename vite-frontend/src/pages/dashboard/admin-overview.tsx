@@ -10,13 +10,13 @@ import { useNavigate } from "react-router-dom";
 import {
   AlertTriangle,
   ChevronRight,
-  Clock,
   GitBranch,
   Link2,
   Server,
   Settings,
 } from "lucide-react";
 
+import { ExpiryReminders, type ExpiryReminder } from "./expiry-reminders";
 import {
   OverviewCard,
   OverviewHeader,
@@ -42,27 +42,18 @@ import {
   pageCached,
   useCachedState,
 } from "@/hooks/use-cached-state";
-import { t as translateStatic, useI18n } from "@/i18n";
+import { useI18n } from "@/i18n";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { formatTraffic } from "@/utils/traffic";
 
 const DAY = 86400000;
 const SOON = 3 * DAY;
 
-function daysLeft(ms: number): string {
-  const d = Math.ceil((ms - Date.now()) / DAY);
-
-  return d <= 0
-    ? translateStatic("已到期")
-    : translateStatic("剩 {days} 天", { days: d });
-}
-
 /** One problem; problems of the same kind are shown as one group. */
 interface Issue {
   kind: IssueKind;
   level: "danger" | "warning";
   name: string;
-  detail: string;
 }
 
 type IssueKind = "offline" | "expired" | "expiring";
@@ -241,6 +232,7 @@ export function AdminOverview() {
   }
 
   const issues: Issue[] = [];
+  const reminders: ExpiryReminder[] = [];
 
   for (const n of nodes) {
     if (n.status !== 1) {
@@ -248,24 +240,31 @@ export function AdminOverview() {
         kind: "offline",
         level: "danger",
         name: n.name,
-        detail: t("agent 没有连接面板"),
       });
     }
-    if (
-      n.expiryTime &&
-      n.expiryTime - now <= SOON &&
-      !n.expiryReminderDismissed
-    ) {
-      const expired = n.expiryTime <= now;
+    if (!n.expiryTime || n.expiryReminderDismissed) continue;
+    const remaining = n.expiryTime - now;
+
+    if (remaining <= 30 * DAY) {
+      reminders.push({
+        id: n.id,
+        name: n.name,
+        at: n.expiryTime,
+        days: Math.ceil(remaining / DAY),
+      });
+    }
+    if (remaining <= SOON) {
+      const expired = remaining <= 0;
 
       issues.push({
         kind: expired ? "expired" : "expiring",
         level: expired ? "danger" : "warning",
         name: n.name,
-        detail: daysLeft(n.expiryTime),
       });
     }
   }
+
+  reminders.sort((a, b) => a.at - b.at);
 
   const groups = (Object.keys(KINDS) as IssueKind[])
     .map((kind) => {
@@ -295,23 +294,6 @@ export function AdminOverview() {
     ? (topForwards[0].inFlow ?? 0) + (topForwards[0].outFlow ?? 0)
     : 1;
 
-  const expiring = nodes
-    .filter(
-      (n) =>
-        n.expiryTime &&
-        n.expiryTime - now <= 30 * DAY &&
-        !n.expiryReminderDismissed,
-    )
-    .map((n) => ({
-      key: `n${n.id}`,
-      kind: t("服务器"),
-      name: n.name,
-      at: n.expiryTime ?? 0,
-      path: "/node",
-    }))
-    .sort((a, b) => a.at - b.at)
-    .slice(0, 6);
-
   const shownNodes = [...nodes].sort((a, b) => a.status - b.status).slice(0, 8);
 
   return (
@@ -329,6 +311,7 @@ export function AdminOverview() {
             <span className="hidden sm:inline">{t("设置")}</span>
           </Button>
         }
+        beforeRefresh={<ExpiryReminders reminders={reminders} />}
         refreshing={refreshing}
         onRefresh={() => void load()}
       />
@@ -475,7 +458,7 @@ export function AdminOverview() {
                 {t("还没有服务器")}
               </p>
             ) : (
-              <div className="grid grid-cols-1 gap-x-6 sm:grid-cols-2">
+              <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-x-6">
                 {shownNodes.map((n) => {
                   const upStatus = n.status === 1;
                   const ip = String(n.serverIpV4 || n.serverIp || "");
@@ -622,52 +605,6 @@ export function AdminOverview() {
               </div>
             )}
           </OverviewCard>
-
-          {/* Expiring Soon */}
-          {expiring.length > 0 && (
-            <OverviewCard
-              badge={
-                <span className="inline-flex items-center gap-1 text-xs tabular-nums text-muted-data">
-                  <Clock className="h-3 w-3" />
-                  {expiring.length}
-                </span>
-              }
-              title={t("即将到期")}
-            >
-              <div className="divide-y divide-divider/80">
-                {expiring.map((e) => {
-                  const days = Math.ceil((e.at - now) / DAY);
-
-                  return (
-                    <button
-                      key={e.key}
-                      className="flex w-full items-center gap-2.5 py-2.5 text-left text-[13px] transition-colors hover:bg-default-50"
-                      type="button"
-                      onClick={() => navigate(e.path)}
-                    >
-                      <span className="min-w-0 flex-1 truncate font-medium text-foreground">
-                        {e.name}
-                      </span>
-                      <span className="shrink-0 rounded bg-default-100 px-1.5 py-0.5 text-xs text-default-600">
-                        {e.kind}
-                      </span>
-                      <span
-                        className={`shrink-0 text-right tabular-nums ${
-                          days <= 0
-                            ? "font-medium text-danger-700 dark:text-danger-400"
-                            : days <= 3
-                              ? "font-medium text-warning-700 dark:text-warning"
-                              : "text-muted-data"
-                        }`}
-                      >
-                        {daysLeft(e.at)}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </OverviewCard>
-          )}
         </div>
       </div>
     </AnimatedPage>

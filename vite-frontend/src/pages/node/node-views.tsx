@@ -255,7 +255,9 @@ const NodeCardBody = memo(function NodeCardBody({
           )}
           {tunnelCount === 0 && !showExpiry && !node.nftError?.trim() && (
             <span className="text-muted-data">
-              {node.expiryTime && node.renewalCycle
+              {node.expiryTime &&
+              node.renewalCycle &&
+              !node.expiryReminderDismissed
                 ? expiryMeta.label
                 : t("暂无业务")}
             </span>

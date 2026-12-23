@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import toast from "react-hot-toast";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { LayoutGrid, List, Table2 } from "lucide-react";
 import {
   DndContext,
@@ -56,6 +56,7 @@ import {
   type NodeRealtimeMessage,
 } from "@/pages/node/use-node-realtime";
 import {
+  invalidatePageCache,
   markPageCached,
   pageCached,
   useCachedState,
@@ -181,6 +182,9 @@ export default function NodePage({
   const [currentNodeName, setCurrentNodeName] = useState("");
 
   const navigate = useNavigate();
+  const location = useLocation();
+  const editNodeId = (location.state as { editNodeId?: number } | null)
+    ?.editNodeId;
   const [viewMode, setViewMode] = useLocalStorageState<NodeViewMode>(
     "node-view-mode",
     "cards",
@@ -536,6 +540,15 @@ export default function NodePage({
     setDialogVisible(true);
   }, []);
 
+  useEffect(() => {
+    if (!editNodeId || loading) return;
+    const node = nodeList.find((item) => item.id === editNodeId);
+
+    navigate(location.pathname, { replace: true });
+    if (node) handleEdit(node);
+    else toast.error("未找到对应服务器，请刷新列表");
+  }, [editNodeId, handleEdit, loading, location.pathname, navigate, nodeList]);
+
   const showDeleteWarnings = (warnings?: string[]) => {
     if (warnings?.length) {
       toast(warnings.join("\n"), { icon: "⚠️", duration: 10000 });
@@ -584,6 +597,7 @@ export default function NodePage({
       const res = await dismissNodeExpiryReminder(nodeId);
 
       if (res.code === 0) {
+        invalidatePageCache("admin-overview");
         setNodeList((prev) =>
           prev.map((n) =>
             n.id === nodeId ? { ...n, expiryReminderDismissed: 1 } : n,
@@ -650,6 +664,7 @@ export default function NodePage({
       const res = await apiCall(data);
 
       if (res.code === 0) {
+        invalidatePageCache("admin-overview");
         const rawWarnings = (res.data as { warnings?: unknown } | undefined)
           ?.warnings;
         const warnings: string[] = Array.isArray(rawWarnings)
@@ -1314,7 +1329,7 @@ export default function NodePage({
             items={sortableNodeIds}
             strategy={rectSortingStrategy}
           >
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+            <div className="resource-grid">
               {displayNodes.map((node) =>
                 renderNodeCardItem(node, !isDisplayFiltered),
               )}

@@ -56,7 +56,7 @@ function Section({
     <section className="space-y-3 border-t border-divider pt-5 first:border-t-0 first:pt-0">
       <div className="flex items-baseline justify-between gap-3">
         <h3 className="text-sm font-semibold">{title}</h3>
-        {hint && <p className="text-xs text-default-400">{hint}</p>}
+        {hint && <p className="text-xs text-muted-data">{hint}</p>}
       </div>
       {children}
     </section>
@@ -98,7 +98,7 @@ export function NodeFormModal({
       <ModalContent>
         <ModalHeader>{dialogTitle}</ModalHeader>
         <ModalBody>
-          <div className="space-y-5">
+          <div className="space-y-5 [&_input]:placeholder:text-muted-data">
             <Section title="基本">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <Input
@@ -160,8 +160,10 @@ export function NodeFormModal({
                       ))}
                     </Select>
                   </div>
-                  <p className="text-xs text-default-400">
-                    {count ? "到期后按周期自动顺延" : "留空为不续费"}
+                  <p className="text-xs text-muted-data">
+                    {count
+                      ? "到期后按周期自动顺延"
+                      : "两项都留空时，不提醒到期"}
                   </p>
                 </div>
                 <Input
@@ -252,7 +254,7 @@ export function NodeFormModal({
                 title={
                   <span className="text-sm font-semibold">
                     高级
-                    <span className="ml-2 text-xs font-normal text-default-400">
+                    <span className="ml-2 text-xs font-normal text-muted-data">
                       出口网卡、额外 IP、监听地址
                     </span>
                   </span>

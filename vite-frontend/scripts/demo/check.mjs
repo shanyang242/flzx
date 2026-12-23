@@ -106,12 +106,58 @@ async function visit(role, route) {
 current = "admin (first load)";
 await page("Page.navigate", { url: `${origin}${BASE}` });
 await sleep(SETTLE_MS);
-for (const r of ADMIN_PAGES) await visit("admin", r);
+for (const r of ADMIN_PAGES) {
+  await visit("admin", r);
+  await page("Emulation.setDeviceMetricsOverride", { width: 2048, height: 984, deviceScaleFactor: 1, mobile: false });
+  const fits = await evaluate(`(async () => {
+    await new Promise(requestAnimationFrame);
+    const main = document.querySelector("main.admin-canvas");
+    const title = main?.querySelector("h1");
+    if (!title || main.scrollWidth > main.clientWidth + 1) return false;
+    const inset = title.getBoundingClientRect().left - main.getBoundingClientRect().left;
+    return inset > 0 && inset < main.clientWidth * 0.05;
+  })()`);
+  if (!fits) problems.push(`${current}: wide layout overflows or leaves excessive margins`);
+  if (r === "forward") {
+    const centered = await evaluate(`(() => {
+      const rows = [...document.querySelectorAll("main .list-row")];
+      return rows.length > 0 && rows.every(row => {
+        const [source, target] = row.querySelectorAll(".forward-address > span");
+        if (!source || !target) return false;
+        const a = source.getBoundingClientRect(), b = target.getBoundingClientRect();
+        const bounds = row.getBoundingClientRect();
+        return Math.abs(a.top - b.top) < 1 && b.left - a.right >= 0 && b.left - a.right <= 16 &&
+          Math.abs((a.left + b.right - bounds.left - bounds.right) / 2) <= 2;
+      });
+    })()`);
+    if (!centered) problems.push(`${current}: endpoints should stay together at the center of the row`);
+  }
+  await page("Emulation.clearDeviceMetricsOverride");
+}
 
 // A toolbar can fit the viewport while its actual text field shrinks to zero.
 // Check it with the clear button present, then verify the wide table can scroll.
 await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 await visit("mobile", "dashboard");
+// The demo has two upcoming renewals and an earlier, dismissed reminder.
+const remindersUsable = await evaluate(`(async () => {
+  const trigger = document.querySelector('button[title="到期提醒"]');
+  if (!trigger || trigger.innerText.trim() !== "2") return false;
+  const wait = () => new Promise(resolve => setTimeout(resolve, 350));
+  const key = key => document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  trigger.focus();
+  key("ArrowDown");
+  await wait();
+  const menu = document.querySelector('[role="menu"][aria-label="到期提醒"]');
+  const items = menu?.querySelectorAll('[role="menuitem"]');
+  const rect = menu?.getBoundingClientRect();
+  const ok = items?.length === 2 && items[0].innerText.includes("日本 东京") &&
+    items[1].innerText.includes("香港 HKT") && rect.left >= 0 && rect.right <= innerWidth;
+  key("Escape");
+  await wait();
+  return ok && !menu.isConnected && document.activeElement === trigger;
+})()`);
+if (!remindersUsable) problems.push("mobile dashboard: reminder count, order, bounds or focus restoration failed");
 const chartUsable = await evaluate(`(async () => {
   const chart = document.querySelector('[role="group"][aria-label="近 24 小时流量"]');
   const preview = [...document.querySelectorAll("main button")].find(b => b.innerText.includes("近 24 小时流量"));

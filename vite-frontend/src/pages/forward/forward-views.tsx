@@ -108,7 +108,6 @@ function ForwardSortableListRow({
     <SortableForwardRow id={forward.id}>
       {(handle) => (
         <ListRow
-          inlineFooter
           badges={
             <>
               {forward.status !== 1 && (
@@ -129,20 +128,16 @@ function ForwardSortableListRow({
             </>
           }
           footer={
-            <div className="flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs tabular-nums text-muted-data [overflow-wrap:anywhere] sm:gap-x-1.5 sm:font-mono sm:text-[0.8125rem] @min-[44rem]:grid @min-[44rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)]">
+            <div className="forward-address flex flex-wrap items-baseline gap-x-1 gap-y-0.5 text-xs tabular-nums text-muted-data [overflow-wrap:anywhere] sm:gap-x-[1ch] sm:font-mono sm:text-[0.8125rem] @min-[44rem]:justify-center">
               <span>
                 {formatInAddress(forward.inIp, forward.inPort) || "-"}
               </span>
               <span>
                 →&nbsp;{formatRemoteAddress(forward.remoteAddr) || "-"}
               </span>
-              {selectMode && (
-                <span className="ml-auto whitespace-nowrap font-sans text-foreground @min-[44rem]:col-span-2">
-                  {traffic}
-                </span>
-              )}
             </div>
           }
+          inlineFooter="center"
           meta={showTunnel && forward.tunnelName}
           right={
             <div className="flex flex-col-reverse items-center gap-1.5 sm:flex-row sm:gap-5">
@@ -171,6 +166,11 @@ function ForwardSortableListRow({
           }
           selectMode={selectMode}
           selected={selected}
+          selectionRight={
+            <span className="whitespace-nowrap text-xs tabular-nums sm:text-sm">
+              {traffic}
+            </span>
+          }
           status={getForwardRowStatus(forward.status)}
           statusTitle={statusDisplay.text}
           title={

@@ -403,7 +403,7 @@ export default function AdminLayout({
         >
           <div
             key={location.pathname}
-            className="desktop-page-enter mx-auto min-h-full w-full max-w-6xl"
+            className="desktop-page-enter min-h-full w-full"
           >
             {children}
           </div>

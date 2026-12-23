@@ -1,7 +1,4 @@
-import type {
-  TunnelApiItem,
-  UserTunnelPermissionApiItem,
-} from "@/api/types";
+import type { TunnelApiItem, UserTunnelPermissionApiItem } from "@/api/types";
 
 import { useCallback, useEffect, useState } from "react";
 import toast from "react-hot-toast";
@@ -610,6 +607,7 @@ export default function UserPage() {
             return (
               <ListRow
                 key={u.id}
+                inlineFooter
                 badges={
                   <div className="flex flex-wrap items-center gap-1">
                     {u.status === 0 && (
@@ -629,14 +627,14 @@ export default function UserPage() {
                     )}
                   </div>
                 }
-                meta={
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-default-500">
+                footer={
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs tabular-nums text-muted-data @min-[50rem]:grid @min-[50rem]:grid-cols-[2fr_1.2fr_1fr_1.3fr] @min-[50rem]:text-[0.8125rem]">
                     <span>{t("中转 {flow}", { flow: flowLabel })}</span>
                     <span>{ruleLabel}</span>
                     <span>
                       {t("{count} 条隧道", { count: u.tunnelIds.length })}
                     </span>
-                    <span>{expLabel}</span>
+                    <span className="@min-[50rem]:text-right">{expLabel}</span>
                   </div>
                 }
                 status={userRowStatus(u)}

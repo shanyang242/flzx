@@ -209,9 +209,7 @@ body {
   padding-right: 2.25rem;
 }
 
-/* Large screens (2K and up at 100% scaling): sizes are in rem, so a larger
-   root font scales text, spacing, the sidebar and the content width
-   together instead of leaving a small page in a wide window. */
+/* Scale text, spacing and the sidebar together on large screens. */
 @media (min-width: 1920px) {
   html {
     font-size: 112.5%;
@@ -423,6 +421,23 @@ body {
 @media (min-width: 768px) {
   :root:not(.dark):not(.has-custom-bg) .admin-canvas {
     background-color: #f6f7f9;
+  }
+}
+
+/* Fit the card count to the space left by the sidebar, including when folded. */
+.resource-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+@media (min-width: 768px) {
+  .resource-grid {
+    grid-template-columns: repeat(auto-fit, minmax(min(19rem, calc(50% - 0.375rem)), 1fr));
+  }
+
+  .resource-grid > :only-child {
+    max-width: calc(50% - 0.375rem);
   }
 }
 

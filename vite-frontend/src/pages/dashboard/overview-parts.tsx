@@ -11,11 +11,13 @@ export function OverviewHeader({
   username,
   refreshing,
   onRefresh,
+  beforeRefresh,
   action,
 }: {
   username?: string;
   refreshing: boolean;
   onRefresh: () => void;
+  beforeRefresh?: React.ReactNode;
   action: React.ReactNode;
 }) {
   const { t, locale } = useI18n();
@@ -37,16 +39,19 @@ export function OverviewHeader({
           )}
         </div>
         <p className="mt-1 text-xs text-muted-data">
-          {new Date().toLocaleDateString(locale, {
-            month: "long",
-            day: "numeric",
-            weekday: "long",
-          })}
-          {" · "}
+          <span className="max-[372px]:sr-only">
+            {new Date().toLocaleDateString(locale, {
+              month: "long",
+              day: "numeric",
+              weekday: "long",
+            })}
+            {" · "}
+          </span>
           <span className="whitespace-nowrap">{t("每 30 秒自动刷新")}</span>
         </p>
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
+        {beforeRefresh}
         <Button
           aria-label={t("刷新")}
           className="h-10 gap-1.5 rounded-lg text-[0.8125rem] max-sm:w-10 max-sm:p-0 sm:h-9"
