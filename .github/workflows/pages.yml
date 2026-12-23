@@ -1,0 +1,68 @@
+name: Publish docs and demo
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'doc/**'
+      - 'vite-frontend/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: Build documentation
+        working-directory: doc
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build and check the static demo
+        working-directory: vite-frontend
+        env:
+          VITE_DEMO: 'true'
+          VITE_BASE: /flzx/demo/
+        run: |
+          npm install --global pnpm@10.28.1
+          pnpm install --frozen-lockfile
+          # Use the latest full release on this branch, excluding component tags.
+          VITE_APP_VERSION=$(git describe --tags --match '[0-9]*' --abbrev=0)
+          export VITE_APP_VERSION
+          pnpm exec vite build --outDir dist-demo
+          node scripts/demo/check.mjs dist-demo
+          cp -R dist-demo ../doc/.vitepress/dist/demo
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: doc/.vitepress/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
