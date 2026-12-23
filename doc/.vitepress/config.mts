@@ -12,6 +12,7 @@ export default defineConfig({
     logo: "/logo.png",
     nav: [
       { text: "指南", link: "/guide/getting-started" },
+      { text: "在线演示", link: "https://shanyang242.github.io/flzx/demo/" },
       { text: "登录与接口权限", link: "/ai-skill" },
       { text: "更新日志", link: "/changelog" },
       { text: "下载", link: "https://github.com/shanyang242/flzx/releases" },
@@ -20,6 +21,7 @@ export default defineConfig({
       {
         text: "开始使用",
         items: [
+          { text: "界面预览", link: "/guide/preview" },
           { text: "基本概念", link: "/guide/concepts" },
           { text: "快速上手", link: "/guide/getting-started" },
           { text: "安装面板", link: "/guide/install" },

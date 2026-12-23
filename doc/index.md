@@ -10,8 +10,11 @@ hero:
       text: 快速上手
       link: /guide/getting-started
     - theme: alt
-      text: 登录与接口权限
-      link: /ai-skill
+      text: 在线演示
+      link: https://shanyang242.github.io/flzx/demo/
+    - theme: alt
+      text: 界面预览
+      link: /guide/preview
     - theme: alt
       text: GitHub
       link: https://github.com/shanyang242/flzx
