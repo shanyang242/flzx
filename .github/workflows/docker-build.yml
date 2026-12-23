@@ -20,6 +20,10 @@ on:
         required: true
         default: full
         options: [full, frontend-refresh, frontend, backend, agent]
+      archive_frontend_digest:
+        description: '完整发布前需保留的同号旧前端镜像摘要（可选，sha256:…）'
+        required: false
+        type: string
 
 concurrency:
   group: flzx-release
@@ -34,6 +38,7 @@ env:
 jobs:
   check-version:
     name: Resolve release and check version
+    if: github.event.deleted != true
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.plan.outputs.version }}
@@ -56,6 +61,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           COMPONENT: ${{ inputs.component || 'full' }}
+          ARCHIVE_FRONTEND_DIGEST: ${{ inputs.archive_frontend_digest }}
           GH_TOKEN: ${{ github.token }}
         run: |
           node --test .github/scripts/release.test.mjs
@@ -240,6 +246,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COMPONENT: ${{ needs.check-version.outputs.component }}
           VERSION: ${{ needs.check-version.outputs.version }}
+          ARCHIVE_FRONTEND_DIGEST: ${{ inputs.archive_frontend_digest }}
           BACKEND: ${{ needs.build-go-backend.outputs.digest }}
           FRONTEND: ${{ needs.build-vite.outputs.digest }}
           AGENT: ${{ needs.build-agent-image.outputs.digest }}

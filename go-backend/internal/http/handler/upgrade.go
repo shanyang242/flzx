@@ -23,6 +23,9 @@ func (h *Handler) onNodeOnline(nodeID int64) {
 	if h == nil || h.repo == nil || h.wsServer == nil {
 		return
 	}
+	// A reconnect can be an upgrade or a downgrade. Never carry a previous
+	// agent's capability or counters over to the new connection.
+	h.filterReports.Delete(nodeID)
 	if node, err := h.getNodeRecord(nodeID); err == nil && (node == nil || node.Status != 1) {
 		return // The next connection will resume any pending reconciliation.
 	}

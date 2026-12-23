@@ -53,6 +53,7 @@ type Handler struct {
 	forwardPortMu         sync.Mutex
 	forwardCleanupMu      sync.Mutex
 	realmDNS              realmDNSCache
+	filterReports         sync.Map // node ID -> last protocol filter report
 	reservedTunnelSlotsMu sync.Mutex
 	reservedTunnelSlots   map[userTunnelSlotKey]int64
 	reservedPortsMu       sync.Mutex
@@ -459,6 +460,14 @@ func (h *Handler) nodeList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for _, item := range items {
+		if item["status"] != 1 {
+			continue
+		}
+		if report, ok := h.filterReports.Load(item["id"]); ok {
+			item["tcpFilter"] = report
+		}
+	}
 	response.WriteJSON(w, response.OK(items))
 }
 

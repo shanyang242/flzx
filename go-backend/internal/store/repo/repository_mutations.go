@@ -105,7 +105,7 @@ func (r *Repository) CreateNode(name, secret, serverIP string, serverIPV4, serve
 	return r.db.Create(&node).Error
 }
 
-func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, serverIPV6, port, interfaceName, extraIPs, remark, expiryTime, renewalCycle interface{}, tcpAddr, udpAddr string, now int64) error {
+func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, serverIPV6, port, interfaceName, extraIPs, remark, expiryTime, renewalCycle interface{}, tcpAddr, udpAddr string, block model.ProtocolBlock, now int64) error {
 	if err := r.ensureReady(); err != nil {
 		return err
 	}
@@ -124,6 +124,9 @@ func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, ser
 		"interface_name":  nullStringFromInterface(interfaceName),
 		"tcp_listen_addr": tcpAddr,
 		"udp_listen_addr": udpAddr,
+		"block_http":      block.BlockHTTP,
+		"block_tls":       block.BlockTLS,
+		"block_socks":     block.BlockSOCKS,
 		"updated_time":    sql.NullInt64{Int64: now, Valid: true},
 		// Compare against the stored schedule in this same UPDATE. SQLite IS
 		// treats two NULLs as equal and preserves a concurrent dismissal.
@@ -157,6 +160,9 @@ func (r *Repository) RestoreNode(old *model.Node) error {
 		"interface_name":            old.InterfaceName,
 		"tcp_listen_addr":           old.TCPListenAddr,
 		"udp_listen_addr":           old.UDPListenAddr,
+		"block_http":                old.BlockHTTP,
+		"block_tls":                 old.BlockTLS,
+		"block_socks":               old.BlockSOCKS,
 		"updated_time":              old.UpdatedTime,
 		"expiry_reminder_dismissed": old.ExpiryReminderDismissed,
 	}

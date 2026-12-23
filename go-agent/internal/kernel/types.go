@@ -45,35 +45,37 @@ type Port struct {
 
 // ApplyRequest is the KernelApply command body.
 type ApplyRequest struct {
-	Type             string    `json:"type"`
-	Version          string    `json:"version"`
-	Download         *Download `json:"download"`
-	Files            []File    `json:"files"`
-	Args             []string  `json:"args"`
-	Hash             string    `json:"hash"`
-	Enabled          bool      `json:"enabled"`
-	Ports            []Port    `json:"ports"`
-	SnapshotCounters bool      `json:"snapshotCounters,omitempty"`
+	TCPFilter        *TCPFilter `json:"tcpFilter,omitempty"`
+	Type             string     `json:"type"`
+	Version          string     `json:"version"`
+	Download         *Download  `json:"download"`
+	Files            []File     `json:"files"`
+	Args             []string   `json:"args"`
+	Hash             string     `json:"hash"`
+	Enabled          bool       `json:"enabled"`
+	Ports            []Port     `json:"ports"`
+	SnapshotCounters bool       `json:"snapshotCounters,omitempty"`
 }
 
 type State struct {
-	Type            string    `json:"type"`
-	Running         bool      `json:"running"`
-	Enabled         bool      `json:"enabled"`
-	Pid             int       `json:"pid"`
-	Version         string    `json:"version"`
-	ConfigHash      string    `json:"configHash"`
-	Error           string    `json:"error"`
-	Restarts        int       `json:"restarts"`
-	StartedAt       int64     `json:"startedAt"`
-	Logs            []string  `json:"logs,omitempty"`
-	SnapshotStatus  string    `json:"snapshotStatus,omitempty"`
-	SnapshotCount   int       `json:"snapshotCount,omitempty"`
-	FlushedCounters []Counter `json:"flushedCounters,omitempty"`
-	FlushedEpoch    string    `json:"flushedEpoch,omitempty"`
-	NewCounters     []Counter `json:"newCounters,omitempty"`
-	NftSyncPending  bool      `json:"nftSyncPending,omitempty"`
-	NftError        string    `json:"nftError,omitempty"`
+	TCPFilter       *FilterStats `json:"tcpFilter,omitempty"`
+	Type            string       `json:"type"`
+	Running         bool         `json:"running"`
+	Enabled         bool         `json:"enabled"`
+	Pid             int          `json:"pid"`
+	Version         string       `json:"version"`
+	ConfigHash      string       `json:"configHash"`
+	Error           string       `json:"error"`
+	Restarts        int          `json:"restarts"`
+	StartedAt       int64        `json:"startedAt"`
+	Logs            []string     `json:"logs,omitempty"`
+	SnapshotStatus  string       `json:"snapshotStatus,omitempty"`
+	SnapshotCount   int          `json:"snapshotCount,omitempty"`
+	FlushedCounters []Counter    `json:"flushedCounters,omitempty"`
+	FlushedEpoch    string       `json:"flushedEpoch,omitempty"`
+	NewCounters     []Counter    `json:"newCounters,omitempty"`
+	NftSyncPending  bool         `json:"nftSyncPending,omitempty"`
+	NftError        string       `json:"nftError,omitempty"`
 }
 
 type Counter struct {
@@ -85,12 +87,13 @@ type Counter struct {
 }
 
 type Status struct {
-	Kernels        []State   `json:"kernels"`
-	Counters       []Counter `json:"counters"`
-	Epoch          string    `json:"epoch"`
-	NftAvailable   bool      `json:"nftAvailable"`
-	NftError       string    `json:"nftError,omitempty"`
-	NftSyncPending bool      `json:"nftSyncPending,omitempty"`
+	TCPFilterVersion int       `json:"tcpFilterVersion,omitempty"`
+	Kernels          []State   `json:"kernels"`
+	Counters         []Counter `json:"counters"`
+	Epoch            string    `json:"epoch"`
+	NftAvailable     bool      `json:"nftAvailable"`
+	NftError         string    `json:"nftError,omitempty"`
+	NftSyncPending   bool      `json:"nftSyncPending,omitempty"`
 }
 
 type adapter struct {
@@ -187,7 +190,10 @@ func (r *ApplyRequest) validate() error {
 			return err
 		}
 	}
-	return r.validatePorts()
+	if err := r.validatePorts(); err != nil {
+		return err
+	}
+	return r.validateFilter()
 }
 
 func (r *ApplyRequest) validateTrustedRealmPolicy() error {
@@ -206,8 +212,12 @@ func (r *ApplyRequest) validateTrustedRealmPolicy() error {
 	if len(r.Files) > 1 {
 		return fmt.Errorf("realm 仅允许单个配置文件 config.toml")
 	}
+	configName := "config.toml"
+	if r.TCPFilter != nil {
+		configName = filterTemplate
+	}
 	for _, f := range r.Files {
-		if f.Name != "config.toml" {
+		if f.Name != configName {
 			return fmt.Errorf("realm 仅允许写入 config.toml，拒绝 %s", f.Name)
 		}
 	}

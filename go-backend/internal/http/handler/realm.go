@@ -155,7 +155,7 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, opts realmRenderOptions) ([]k
 				continue
 			}
 			tcpListen, udpListen := realmListenAddrs(node, fp.Port, fp.InIP)
-			if tcpListen == udpListen {
+			if tcpListen == udpListen && !node.ProtocolBlock.Enabled() {
 				endpoints = append(endpoints, kernel.RealmEndpoint{
 					ForwardID:   prepared.ID,
 					Listen:      tcpListen,
@@ -174,6 +174,7 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, opts realmRenderOptions) ([]k
 						IPHash:      ipHash,
 						Interface:   iface,
 						UseUDP:      boolPtr(false),
+						Block:       kernel.BlockPolicy{HTTP: node.BlockHTTP, TLS: node.BlockTLS, SOCKS: node.BlockSOCKS},
 						AcceptProxy: receive > 0,
 						SendProxy:   send,
 					},
@@ -226,7 +227,7 @@ func (h *Handler) buildRealmApplyPayloadFromEndpoints(k *model.NodeKernel, info 
 			activeForwardIDs = append(activeForwardIDs, ep.ForwardID)
 		}
 	}
-	return map[string]interface{}{
+	payload := map[string]interface{}{
 		"type":     k.KernelType,
 		"version":  k.Version,
 		"download": download,
@@ -235,7 +236,11 @@ func (h *Handler) buildRealmApplyPayloadFromEndpoints(k *model.NodeKernel, info 
 		"hash":     rendered.Hash,
 		"enabled":  enabled,
 		"ports":    ports,
-	}, rendered.Hash, activeForwardIDs, nil
+	}
+	if rendered.TCPFilter != nil {
+		payload["tcpFilter"] = rendered.TCPFilter
+	}
+	return payload, rendered.Hash, activeForwardIDs, nil
 }
 
 // buildRealmApplyPayload renders a node's realm kernel.

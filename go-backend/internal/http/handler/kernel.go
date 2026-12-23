@@ -44,6 +44,7 @@ func lockKernelApply(kernelID int64) func() {
 }
 
 type agentKernelState struct {
+	TCPFilter       *filterStats         `json:"tcpFilter,omitempty"`
 	Type            string               `json:"type"`
 	Version         string               `json:"version"`
 	Running         bool                 `json:"running"`
@@ -70,12 +71,58 @@ type agentKernelCounter struct {
 }
 
 type agentKernelStatus struct {
-	Kernels        []agentKernelState   `json:"kernels"`
-	Counters       []agentKernelCounter `json:"counters"`
-	Epoch          string               `json:"epoch"`
-	NftAvailable   bool                 `json:"nftAvailable"`
-	NftError       string               `json:"nftError"`
-	NftSyncPending bool                 `json:"nftSyncPending,omitempty"`
+	TCPFilterVersion int                  `json:"tcpFilterVersion"`
+	Kernels          []agentKernelState   `json:"kernels"`
+	Counters         []agentKernelCounter `json:"counters"`
+	Epoch            string               `json:"epoch"`
+	NftAvailable     bool                 `json:"nftAvailable"`
+	NftError         string               `json:"nftError"`
+	NftSyncPending   bool                 `json:"nftSyncPending,omitempty"`
+}
+
+type filterStats struct {
+	Listeners     int    `json:"listeners"`
+	Active        int    `json:"active"`
+	BlockedHTTP   uint64 `json:"blockedHttp"`
+	BlockedTLS    uint64 `json:"blockedTls"`
+	BlockedSOCKS  uint64 `json:"blockedSocks"`
+	BufferLimited uint64 `json:"bufferLimited"`
+	OverLimit     uint64 `json:"overLimit"`
+}
+
+type filterReport struct {
+	Supported bool         `json:"supported"`
+	Stats     *filterStats `json:"stats,omitempty"`
+}
+
+func (h *Handler) recordFilterStatus(nodeID int64, status agentKernelStatus) {
+	report := filterReport{Supported: status.TCPFilterVersion >= 1}
+	for _, k := range status.Kernels {
+		if k.Type == kernel.TypeRealm && k.Running {
+			report.Stats = k.TCPFilter
+		}
+	}
+	h.filterReports.Store(nodeID, report)
+}
+
+// Check the current connection even for a node without any active forwards.
+func (h *Handler) requireTCPFilter(nodeID int64) error {
+	if h.wsServer == nil || !h.wsServer.IsNodeOnline(nodeID) {
+		return errors.New("请在服务器上线后开启协议屏蔽")
+	}
+	res, err := h.sendNodeCommandWithTimeout(nodeID, "KernelStatus", map[string]any{}, kernelCommandTimeout, false)
+	if err != nil {
+		return fmt.Errorf("无法确认服务器的协议屏蔽能力: %w", err)
+	}
+	var status agentKernelStatus
+	if res.Type != "KernelStatusResponse" || json.Unmarshal(res.KernelData, &status) != nil {
+		return errors.New("服务器未返回有效的内核状态")
+	}
+	h.recordFilterStatus(nodeID, status)
+	if status.TCPFilterVersion < 1 {
+		return errors.New("该服务器不支持协议屏蔽，请先升级 Agent")
+	}
+	return nil
 }
 
 // Switching billing ownership needs positive evidence. A missing slice alone
@@ -210,12 +257,20 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, build func(*
 
 	var state agentKernelState
 	enabled, hasEnabled := payload["enabled"].(bool)
+	filter, _ := payload["tcpFilter"].(*kernel.TCPFilter)
 	if res.Type != "KernelApplyResponse" || json.Unmarshal(res.KernelData, &state) != nil ||
-		state.Type != k.KernelType || hash == "" || state.ConfigHash != hash || !hasEnabled || state.Running != enabled {
+		state.Type != k.KernelType || hash == "" || state.ConfigHash != hash || !hasEnabled || state.Running != enabled ||
+		(enabled && filter != nil && (state.TCPFilter == nil || state.TCPFilter.Listeners != len(filter.Listeners))) ||
+		(filter == nil && state.TCPFilter != nil) {
 		_ = h.repo.UpdateNodeKernelFields(k.ID, map[string]interface{}{
 			"status": kernelStatusPending, "last_error": errUnconfirmedApply.Error(), "updated_time": now,
 		})
 		return errUnconfirmedApply
+	}
+	if state.TCPFilter != nil {
+		h.filterReports.Store(k.NodeID, filterReport{Supported: true, Stats: state.TCPFilter})
+	} else if prev, ok := h.filterReports.Load(k.NodeID); ok {
+		h.filterReports.Store(k.NodeID, filterReport{Supported: prev.(filterReport).Supported})
 	}
 	if k.Enabled == 0 {
 		activeForwardIDs = nil
@@ -343,6 +398,7 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 		log.Printf("kernel status decode failed node_id=%d err=%v", nodeID, err)
 		return
 	}
+	h.recordFilterStatus(nodeID, status)
 	nftErr := strings.TrimSpace(status.NftError)
 	if status.NftAvailable && !status.NftSyncPending {
 		nftErr = ""

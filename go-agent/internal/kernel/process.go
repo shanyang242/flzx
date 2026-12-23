@@ -10,6 +10,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"flzx-agent/internal/tcpfilter"
 )
 
 const (
@@ -53,11 +55,13 @@ func (r *logRing) tail(n int) []string {
 // process supervises one kernel binary, restarting it with exponential
 // backoff until stop is called.
 type process struct {
-	bin    string
-	args   []string
-	dir    string
-	logs   *logRing
-	verify func(string) error
+	bin          string
+	args         []string
+	dir          string
+	logs         *logRing
+	verify       func(string) error
+	filterConfig *filterConfig
+	filters      []*tcpfilter.Server
 
 	mu        sync.Mutex
 	cmd       *exec.Cmd
@@ -135,6 +139,14 @@ func (p *process) runOnce() error {
 			return err
 		}
 	}
+	var configs []tcpfilter.Config
+	if p.filterConfig != nil {
+		var err error
+		configs, err = p.filterConfig.prepare(p.dir)
+		if err != nil {
+			return err
+		}
+	}
 	cmd := exec.Command(p.bin, p.args...)
 	cmd.Dir = p.dir
 	cmd.Env = childProcessEnv()
@@ -150,7 +162,7 @@ func (p *process) runOnce() error {
 	}
 	p.mu.Lock()
 	p.cmd = cmd
-	p.running = true
+	p.running = len(configs) == 0
 	p.pid = cmd.Process.Pid
 	p.startedAt = time.Now().UnixMilli()
 	var stopped bool
@@ -177,7 +189,22 @@ func (p *process) runOnce() error {
 		_, _ = io.Copy(io.Discard, pr)
 	}()
 
+	var filterErr error
+	if !stopped && len(configs) > 0 {
+		filterErr = p.startFilters(cmd.Process.Pid, configs)
+		if filterErr != nil {
+			p.stopFilters()
+			p.signal(syscall.SIGKILL)
+		} else {
+			p.mu.Lock()
+			p.running = true
+			p.mu.Unlock()
+		}
+	}
 	err := cmd.Wait()
+	if len(configs) > 0 {
+		p.stopFilters()
+	}
 	pw.Close()
 	<-scanDone
 	pr.Close()
@@ -187,6 +214,9 @@ func (p *process) runOnce() error {
 	p.pid = 0
 	p.cmd = nil
 	p.mu.Unlock()
+	if filterErr != nil {
+		return filterErr
+	}
 	return err
 }
 

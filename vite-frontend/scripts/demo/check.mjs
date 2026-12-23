@@ -177,6 +177,60 @@ const chartUsable = await evaluate(`(async () => {
 })()`);
 if (!chartUsable) problems.push("mobile dashboard: hourly chart shortcut or keyboard navigation failed");
 
+// Open the actual edit dialog via a renewal reminder, then exercise the
+// responsive layout and each independent switch without saving the draft.
+async function openFilterDialog() {
+  return evaluate(`(async () => {
+    const trigger = document.querySelector('button[title="到期提醒"]');
+    if (!trigger) return false;
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 350));
+    const item = document.querySelector('[aria-label="到期提醒"][role="menu"] [role="menuitem"]');
+    if (!item) return false;
+    item.click();
+    return true;
+  })()`);
+}
+for (const width of [390, 1366]) {
+  await page("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: width < 640 });
+  if (width >= 640) await visit("desktop", "dashboard");
+  const filterOpened = await openFilterDialog();
+  await sleep(SETTLE_MS);
+  const result = await evaluate(`(async () => {
+    const frame = () => new Promise(requestAnimationFrame);
+    await frame();
+    const switches = ["HTTP", "TLS", "SOCKS"].map(name =>
+      document.querySelector('[role="dialog"] [role="switch"][aria-label="屏蔽 ' + name + '"]'));
+    if (!switches.every(el => el?.offsetWidth && !el.disabled)) return "switch missing or disabled";
+    const boxes = switches.map(el => el.closest("label").getBoundingClientRect());
+    if (boxes.some(b => b.left < 0 || b.right > innerWidth)) return "horizontal overflow";
+    if ((boxes[0].top === boxes[1].top) !== (innerWidth >= 640)) return "wrong column count";
+    const selected = () => switches.filter(el => el.getAttribute("aria-checked") === "true");
+    for (const el of switches) {
+      el.closest("label").click();
+      await frame();
+      if (selected().length !== 1 || selected()[0] !== el) return "independent selection";
+      if (el.id.endsWith("Tls") && !document.body.innerText.includes("HTTPS")) return "TLS warning";
+      el.click();
+      await frame();
+      if (selected().length) return "reset";
+    }
+    return "ok";
+  })()`);
+  if (!filterOpened || result !== "ok") problems.push(`node protocol switches at ${width}px: ${result}`);
+  if (width === 390 && result === "ok") {
+    await evaluate(`document.querySelector("#node-blockTls").click()`);
+    await sleep(100);
+    await page("Emulation.setDeviceMetricsOverride", { width: 1366, height: 844, deviceScaleFactor: 1, mobile: false });
+    await sleep(350);
+    const kept = await evaluate(`document.querySelector("#node-blockTls")?.getAttribute("aria-checked") === "true"`);
+    if (!kept) problems.push("node: changing viewport lost an unsaved TLS selection");
+  }
+  await evaluate(`[...document.querySelectorAll('[role="dialog"] button')].find(b => b.innerText.trim() === '取消')?.click()`);
+  await sleep(350);
+}
+await page("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
 await visit("mobile", "node");
 const focused = await evaluate(`(() => {
   const input = document.querySelector(".page-search input");

@@ -17,6 +17,22 @@ export interface Node {
   port: string;
   tcpListenAddr?: string;
   udpListenAddr?: string;
+  interfaceName?: string;
+  blockHttp?: boolean;
+  blockTls?: boolean;
+  blockSocks?: boolean;
+  tcpFilter?: {
+    supported: boolean;
+    stats?: {
+      listeners: number;
+      active: number;
+      blockedHttp: number;
+      blockedTls: number;
+      blockedSocks: number;
+      bufferLimited: number;
+      overLimit: number;
+    };
+  };
   extraIPs?: string;
   version?: string;
   /** What the agent reports about the machine (agents 3.9.0 on). */
@@ -44,6 +60,9 @@ export interface NodeForm {
   port: string;
   tcpListenAddr: string;
   udpListenAddr: string;
+  blockHttp: boolean;
+  blockTls: boolean;
+  blockSocks: boolean;
   interfaceName: string;
   extraIPs: string;
 }

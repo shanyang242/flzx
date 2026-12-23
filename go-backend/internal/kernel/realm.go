@@ -5,6 +5,7 @@ package kernel
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -27,8 +28,9 @@ type File struct {
 
 // Rendered is everything the agent needs to run realm.
 type Rendered struct {
-	Files []File   `json:"files"`
-	Args  []string `json:"args"`
+	TCPFilter *TCPFilter `json:"tcpFilter,omitempty"`
+	Files     []File     `json:"files"`
+	Args      []string   `json:"args"`
 	// Idle means there is nothing to run; the kernel is applied disabled.
 	Idle bool   `json:"idle,omitempty"`
 	Hash string `json:"hash"`
@@ -146,8 +148,28 @@ func ResolveDownload(info Info, version string) (map[string]interface{}, error) 
 	}, nil
 }
 
+type BlockPolicy struct {
+	HTTP  bool `json:"http"`
+	TLS   bool `json:"tls"`
+	SOCKS bool `json:"socks"`
+}
+
+// Listeners correspond in order to the TCP placeholders in the Realm template.
+type TCPFilter struct {
+	Block     BlockPolicy   `json:"block"`
+	Listeners []TCPListener `json:"listeners"`
+}
+
+type TCPListener struct {
+	Listen      string `json:"listen"`
+	AcceptProxy bool   `json:"acceptProxy,omitempty"`
+	SendProxyV1 bool   `json:"sendProxyV1,omitempty"`
+	IPHash      bool   `json:"ipHash,omitempty"`
+}
+
 // RealmEndpoint is one forward port realm listens on.
 type RealmEndpoint struct {
+	Block     BlockPolicy
 	ForwardID int64
 	// Listen is host:port ("[::]:31001").
 	Listen string
@@ -191,6 +213,11 @@ func hashRendered(r Rendered) string {
 		h.Write([]byte(a))
 		h.Write([]byte{0})
 	}
+	if r.TCPFilter != nil {
+		// Only value types and strings. Include the public bindings and policy,
+		// never the transient loopback ports assigned by the agent.
+		_ = json.NewEncoder(h).Encode(r.TCPFilter)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
@@ -208,6 +235,7 @@ func RenderRealm(endpoints []RealmEndpoint) (Rendered, error) {
 		return sorted[i].Listen < sorted[j].Listen
 	})
 	var b strings.Builder
+	var filter *TCPFilter
 	b.WriteString("[log]\nlevel = \"warn\"\n\n[network]\nuse_udp = true\n")
 	for _, e := range sorted {
 		if e.Listen == "" || len(e.Remotes) == 0 {
@@ -215,6 +243,24 @@ func RenderRealm(endpoints []RealmEndpoint) (Rendered, error) {
 		}
 		if e.SendProxy < 0 || e.SendProxy > 2 {
 			return Rendered{}, fmt.Errorf("转发 %d 的 PROXY Protocol 发送版本无效: %d", e.ForwardID, e.SendProxy)
+		}
+		if e.Block != (BlockPolicy{}) {
+			if e.NoTCP || e.UseUDP == nil || *e.UseUDP {
+				return Rendered{}, fmt.Errorf("转发 %d 的过滤入口必须单独监听 TCP", e.ForwardID)
+			}
+			if filter == nil {
+				filter = &TCPFilter{Block: e.Block}
+			}
+			if filter.Block != e.Block {
+				return Rendered{}, fmt.Errorf("服务器的协议屏蔽设置不一致")
+			}
+			filter.Listeners = append(filter.Listeners, TCPListener{
+				Listen: e.Listen, AcceptProxy: e.AcceptProxy,
+				SendProxyV1: !e.AcceptProxy && e.SendProxy > 0,
+				IPHash:      e.IPHash && len(e.Remotes) > 1,
+			})
+			e.Listen = "127.0.0.1:{FLZX_TCP}"
+			e.AcceptProxy = e.AcceptProxy || e.SendProxy > 0
 		}
 		fmt.Fprintf(&b, "\n[[endpoints]]\n# forward %d\nlisten = %s\nremote = %s\n", e.ForwardID, tomlString(e.Listen), tomlString(e.Remotes[0]))
 		if len(e.Remotes) > 1 {
@@ -257,6 +303,12 @@ func RenderRealm(endpoints []RealmEndpoint) (Rendered, error) {
 		Files: []File{{Name: "config.toml", Content: b.String()}},
 		Args:  []string{"-c", "{RUN_DIR}/config.toml"},
 		Idle:  len(sorted) == 0,
+	}
+	if filter != nil {
+		// Older agents only accept config.toml. Reject before replacing their
+		// live configuration even if the websocket connection changed mid-save.
+		out.Files[0].Name = "config.toml.tmpl"
+		out.TCPFilter = filter
 	}
 	out.Hash = hashRendered(out)
 	return out, nil

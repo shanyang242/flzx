@@ -5,7 +5,7 @@ import {
   useNavigate,
   Navigate,
 } from "react-router-dom";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 
 import IndexPage from "@/pages/index";
 import AdminLayout from "@/layouts/admin";
@@ -73,13 +73,15 @@ const ProtectedRoute = ({
   useSimpleLayout = false,
   skipLayout = false,
   adminOnly = false,
+  pauseLayoutSwitch = false,
 }: {
   children: React.ReactNode;
   useSimpleLayout?: boolean;
   skipLayout?: boolean;
   adminOnly?: boolean;
+  pauseLayoutSwitch?: boolean;
 }) => {
-  const isH5 = useH5Mode();
+  const isH5 = useH5Mode(pauseLayoutSwitch);
   const authenticated = isLoggedIn();
   const { pathname } = useLocation();
 
@@ -114,6 +116,18 @@ const ProtectedRoute = ({
 
   return <Layout>{page}</Layout>;
 };
+
+// Changing layout components remounts the page. Keep the editor mounted
+// while the dialog itself adapts to the new viewport.
+function NodeRoute() {
+  const [editing, setEditing] = useState(false);
+
+  return (
+    <ProtectedRoute adminOnly pauseLayoutSwitch={editing}>
+      <NodePage onEditorChange={setEditing} />
+    </ProtectedRoute>
+  );
+}
 
 // 登录页面路由组件 - 已登录则按角色重定向
 const LoginRoute = () => {
@@ -266,14 +280,7 @@ function App() {
         }
         path="/tunnel"
       />
-      <Route
-        element={
-          <ProtectedRoute adminOnly>
-            <NodePage />
-          </ProtectedRoute>
-        }
-        path="/node"
-      />
+      <Route element={<NodeRoute />} path="/node" />
       <Route
         element={
           <ProtectedRoute>

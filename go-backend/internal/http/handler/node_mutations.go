@@ -30,6 +30,7 @@ const (
 )
 
 type nodeMutationInput struct {
+	model.ProtocolBlock
 	Name          string
 	ServerIP      string
 	ServerIPV4    interface{}
@@ -95,6 +96,23 @@ func nullStringTrimmed(ns sql.NullString) string {
 // required fields (name, serverIp, port).
 func parseNodeMutationInput(req map[string]interface{}, existing *model.Node) (nodeMutationInput, error) {
 	var out nodeMutationInput
+	if existing != nil {
+		out.ProtocolBlock = existing.ProtocolBlock
+	}
+	for key, target := range map[string]*bool{
+		"blockHttp": &out.BlockHTTP, "blockTls": &out.BlockTLS, "blockSocks": &out.BlockSOCKS,
+	} {
+		if raw, exists := req[key]; exists {
+			value, ok := raw.(bool)
+			if !ok {
+				return out, fmt.Errorf("%s 必须为布尔值", key)
+			}
+			*target = value
+		}
+	}
+	if existing == nil && out.ProtocolBlock.Enabled() {
+		return out, errors.New("请在服务器上线后编辑并开启协议屏蔽")
+	}
 
 	nameVal, hasName, err := optionalNodeStringField(req, "name", "服务器名称格式错误")
 	if err != nil {
@@ -328,7 +346,14 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 	if oldNode.InterfaceName.Valid {
 		oldIface = strings.TrimSpace(oldNode.InterfaceName.String)
 	}
-	needRealmSync := oldTCP != input.TCPListenAddr || oldUDP != input.UDPListenAddr || oldIface != input.InterfaceName
+	policyChanged := oldNode.ProtocolBlock != input.ProtocolBlock
+	if policyChanged && input.ProtocolBlock.Enabled() {
+		if err := h.requireTCPFilter(id); err != nil {
+			response.WriteJSON(w, response.ErrDefault(err.Error()))
+			return
+		}
+	}
+	needRealmSync := policyChanged || oldTCP != input.TCPListenAddr || oldUDP != input.UDPListenAddr || oldIface != input.InterfaceName
 	if !needRealmSync {
 		if k, kErr := h.repo.GetNodeKernelByType(id, kernel.TypeRealm); kErr == nil && k != nil {
 			if k.Status == kernelStatusError || k.Status == kernelStatusPending || k.AppliedHash != k.ConfigHash {
@@ -351,6 +376,7 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 		input.RenewalCycle,
 		input.TCPListenAddr,
 		input.UDPListenAddr,
+		input.ProtocolBlock,
 		now,
 	); err != nil {
 		response.WriteJSON(w, response.Err(-2, err.Error()))
@@ -364,7 +390,7 @@ func (h *Handler) nodeUpdate(w http.ResponseWriter, r *http.Request) {
 				response.WriteJSON(w, response.ErrDefault(fmt.Sprintf("%v（数据库回滚失败：%v）", syncErr, rbErr)))
 				return
 			}
-			if isNodeTimeoutError(syncErr) {
+			if isNodeTimeoutError(syncErr) || errors.Is(syncErr, errUnconfirmedApply) {
 				if rbSyncErr := h.syncRealmNodesBestEffort([]int64{id}, realmRenderOptions{}); rbSyncErr != nil {
 					log.Printf("rollback node update realm sync failed node_id=%d err=%v", id, rbSyncErr)
 				}
@@ -750,7 +776,11 @@ func (h *Handler) nodeBatchDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) deleteNodeByID(id int64) error {
-	return h.repo.DeleteNodeCascade(id)
+	if err := h.repo.DeleteNodeCascade(id); err != nil {
+		return err
+	}
+	h.filterReports.Delete(id)
+	return nil
 }
 
 // Agent uninstall outcomes reported to the panel when a server is deleted.

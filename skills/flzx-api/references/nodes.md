@@ -25,6 +25,14 @@
 
 可维护 `serverIpV4`、`serverIpV6`、`extraIPs`、`tcpListenAddr`、`udpListenAddr`、`interfaceName`、`remark`、`expiryTime`、`renewalCycle`。续期周期可为 `month`、`quarter`、`year` 或 `<n>m` / `<n>y`。
 
+管理员通过 `/api/v1/node/update` 设置 `blockHttp`、`blockTls`、`blockSocks`。三者为 JSON 布尔值，`true` 表示屏蔽，省略保留原值，传数字、字符串或 `null` 会报错。创建时默认全关，开启须等服务器上线后单独更新。修改为非空策略时会检查在线 Agent 能力。全部关闭可离线保存，留意返回的 `warnings`。更改会重新加载该服务器全部 TCP 转发并可能断开已有连接，UDP 不受影响。
+
+```json
+{"id":1,"blockHttp":true,"blockTls":false,"blockSocks":true}
+```
+
+`/api/v1/node/list` 返回上述三个配置字段。在线服务器另可返回 `tcpFilter.supported` 和运行期间的 `tcpFilter.stats`。无上报时该对象可缺省。统计包括 `listeners`、`active`、`blockedHttp`、`blockedTls`、`blockedSocks`、`bufferLimited` 和 `overLimit`，单位为入口数、连接数和各类拒绝次数。过滤器重启后清零，计费仍使用原端口计数。
+
 `expiryTime` 接受整数毫秒时间戳或对应的十进制字符串，最大值为 `253402300799999`（UTC 9999-12-31 当天最后一毫秒）。传 `0` 或 `null` 清空日期。省略该字段时，创建节点不设到期时间，更新节点保留原日期。负数、超出范围或格式错误的值会导致本次写入失败。
 
 创建成功不保证返回新 ID；再查列表确认。更新时省略的字段（`name`、`serverIp`、`port`、`tcpListenAddr`、`udpListenAddr`、`interfaceName`、`serverIpV4`、`serverIpV6`、`extraIPs`、`remark`、`expiryTime`、`renewalCycle`）均保留数据库现值；显式传空字符串或 `null` 会清空可选文本字段（`tcpListenAddr`、`udpListenAddr` 显式传空时恢复为 `[::]`），而显式传空的 `name`、`serverIp`、`port` 或类型/格式非法的地址会被拒绝。节点连接状态由 agent 上报，不通过编辑 `status` 假装上线。

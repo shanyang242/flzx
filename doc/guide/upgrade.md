@@ -2,6 +2,14 @@
 
 第一次部署请按[安装面板](./install.md)创建空数据卷。面板可以反复重启并复用本版数据，遇到不兼容的数据库会停止启动，不会自动转换或清空原库。
 
+## 从 1.0.3 升级至 1.0.4
+
+1. 按下文[备份](#备份)数据和配置，保留原有 `JWT_SECRET`、数据卷名称及端口设置。使用 [1.0.4 完整发布](https://github.com/shanyang242/flzx/releases/tag/1.0.4) 中的 `docker-compose-v4.yml`，设置 `FLZX_VERSION=1.0.4`。检查并移除不再需要的组件版本覆盖项。
+2. 运行 `docker compose -f docker-compose-v4.yml config --images`，确认前后端都使用 `1.0.4`。再运行 `docker compose -f docker-compose-v4.yml up -d --pull always`。即使曾经拉取单独发布的 1.0.4 前端，也需要重新拉取。旧前端镜像可通过 `1.0.4-rev-b975ee57305c` 固定。
+3. 登录并检查服务器状态、转发和计费。既有服务器的[协议屏蔽](./servers.md#屏蔽协议)默认关闭。准备开启的节点请先备份配置，逐台使用 1.0.4 安装脚本的 **4. 保留配置升级** 或更新 Agent 镜像。节点重启会断开现有连接。
+
+回退主控或 Agent 前，关闭全部屏蔽开关并确认已同步。旧版 Agent 无法加载包含过滤入口的配置。
+
 ## 分组件升级
 
 ### 只更新 1.0.3 面板的前端
@@ -42,7 +50,7 @@ docker compose -f docker-compose-v4.yml -f frontend-pin.yml up -d --no-deps --pu
 
 | 发布标签示例 | 部署配置 | 生效范围 |
 | --- | --- | --- |
-| `1.0.3` | `FLZX_VERSION=1.0.3` | 前后端的默认版本 |
+| `1.0.4` | `FLZX_VERSION=1.0.4` | 前后端的默认版本 |
 | `frontend-1.2.0` | `FLZX_FRONTEND_VERSION=1.2.0` | 仅前端 |
 | `backend-1.2.0` | `FLZX_BACKEND_VERSION=1.2.0` | 仅后端 |
 | `agent-1.2.0` | [Agent 标签和校验值](./agent.md#单独发布的-agent) | 节点安装命令 |

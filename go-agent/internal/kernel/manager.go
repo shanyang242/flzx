@@ -98,7 +98,7 @@ func (m *Manager) restore() {
 		return
 	}
 	for _, req := range reqs {
-		if _, err := m.Apply(req); err != nil {
+		if _, err := m.apply(req, true); err != nil {
 			fmt.Printf("⚠️ 恢复内核 %s 失败: %v\n", req.Type, err)
 		}
 	}
@@ -206,6 +206,10 @@ func (m *Manager) ensureBinary(inst *instance, label string, d *Download, dir st
 // Apply installs (if needed), writes the configuration and makes the process
 // match req.Enabled. Unchanged running kernels are left alone.
 func (m *Manager) Apply(req ApplyRequest) (State, error) {
+	return m.apply(req, false)
+}
+
+func (m *Manager) apply(req ApplyRequest, restoring bool) (State, error) {
 	if err := req.validate(); err != nil {
 		return State{}, err
 	}
@@ -232,26 +236,46 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 		m.setErr(inst, err)
 		return m.state(req.Type, false), err
 	}
-	prevFiles := readFiles(runDir, req.Files)
+	m.mu.Lock()
+	changed := inst.req.Hash != req.Hash || inst.bin != mainBin || !inst.req.sameFilter(req)
+	running := false
+	if inst.proc != nil {
+		running, _, _, _, _ = inst.proc.snapshot()
+	}
+	prev := prevApply{req: inst.req, binDir: inst.binDir, bin: inst.bin, version: inst.version}
+	m.mu.Unlock()
+
+	files := req.Files
+	if req.TCPFilter != nil {
+		// The supervisor expands this template afresh on each process start.
+		files = []File{{Name: "config.toml"}}
+	}
+	prev.files = readFiles(runDir, files)
+	// A recovering filtered process also writes config.toml. Stop it before
+	// switching back to a plain file so it cannot overwrite a direct apply.
+	leavingFilter := prev.req.TCPFilter != nil && req.TCPFilter == nil
+	if leavingFilter {
+		m.stopProcess(inst)
+	}
 	fix := adapters[req.Type].fixFile
 	for _, f := range req.Files {
+		if f.Name == filterTemplate {
+			continue
+		}
 		content := f.Content
 		if fix != nil {
 			content = fix(f.Name, content)
 		}
 		if err := writeFileAtomic(filepath.Join(runDir, f.Name), []byte(content), 0o600); err != nil {
+			if leavingFilter && prev.req.Enabled {
+				m.startProcess(inst)
+			}
 			m.setErr(inst, err)
 			return m.state(req.Type, false), err
 		}
 	}
 
 	m.mu.Lock()
-	changed := inst.req.Hash != req.Hash || inst.bin != mainBin
-	running := false
-	if inst.proc != nil {
-		running, _, _, _, _ = inst.proc.snapshot()
-	}
-	prev := prevApply{req: inst.req, binDir: inst.binDir, bin: inst.bin, version: inst.version, files: prevFiles}
 	inst.req = req
 	inst.binDir = binDir
 	inst.bin = mainBin
@@ -265,7 +289,7 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 		m.mu.Unlock()
 	}
 
-	if !req.Enabled || changed || !running {
+	if !leavingFilter && (!req.Enabled || changed || !running) {
 		m.stopProcess(inst)
 	}
 	syncRes := m.syncNft(req.SnapshotCounters)
@@ -274,24 +298,29 @@ func (m *Manager) Apply(req ApplyRequest) (State, error) {
 		time.Sleep(startupProbeIn)
 	}
 
+	filterTransition := !restoring && (req.TCPFilter != nil || leavingFilter)
 	var failure error
 	if req.Enabled && !m.state(req.Type, false).Running {
 		failed := lastLines(inst.logs, 5)
 		failure = fmt.Errorf("内核启动失败: %s", failed)
-		if running && prev.req.Enabled {
+		if running && prev.req.Enabled || filterTransition {
 			// Keep the node serving on the previous config instead of leaving it down.
 			if err := m.rollback(inst, runDir, prev); err != nil {
 				failure = fmt.Errorf("恢复上一次配置失败: %w", err)
-				m.setErr(inst, failure)
 			} else if m.state(req.Type, false).Running {
 				failure = fmt.Errorf("新配置无法启动，已恢复上一次的配置: %s", failed)
-				m.setErr(inst, failure)
 			}
+			m.setErr(inst, failure)
 		}
 	}
 
 	if err := m.persist(); err != nil && failure == nil {
 		failure = fmt.Errorf("保存节点规则失败: %w", err)
+		if filterTransition && (changed || prev.req.Enabled != req.Enabled) {
+			if rollbackErr := m.rollback(inst, runDir, prev); rollbackErr != nil {
+				failure = fmt.Errorf("%w，恢复上一次配置失败: %v", failure, rollbackErr)
+			}
+		}
 		m.setErr(inst, failure)
 	}
 	st := m.state(req.Type, false)
@@ -326,12 +355,13 @@ type prevApply struct {
 
 func (m *Manager) rollback(inst *instance, runDir string, prev prevApply) error {
 	m.stopProcess(inst)
+	var restoreErr error
 	for name, content := range prev.files {
 		path := filepath.Join(runDir, name)
 		if content == nil {
 			_ = os.Remove(path)
-		} else {
-			_ = writeFileAtomic(path, content, 0o600)
+		} else if err := writeFileAtomic(path, content, 0o600); err != nil {
+			restoreErr = err
 		}
 	}
 	m.mu.Lock()
@@ -341,8 +371,14 @@ func (m *Manager) rollback(inst *instance, runDir string, prev prevApply) error 
 	inst.version = prev.version
 	m.mu.Unlock()
 	m.syncNft(false)
+	if restoreErr != nil || !prev.req.Enabled {
+		return restoreErr
+	}
 	m.startProcess(inst)
 	time.Sleep(startupProbeIn)
+	if !m.state(prev.req.Type, false).Running {
+		return fmt.Errorf("内核未运行: %s", lastLines(inst.logs, 5))
+	}
 	return nil
 }
 
@@ -387,13 +423,15 @@ func (m *Manager) setErr(inst *instance, err error) {
 
 func (m *Manager) startProcess(inst *instance) {
 	m.mu.Lock()
-	kernelType := inst.req.Type
-	args := inst.req.Args
-	runDir := m.runDir(kernelType)
+	req := inst.req
+	runDir := m.runDir(req.Type)
 	bin := inst.bin
 	m.mu.Unlock()
 
-	p := newProcess(bin, expandArgs(args, runDir, filepath.Dir(bin)), runDir, inst.logs)
+	p := newProcess(bin, expandArgs(req.Args, runDir, filepath.Dir(bin)), runDir, inst.logs)
+	if req.TCPFilter != nil {
+		p.filterConfig = &filterConfig{plan: req.TCPFilter, template: req.Files[0].Content}
+	}
 	if !allowUntrustedKernelForTest {
 		p.verify = verifyRealmBinary
 	}
@@ -489,6 +527,7 @@ func (m *Manager) state(kernelType string, withLogs bool) State {
 	if inst.proc != nil {
 		running, pid, restarts, lastErr, startedAt := inst.proc.snapshot()
 		st.Running = running
+		st.TCPFilter = inst.proc.filterStats()
 		st.Pid = pid
 		st.StartedAt = startedAt
 		st.Restarts = restarts
@@ -514,7 +553,8 @@ func (m *Manager) Status(logsFor string) Status {
 	sort.Strings(types)
 
 	out := Status{
-		Kernels: make([]State, 0, len(types)),
+		TCPFilterVersion: filterVersion(),
+		Kernels:          make([]State, 0, len(types)),
 	}
 	for _, t := range types {
 		out.Kernels = append(out.Kernels, m.state(t, t == logsFor))

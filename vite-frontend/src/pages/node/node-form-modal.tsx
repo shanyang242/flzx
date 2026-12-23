@@ -1,4 +1,7 @@
 import type { Dispatch, ReactNode, SetStateAction } from "react";
+import type { Node, NodeForm } from "@/pages/node/types";
+
+import { Cable, Globe, LockKeyhole } from "lucide-react";
 
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input, Textarea } from "@/shadcn-bridge/heroui/input";
@@ -11,7 +14,7 @@ import {
 } from "@/shadcn-bridge/heroui/modal";
 import { Accordion, AccordionItem } from "@/shadcn-bridge/heroui/accordion";
 import { Select, SelectItem } from "@/shadcn-bridge/heroui/select";
-import { NodeForm } from "@/pages/node/types";
+import { Switch } from "@/shadcn-bridge/heroui/switch";
 import {
   cycleFrom,
   cycleParts,
@@ -23,6 +26,7 @@ export interface NodeFormModalProps {
   dialogVisible: boolean;
   errors: Record<string, string>;
   form: NodeForm;
+  node?: Node;
   handleSubmit: () => Promise<void>;
   setDialogVisible: Dispatch<SetStateAction<boolean>>;
   setForm: Dispatch<SetStateAction<NodeForm>>;
@@ -33,6 +37,12 @@ const UNITS: Array<["m" | "y", string]> = [
   ["m", "月"],
   ["y", "年"],
 ];
+
+const protocols = [
+  ["blockHttp", "HTTP", Globe, "blockedHttp"],
+  ["blockTls", "TLS", LockKeyhole, "blockedTls"],
+  ["blockSocks", "SOCKS", Cable, "blockedSocks"],
+] as const;
 
 const dateValue = (ms: number) => {
   if (!(ms > 0)) return "";
@@ -69,6 +79,7 @@ export function NodeFormModal({
   dialogVisible,
   errors,
   form,
+  node,
   handleSubmit,
   setDialogVisible,
   setForm,
@@ -76,6 +87,10 @@ export function NodeFormModal({
 }: NodeFormModalProps) {
   const set = <K extends keyof NodeForm>(key: K, value: NodeForm[K]) =>
     setForm((prev) => ({ ...prev, [key]: value }));
+  const online = node?.connectionStatus === "online";
+  const unsupported = node?.tcpFilter?.supported === false;
+  const stats = online ? node?.tcpFilter?.stats : undefined;
+  const changed = protocols.some(([key]) => form[key] !== !!node?.[key]);
 
   const parts = cycleParts(form.renewalCycle);
   const count = parts?.count ?? 0;
@@ -245,6 +260,76 @@ export function NodeFormModal({
                 />
               </div>
             </Section>
+
+            {form.id && (
+              <Section hint="适用于此服务器所有 TCP 转发" title="屏蔽协议">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {protocols.map(([key, label, Icon, counter]) => {
+                    const disabled = (!online || unsupported) && !form[key];
+
+                    return (
+                      <label
+                        key={key}
+                        className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 transition-colors ${disabled ? "cursor-not-allowed" : "cursor-pointer"} ${form[key] ? "border-primary/40 bg-primary/5" : "border-divider bg-content1"}`}
+                        htmlFor={`node-${key}`}
+                      >
+                        <span className="space-y-1">
+                          <span className="flex items-center gap-2 text-sm font-medium">
+                            <Icon
+                              aria-hidden
+                              className="size-4 text-muted-data"
+                            />
+                            {label}
+                          </span>
+                          <span className="block text-xs text-muted-data">
+                            {form[key] ? "屏蔽" : "放行"}
+                            {stats && !changed && form[key]
+                              ? ` · 已拦截 ${stats[counter].toLocaleString()} 次`
+                              : ""}
+                          </span>
+                        </span>
+                        <Switch
+                          aria-label={`屏蔽 ${label}`}
+                          id={`node-${key}`}
+                          isDisabled={disabled || submitLoading}
+                          isSelected={form[key]}
+                          onValueChange={(value) => set(key, value)}
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+                <div className="space-y-1 text-xs leading-5 text-muted-data">
+                  <p>
+                    {!online
+                      ? "服务器离线，可全部关闭屏蔽，上线后再同步。"
+                      : unsupported
+                        ? "请先升级这台服务器的 Agent，再开启屏蔽。"
+                        : "开启后按连接开头的特征拦截，UDP 不受影响。"}
+                    {form.blockTls && " 屏蔽 TLS 也会拦截 HTTPS。"}
+                  </p>
+                  {protocols.some(([key]) => form[key]) && (
+                    <p>
+                      本机所有 TCP 转发合计默认最多同时处理 227
+                      条连接，超出时会拒绝新连接。
+                    </p>
+                  )}
+                  {changed && (
+                    <p className="text-warning-700 dark:text-warning">
+                      保存后会重新加载此服务器的转发，现有连接可能中断。
+                    </p>
+                  )}
+                  {stats && !changed && (
+                    <p>
+                      本次启动以来的统计 · {stats.listeners} 个入口 · 当前连接{" "}
+                      {stats.active} · 超限拒绝{" "}
+                      {(stats.bufferLimited + stats.overLimit).toLocaleString()}{" "}
+                      次
+                    </p>
+                  )}
+                </div>
+              </Section>
+            )}
 
             <Accordion className="px-0" variant="light">
               <AccordionItem

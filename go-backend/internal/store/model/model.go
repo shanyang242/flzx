@@ -107,7 +107,16 @@ type ForwardPort struct {
 
 func (ForwardPort) TableName() string { return "forward_port" }
 
+type ProtocolBlock struct {
+	BlockHTTP  bool `gorm:"column:block_http;not null;default:false"`
+	BlockTLS   bool `gorm:"column:block_tls;not null;default:false"`
+	BlockSOCKS bool `gorm:"column:block_socks;not null;default:false"`
+}
+
+func (p ProtocolBlock) Enabled() bool { return p.BlockHTTP || p.BlockTLS || p.BlockSOCKS }
+
 type Node struct {
+	ProtocolBlock           `gorm:"embedded"`
 	ID                      int64          `gorm:"primaryKey;autoIncrement"`
 	Name                    string         `gorm:"type:varchar(100);not null"`
 	Remark                  sql.NullString `gorm:"column:remark;type:text"`
@@ -324,6 +333,7 @@ type ForwardPortRecord struct {
 
 // NodeRecord is a node view used by control plane.
 type NodeRecord struct {
+	ProtocolBlock
 	ID            int64
 	Name          string
 	ServerIP      string

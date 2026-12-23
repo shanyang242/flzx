@@ -237,6 +237,9 @@ export interface NodeMutationPayload {
   port?: string;
   tcpListenAddr?: string;
   udpListenAddr?: string;
+  blockHttp?: boolean;
+  blockTls?: boolean;
+  blockSocks?: boolean;
   interfaceName?: string;
 }
 

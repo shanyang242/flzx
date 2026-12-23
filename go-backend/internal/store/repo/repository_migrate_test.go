@@ -188,6 +188,40 @@ func TestOpenRestartsCurrentSchemaAndRejectsDifferentVersion(t *testing.T) {
 	}
 }
 
+func TestUpgradeV12NodeProtocolBlock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "filter.db")
+	r, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	n := model.Node{Name: "existing", ServerIP: "192.0.2.1", Secret: "fixture", Port: "10000"}
+	if err := r.DB().Create(&n).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, col := range []string{"block_http", "block_tls", "block_socks"} {
+		if err := r.DB().Exec("ALTER TABLE node DROP COLUMN " + col).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.Close()
+	for i := 0; i < 2; i++ {
+		r, err = Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		got, err := r.GetNodeByID(n.ID)
+		if err != nil || got == nil || got.Name != n.Name || got.BlockHTTP || got.BlockTLS || got.BlockSOCKS != (i == 1) {
+			t.Fatalf("open %d: %+v %v", i, got, err)
+		}
+		if err := r.DB().Model(&n).Update("block_socks", true).Error; err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+	}
+}
+
 func TestGetUsedPortsOnNodeAsMapIncludesForwardPorts(t *testing.T) {
 	r, err := Open(filepath.Join(t.TempDir(), "used-ports.db"))
 	if err != nil {

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { baseline, checkRefresh, compose, frontendChanges, plan, promotions,
+import { archiveFrontend, baseline, checkArchiveRequest, checkRefresh, compose, frontendChanges, plan, promotions,
   refreshFrontend, refreshNotes } from "./release.mjs";
 
 const prefix = "ghcr.io/example";
@@ -102,6 +102,31 @@ test("same-version frontend refresh requires an explicit request for the latest 
   assert.throws(() => checkRefresh(env, release, "newer"));
   assert.throws(() => checkRefresh({ ...env, GITHUB_REF: "refs/tags/main" }, release, "head"));
   assert.throws(() => checkRefresh({ ...env, GITHUB_EVENT_NAME: "push" }, release, "head"));
+});
+
+test("full release can pin an explicitly selected old frontend without moving its numeric tag", () => {
+  const env = { COMPONENT: "full", GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF: "refs/heads/main", ARCHIVE_FRONTEND_DIGEST: digest };
+  checkArchiveRequest({});
+  checkArchiveRequest(env);
+  for (const invalid of [{ COMPONENT: "frontend" }, { GITHUB_EVENT_NAME: "push" },
+    { GITHUB_REF: "refs/heads/other" }, { ARCHIVE_FRONTEND_DIGEST: "invalid" }]) {
+    assert.throws(() => checkArchiveRequest({ ...env, ...invalid }));
+  }
+  assert.throws(() => plan({ version, component: "full" }, ["frontend-" + version]));
+  const image = prefix + "/" + names.frontend;
+  const alias = image + ":" + version + "-rev-eeeeeeeeeeee";
+  const writes = [];
+  const docker = args => {
+    if (args[0] === "inspect") return "Digest: " + digest + "\n";
+    writes.push(args);
+  };
+  assert.throws(() => archiveFrontend(image, version, "sha256:" + "a".repeat(64), docker));
+  assert.deepEqual(writes, []);
+  archiveFrontend(image, version, digest, docker);
+  assert.deepEqual(writes, [["create", "-t", alias, image + "@" + digest]]);
+  assert.throws(() => archiveFrontend(image, version, digest, args =>
+    args[1] === alias ? "Digest: sha256:" + "b".repeat(64) : docker(args)), /Digest mismatch/);
 });
 
 test("refresh archives both indexes before moving only frontend tags", () => {

@@ -14,18 +14,21 @@ const detectH5Mode = (): boolean => {
   return isMobile || isMobileBrowser || isH5Param;
 };
 
-export const useH5Mode = (): boolean => {
+export const useH5Mode = (pauseLayoutSwitch = false): boolean => {
   const [isH5, setIsH5] = useState(detectH5Mode);
 
   useEffect(() => {
+    if (pauseLayoutSwitch) return;
+
     const checkH5Mode = () => {
       setIsH5(detectH5Mode());
     };
 
+    checkH5Mode();
     window.addEventListener("resize", checkH5Mode);
 
     return () => window.removeEventListener("resize", checkH5Mode);
-  }, []);
+  }, [pauseLayoutSwitch]);
 
   return isH5;
 };

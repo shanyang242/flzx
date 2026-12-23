@@ -120,11 +120,13 @@ export default function NodePage({
   embedded = false,
   active = true,
   addRequest = 0,
+  onEditorChange,
 }: {
   embedded?: boolean;
   active?: boolean;
   /** Bumped by the 节点 page header's 新建节点 when embedded. */
   addRequest?: number;
+  onEditorChange?: (open: boolean) => void;
 }) {
   const { t: tr } = useI18n();
   // A revisit shows the last data at once and reloads in the background;
@@ -159,6 +161,9 @@ export default function NodePage({
     port: "10000-65535",
     tcpListenAddr: "[::]",
     udpListenAddr: "[::]",
+    blockHttp: false,
+    blockTls: false,
+    blockSocks: false,
     interfaceName: "",
     extraIPs: "",
   });
@@ -534,11 +539,31 @@ export default function NodePage({
       port: node.port || "10000-65535",
       tcpListenAddr: node.tcpListenAddr || "[::]",
       udpListenAddr: node.udpListenAddr || "[::]",
-      interfaceName: (node as any).interfaceName || "",
+      interfaceName: node.interfaceName || "",
+      blockHttp: !!node.blockHttp,
+      blockTls: !!node.blockTls,
+      blockSocks: !!node.blockSocks,
       extraIPs: node.extraIPs || "",
     });
     setDialogVisible(true);
   }, []);
+
+  useEffect(() => {
+    onEditorChange?.(dialogVisible);
+  }, [dialogVisible, onEditorChange]);
+
+  useEffect(() => {
+    if (!dialogVisible || !form.id || import.meta.env.VITE_DEMO === "true") {
+      return;
+    }
+    void loadNodes({ silent: true });
+    const timer = window.setInterval(
+      () => void loadNodes({ silent: true }),
+      15000,
+    );
+
+    return () => window.clearInterval(timer);
+  }, [dialogVisible, form.id, loadNodes]);
 
   useEffect(() => {
     if (!editNodeId || loading) return;
@@ -702,6 +727,9 @@ export default function NodePage({
                     port: form.port,
                     tcpListenAddr: form.tcpListenAddr,
                     udpListenAddr: form.udpListenAddr,
+                    blockHttp: form.blockHttp,
+                    blockTls: form.blockTls,
+                    blockSocks: form.blockSocks,
                     interfaceName: form.interfaceName,
                   }
                 : n,
@@ -734,6 +762,9 @@ export default function NodePage({
       port: "10000-65535",
       tcpListenAddr: "[::]",
       udpListenAddr: "[::]",
+      blockHttp: false,
+      blockTls: false,
+      blockSocks: false,
       interfaceName: "",
       extraIPs: "",
     });
@@ -1460,6 +1491,7 @@ export default function NodePage({
         errors={errors}
         form={form}
         handleSubmit={handleSubmit}
+        node={nodeList.find((node) => node.id === form.id)}
         setDialogVisible={setDialogVisible}
         setForm={setForm}
         submitLoading={submitLoading}

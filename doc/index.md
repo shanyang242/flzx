@@ -20,8 +20,8 @@ hero:
       link: https://github.com/shanyang242/flzx
 
 features:
-  - title: 纯净 realm 端口转发
-    details: 使用 Realm 承载 TCP / UDP 单跳端口转发，支持多入口、多目标轮询、IP 哈希和 PROXY Protocol。面板可识别同一次保存的重复请求。
+  - title: Realm 端口转发
+    details: 支持 TCP / UDP 单跳转发、多入口、多目标轮询、IP 哈希和 PROXY Protocol。管理员可按服务器屏蔽 TCP 连接上的 HTTP、TLS 和 SOCKS。
   - title: 多用户与独立配额
     details: 为普通用户分配可用隧道、流量、到期时间、规则数和每月重置日，并为单条隧道设置独立权限。节点重新下发规则时会复核账号与授权。
   - title: 运行概览

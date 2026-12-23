@@ -221,6 +221,7 @@ func nodeRecordFromModel(n *model.Node) *model.NodeRecord {
 		return nil
 	}
 	rec := &model.NodeRecord{
+		ProtocolBlock: n.ProtocolBlock,
 		ID:            n.ID,
 		Name:          n.Name,
 		ServerIP:      n.ServerIP,

@@ -115,7 +115,7 @@ function revision(version, digest) {
   return version + "-rev-" + digest.slice(7, 19);
 }
 
-export function refreshFrontend(image, version, next, docker) {
+function frontendIndex(image, docker) {
   const inspect = tag => {
     const info = docker(["inspect", image + ":" + tag]);
     const match = /^Digest:\s+(sha256:[0-9a-f]{64})\s*$/m.exec(info);
@@ -128,6 +128,29 @@ export function refreshFrontend(image, version, next, docker) {
       if (inspect(tag) !== digest) throw new Error("Digest mismatch for " + tag);
     }
   };
+  return { inspect, tagIndex };
+}
+
+// A retired standalone frontend can still have a numeric GHCR tag. Keep its
+// exact index and verify the rollback tag before changing any release tags.
+export function checkArchiveRequest(env) {
+  if (!env.ARCHIVE_FRONTEND_DIGEST) return;
+  if (env.COMPONENT !== "full" || env.GITHUB_EVENT_NAME !== "workflow_dispatch" ||
+      env.GITHUB_REF !== "refs/heads/main" || !digestPattern.test(env.ARCHIVE_FRONTEND_DIGEST)) {
+    throw new Error("Archiving requires a full release on main and the previous frontend index digest");
+  }
+}
+
+export function archiveFrontend(image, version, expected, docker) {
+  const tag = revision(version, expected);
+  const { inspect, tagIndex } = frontendIndex(image, docker);
+  if (inspect(version) !== expected) throw new Error("Unexpected existing frontend digest for " + version);
+  tagIndex(expected, [tag]);
+  console.log("Verified frontend rollback tag", image + ":" + tag, expected);
+}
+
+export function refreshFrontend(image, version, next, docker) {
+  const { inspect, tagIndex } = frontendIndex(image, docker);
   const candidate = revision(version, next);
   const previous = inspect(version);
   if (previous !== inspect("latest")) throw new Error("Version and latest differ. Check frontend tags first");
@@ -162,6 +185,7 @@ export function refreshNotes(body, changes, env) {
 function run(command, env) {
   const { COMPONENT: component, VERSION: version, BASELINE: base, GITHUB_REPOSITORY: repo } = env;
   const owner = repo.split("/")[0].toLowerCase();
+  checkArchiveRequest(env);
   if (command === "plan") {
     const pushedTag = env.GITHUB_EVENT_NAME === "push" ? env.GITHUB_REF_NAME : undefined;
     const tags = execFileSync("git", ["tag", "--list"], { encoding: "utf8" }).split(/\r?\n/);
@@ -201,6 +225,11 @@ function run(command, env) {
     const commands = promotions(component, version, env.REGISTRY + "/" + owner, {
       frontend: env.FRONTEND, backend: env.BACKEND, agent: env.AGENT,
     });
+    if (env.ARCHIVE_FRONTEND_DIGEST) {
+      archiveFrontend(env.REGISTRY + "/" + owner + "/" + images.frontend,
+        version, env.ARCHIVE_FRONTEND_DIGEST,
+        args => execFileSync("docker", ["buildx", "imagetools", ...args], { encoding: "utf8" }));
+    }
     for (const args of commands) execFileSync("docker", args, { stdio: "inherit" });
   } else {
     throw new Error("Expected plan, compose or publish");

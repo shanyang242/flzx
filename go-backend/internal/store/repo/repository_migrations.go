@@ -37,8 +37,16 @@ func initializeSchema(db *gorm.DB) error {
 			if schema.Version != currentSchemaVersion || !tx.Migrator().HasTable(&model.BrowserSession{}) || !tx.Migrator().HasTable(&model.TOTPFactor{}) || !tx.Migrator().HasTable(&model.RecoveryCode{}) {
 				return ErrIncompatibleSchema
 			}
-			// These independent tables do not change the v12 session or business
-			// schema. A 1.0.2 rollback can ignore them. Never rebuild existing tables.
+			// Additive v12 changes only. Preserve every existing node and
+			// leave filtering off until an administrator opts in.
+			m := tx.Migrator()
+			for _, field := range []string{"BlockHTTP", "BlockTLS", "BlockSOCKS"} {
+				if !m.HasColumn(&model.Node{}, field) {
+					if err := m.AddColumn(&model.Node{}, field); err != nil {
+						return err
+					}
+				}
+			}
 			for _, table := range []any{&model.LoginEvent{}, &model.TelegramSettings{}} {
 				if !tx.Migrator().HasTable(table) {
 					if err := tx.Migrator().CreateTable(table); err != nil {
