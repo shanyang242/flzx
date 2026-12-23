@@ -43,11 +43,9 @@ import {
   useCachedState,
 } from "@/hooks/use-cached-state";
 import { useI18n } from "@/i18n";
+import { getNodeExpiryReminder } from "@/pages/node/renewal";
 import { Button } from "@/shadcn-bridge/heroui/button";
 import { formatTraffic } from "@/utils/traffic";
-
-const DAY = 86400000;
-const SOON = 3 * DAY;
 
 /** One problem; problems of the same kind are shown as one group. */
 interface Issue {
@@ -242,19 +240,12 @@ export function AdminOverview() {
         name: n.name,
       });
     }
-    if (!n.expiryTime || n.expiryReminderDismissed) continue;
-    const remaining = n.expiryTime - now;
+    const reminder = getNodeExpiryReminder(n, now);
 
-    if (remaining <= 30 * DAY) {
-      reminders.push({
-        id: n.id,
-        name: n.name,
-        at: n.expiryTime,
-        days: Math.ceil(remaining / DAY),
-      });
-    }
-    if (remaining <= SOON) {
-      const expired = remaining <= 0;
+    if (!reminder) continue;
+    reminders.push({ id: n.id, name: n.name, ...reminder });
+    if (reminder.days <= 3) {
+      const expired = reminder.days <= 0;
 
       issues.push({
         kind: expired ? "expired" : "expiring",

@@ -13,9 +13,11 @@ export interface NodeRenewalSnapshot {
   label: string;
 }
 
+const DAY = 86_400_000;
+
 const addMonths = (timestamp: number, months: number): number => {
-  const date = new Date(timestamp);
-  const next = new Date(date);
+  // Match advanceByMonths in the panel, including its month-end overflow.
+  const next = new Date(Math.trunc(timestamp / 1000) * 1000);
 
   next.setMonth(next.getMonth() + months);
 
@@ -79,6 +81,7 @@ export const getNodeRenewalSnapshot = (
   anchorTime?: number,
   cycle?: string,
   warningDays = 7,
+  now = Date.now(),
 ): NodeRenewalSnapshot => {
   const normalizedCycle = cycleToMonths(cycle) ? (cycle ?? "") : "";
 
@@ -94,18 +97,16 @@ export const getNodeRenewalSnapshot = (
   const intervalMonths = cycleToMonths(normalizedCycle);
   let nextDueTime = anchorTime;
 
-  while (nextDueTime < Date.now()) {
+  while (nextDueTime <= now) {
     const advanced = addMonths(nextDueTime, intervalMonths);
 
-    if (advanced === nextDueTime) {
+    if (!Number.isFinite(advanced) || advanced <= nextDueTime) {
       break;
     }
     nextDueTime = advanced;
   }
 
-  const diffDays = Math.ceil(
-    (nextDueTime - Date.now()) / (1000 * 60 * 60 * 24),
-  );
+  const diffDays = Math.ceil((nextDueTime - now) / DAY);
 
   if (diffDays <= 0) {
     return {
@@ -137,6 +138,25 @@ export const getNodeRenewalSnapshot = (
     state: "scheduled",
     label: `${diffDays}天后续费`,
   };
+};
+
+export const getNodeExpiryReminder = (
+  node: {
+    expiryTime?: number;
+    renewalCycle?: string;
+    expiryReminderDismissed?: number;
+  },
+  now: number,
+) => {
+  const { expiryTime, renewalCycle, expiryReminderDismissed } = node;
+
+  if (!expiryTime || expiryTime <= 0 || expiryReminderDismissed) return;
+  const renewal = getNodeRenewalSnapshot(expiryTime, renewalCycle, 3, now);
+  // Older records may have a one-time deadline without a renewal cycle.
+  const at = renewal.nextDueTime ?? expiryTime;
+  const days = renewal.diffDays ?? Math.ceil((at - now) / DAY);
+
+  if (days <= 30) return { at, days };
 };
 
 export const formatNodeRenewalTime = (timestamp?: number): string => {
