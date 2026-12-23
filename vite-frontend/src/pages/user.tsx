@@ -1,6 +1,6 @@
 import type { TunnelApiItem, UserTunnelPermissionApiItem } from "@/api/types";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import { Plus, RotateCcw, Trash2 } from "lucide-react";
 
@@ -63,6 +63,14 @@ interface UserFormState {
   expDate: string;
   tunnelIds: number[];
 }
+
+type PermissionDialog = {
+  user: UserApiItem;
+  requestId: number;
+} & (
+  | { status: "loading" | "error" }
+  | { status: "ready"; rows: UserTunnelPermissionApiItem[] }
+);
 
 interface UserTunnelFormState {
   id?: number;
@@ -159,11 +167,11 @@ export default function UserPage() {
   const [deleteTarget, setDeleteTarget] = useState<UserApiItem | null>(null);
 
   // Per-tunnel permissions modal state
-  const [permUser, setPermUser] = useState<UserApiItem | null>(null);
-  const [userTunnels, setUserTunnels] = useState<UserTunnelPermissionApiItem[]>(
-    [],
-  );
-  const [permLoading, setPermLoading] = useState(false);
+  const permRequest = useRef(0);
+  const [permissions, setPermissions] = useState<PermissionDialog | null>(null);
+  const permUser = permissions?.user;
+  const permReady = permissions?.status === "ready";
+  const userTunnels = permReady ? permissions.rows : [];
   const [permFormOpen, setPermFormOpen] = useState(false);
   const [permSaving, setPermSaving] = useState(false);
   const [permForm, setPermForm] = useState<UserTunnelFormState>(
@@ -192,34 +200,43 @@ export default function UserPage() {
 
   useEffect(() => {
     void loadAll();
+
+    return () => {
+      permRequest.current++;
+    };
   }, [loadAll]);
 
-  const loadUserTunnels = useCallback(
-    async (userId: number) => {
-      setPermLoading(true);
-      try {
-        const res = await getUserTunnelList({ userId });
-
-        if (res.code === 0 && Array.isArray(res.data)) {
-          setUserTunnels(res.data);
-        } else if (res.msg) {
-          toast.error(res.msg);
-        }
-      } catch {
-        toast.error(t("加载隧道权限失败"));
-      } finally {
-        setPermLoading(false);
-      }
-    },
-    [t],
-  );
-
-  const openTunnelPermissions = (u: UserApiItem) => {
-    setSheetUser(null);
-    setPermUser(u);
+  const clearPermissionActions = () => {
     setPermFormOpen(false);
     setPermForm(emptyUserTunnelForm());
-    void loadUserTunnels(u.id);
+    setPermSaving(false);
+    setRemovePermTarget(null);
+  };
+
+  const closeTunnelPermissions = () => {
+    permRequest.current++;
+    setPermissions(null);
+    clearPermissionActions();
+  };
+
+  const loadUserTunnels = async (user: UserApiItem) => {
+    const requestId = ++permRequest.current;
+
+    clearPermissionActions();
+    setPermissions({ user, requestId, status: "loading" });
+    const res = await getUserTunnelList({ userId: user.id }).catch(() => null);
+
+    if (requestId !== permRequest.current) return;
+    if (
+      res?.code !== 0 ||
+      !Array.isArray(res.data) ||
+      res.data.some((row) => row?.userId !== user.id)
+    ) {
+      setPermissions({ user, requestId, status: "error" });
+
+      return;
+    }
+    setPermissions({ user, requestId, status: "ready", rows: res.data });
   };
 
   const openCreate = () => {
@@ -404,12 +421,24 @@ export default function UserPage() {
   };
 
   // Per-tunnel permission mutations
+  // Closing and reopening the same user must also invalidate old callbacks.
+  const isCurrentPermissionRequest = () =>
+    permissions?.requestId === permRequest.current;
+  const canChangePermission = (id?: number) =>
+    isCurrentPermissionRequest() &&
+    permReady &&
+    !permSaving &&
+    (id === undefined ||
+      userTunnels.some((row) => row.id === id && row.userId === permUser?.id));
+
   const openAssignTunnelForm = () => {
+    if (!canChangePermission()) return;
     setPermForm(emptyUserTunnelForm());
     setPermFormOpen(true);
   };
 
   const openEditTunnelForm = (ut: UserTunnelPermissionApiItem) => {
+    if (!canChangePermission(ut.id)) return;
     const limitMiB =
       ut.flowMiB && ut.flowMiB > 0
         ? ut.flowMiB
@@ -434,7 +463,43 @@ export default function UserPage() {
     setPermFormOpen(true);
   };
 
-  const handleSaveTunnelPerm = async () => {
+  const changePermission = async (change: {
+    id?: number;
+    send: () => Promise<{ code: number; msg: string; data: unknown }>;
+    success: string;
+    failure: string;
+    refreshUsers?: boolean;
+  }) => {
+    if (!permUser || !canChangePermission(change.id)) return;
+    setPermSaving(true);
+    const res = await change.send().catch(() => null);
+
+    // A completed write can affect the user list even after its dialog closed.
+    if (res?.code === 0 && change.refreshUsers) void loadAll();
+    if (!isCurrentPermissionRequest()) return;
+    if (res?.code !== 0) {
+      setPermSaving(false);
+      toast.error(res?.msg || change.failure);
+
+      return;
+    }
+    const warnings =
+      res.data &&
+      typeof res.data === "object" &&
+      "warnings" in res.data &&
+      Array.isArray(res.data.warnings)
+        ? res.data.warnings
+        : [];
+
+    toast.success(
+      warnings.length
+        ? t("已保存，另有 {count} 条节点同步提示", { count: warnings.length })
+        : change.success,
+    );
+    void loadUserTunnels(permUser);
+  };
+
+  const handleSaveTunnelPerm = () => {
     if (!permUser) return;
     const tunnelId = Number(permForm.tunnelId);
 
@@ -461,94 +526,52 @@ export default function UserPage() {
       flowMiB = Math.round(parsed);
     }
 
-    setPermSaving(true);
-    try {
-      const res = permForm.id
-        ? await updateUserTunnel({
-            id: permForm.id,
-            flow: Math.floor(flowMiB / 1024),
-            flowMiB,
-            num,
-            expTime: dateInputToEndOfDayMs(permForm.expDate),
-            flowResetTime: resetDay,
-            status: permForm.enabled ? 1 : 0,
-          })
-        : await assignUserTunnel({
-            userId: permUser.id,
-            tunnelId,
-            flow: Math.floor(flowMiB / 1024),
-            flowMiB,
-            num,
-            expTime: dateInputToEndOfDayMs(permForm.expDate),
-            flowResetTime: resetDay,
-            status: permForm.enabled ? 1 : 0,
-          });
+    const fields = {
+      flow: Math.floor(flowMiB / 1024),
+      flowMiB,
+      num,
+      expTime: dateInputToEndOfDayMs(permForm.expDate),
+      flowResetTime: resetDay,
+      status: permForm.enabled ? 1 : 0,
+    };
+    const { id } = permForm;
 
-      if (res.code !== 0) {
-        toast.error(res.msg || t("保存失败"));
-
-        return;
-      }
-      const warnings =
-        res.data &&
-        typeof res.data === "object" &&
-        "warnings" in res.data &&
-        Array.isArray(res.data.warnings)
-          ? res.data.warnings
-          : [];
-
-      if (warnings.length > 0) {
-        toast.success(
-          t("已保存，另有 {count} 条节点同步提示", { count: warnings.length }),
-        );
-      } else {
-        toast.success(permForm.id ? t("隧道权限已更新") : t("隧道权限已分配"));
-      }
-      setPermFormOpen(false);
-      await Promise.all([loadUserTunnels(permUser.id), loadAll()]);
-    } catch {
-      toast.error(t("保存失败"));
-    } finally {
-      setPermSaving(false);
-    }
+    return changePermission({
+      id,
+      send: () =>
+        id
+          ? updateUserTunnel({ id, ...fields })
+          : assignUserTunnel({ userId: permUser.id, tunnelId, ...fields }),
+      success: id ? t("隧道权限已更新") : t("隧道权限已分配"),
+      failure: t("保存失败"),
+      refreshUsers: true,
+    });
   };
 
-  const handleResetTunnelFlow = async (ut: UserTunnelPermissionApiItem) => {
-    if (!permUser) return;
-    try {
-      const res = await resetUserFlow({ id: ut.id, type: 2 });
+  const handleResetTunnelFlow = ({ id }: UserTunnelPermissionApiItem) =>
+    changePermission({
+      id,
+      send: () => resetUserFlow({ id, type: 2 }),
+      success: t("已重置该隧道流量，符合条件的转发已自动恢复"),
+      failure: t("重置流量失败"),
+    });
 
-      if (res.code !== 0) {
-        toast.error(res.msg || t("重置流量失败"));
+  const handleRemoveTunnelPerm = () => {
+    if (!removePermTarget) return;
+    const { id } = removePermTarget;
 
-        return;
-      }
-      toast.success(t("已重置该隧道流量，符合条件的转发已自动恢复"));
-      await loadUserTunnels(permUser.id);
-    } catch {
-      toast.error(t("重置流量失败"));
-    }
-  };
-
-  const handleRemoveTunnelPerm = async () => {
-    if (!removePermTarget || !permUser) return;
-    try {
-      const res = await removeUserTunnel(removePermTarget.id);
-
-      if (res.code !== 0) {
-        toast.error(res.msg || t("移除失败"));
-
-        return;
-      }
-      toast.success(t("已移除隧道权限并清理关联转发"));
-      setRemovePermTarget(null);
-      await Promise.all([loadUserTunnels(permUser.id), loadAll()]);
-    } catch {
-      toast.error(t("移除失败"));
-    }
+    return changePermission({
+      id,
+      send: () => removeUserTunnel(id),
+      success: t("已移除隧道权限并清理关联转发"),
+      failure: t("移除失败"),
+      refreshUsers: true,
+    });
   };
 
   const tunnelNameById = new Map(tunnels.map((item) => [item.id, item.name]));
+  const permissionTunnelName = (row: UserTunnelPermissionApiItem) =>
+    row.tunnelName || tunnelNameById.get(row.tunnelId) || `#${row.tunnelId}`;
   const assignedTunnelIds = new Set(userTunnels.map((ut) => ut.tunnelId));
   const assignableTunnels = tunnels.filter(
     (tun) => !assignedTunnelIds.has(tun.id),
@@ -654,7 +677,7 @@ export default function UserPage() {
                   key: "tunnels",
                   label: t("隧道权限"),
                   color: "primary",
-                  onPress: () => openTunnelPermissions(sheetUser),
+                  onPress: () => void loadUserTunnels(sheetUser),
                 },
                 {
                   key: "edit",
@@ -883,12 +906,7 @@ export default function UserPage() {
         isOpen={Boolean(permUser)}
         scrollBehavior="inside"
         size="2xl"
-        onOpenChange={(open) => {
-          if (!open) {
-            setPermUser(null);
-            setPermFormOpen(false);
-          }
-        }}
+        onClose={closeTunnelPermissions}
       >
         <ModalContent>
           <ModalHeader className="flex items-center justify-between gap-2">
@@ -900,9 +918,10 @@ export default function UserPage() {
                 {t("可为每条隧道单独设置流量上限、规则数、到期时间及限速规则")}
               </p>
             </div>
-            {!permFormOpen && assignableTunnels.length > 0 && (
+            {permReady && !permFormOpen && assignableTunnels.length > 0 && (
               <Button
                 color="primary"
+                isDisabled={permSaving}
                 size="sm"
                 startContent={<Plus className="h-3.5 w-3.5" />}
                 variant="flat"
@@ -913,7 +932,7 @@ export default function UserPage() {
             )}
           </ModalHeader>
           <ModalBody className="space-y-4">
-            {permFormOpen && (
+            {permReady && permFormOpen && (
               <div className="rounded-xl border border-divider bg-default-50/70 p-4 space-y-3 dark:bg-default-100/20">
                 <div className="flex items-center justify-between">
                   <span className="text-sm font-medium text-foreground">
@@ -1038,10 +1057,26 @@ export default function UserPage() {
               </div>
             )}
 
-            {permLoading ? (
+            {permissions?.status === "loading" ? (
               <p className="py-6 text-center text-xs text-default-400">
                 {t("正在加载...")}
               </p>
+            ) : permissions?.status === "error" ? (
+              <div className="space-y-3 py-6 text-center">
+                <p className="text-sm text-danger" role="alert">
+                  {t("加载隧道权限失败")}
+                </p>
+                <Button
+                  size="sm"
+                  variant="flat"
+                  onPress={() => {
+                    if (isCurrentPermissionRequest())
+                      void loadUserTunnels(permissions.user);
+                  }}
+                >
+                  {t("重试")}
+                </Button>
+              </div>
             ) : userTunnels.length === 0 ? (
               <div className="rounded-xl border border-dashed border-divider py-8 text-center text-xs text-default-400">
                 {t("暂未分配任何隧道权限")}
@@ -1068,9 +1103,7 @@ export default function UserPage() {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                           <span className="font-medium text-sm text-foreground truncate">
-                            {ut.tunnelName ||
-                              tunnelNameById.get(ut.tunnelId) ||
-                              `#${ut.tunnelId}`}
+                            {permissionTunnelName(ut)}
                           </span>
                           {ut.status === 0 && (
                             <Chip color="default" size="sm" variant="flat">
@@ -1091,6 +1124,7 @@ export default function UserPage() {
 
                         <div className="flex items-center gap-1">
                           <Button
+                            isDisabled={permSaving}
                             size="sm"
                             variant="flat"
                             onPress={() => openEditTunnelForm(ut)}
@@ -1100,6 +1134,7 @@ export default function UserPage() {
                           <Button
                             isIconOnly
                             aria-label={t("重置隧道流量")}
+                            isDisabled={permSaving}
                             size="sm"
                             title={t("重置隧道流量")}
                             variant="flat"
@@ -1111,10 +1146,14 @@ export default function UserPage() {
                             isIconOnly
                             aria-label={t("移除权限")}
                             color="danger"
+                            isDisabled={permSaving}
                             size="sm"
                             title={t("移除权限")}
                             variant="flat"
-                            onPress={() => setRemovePermTarget(ut)}
+                            onPress={() => {
+                              if (canChangePermission(ut.id))
+                                setRemovePermTarget(ut);
+                            }}
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </Button>
@@ -1142,7 +1181,7 @@ export default function UserPage() {
             )}
           </ModalBody>
           <ModalFooter>
-            <Button variant="flat" onPress={() => setPermUser(null)}>
+            <Button variant="flat" onPress={closeTunnelPermissions}>
               {t("关闭")}
             </Button>
           </ModalFooter>
@@ -1160,9 +1199,13 @@ export default function UserPage() {
         <ModalContent>
           <ModalHeader>{t("移除隧道权限")}</ModalHeader>
           <ModalBody>
-            <p className="text-sm text-default-600">
-              {t("确定移除用户对该隧道 ")}
-              <strong>{removePermTarget?.tunnelName}</strong>
+            <p className="break-words text-sm text-default-600">
+              {t("确定移除用户 ")}
+              <strong>{permUser?.user}</strong>
+              {t(" 对隧道 ")}
+              <strong>
+                {removePermTarget && permissionTunnelName(removePermTarget)}
+              </strong>
               {t(" 的权限？该用户在此隧道上的转发规则会被一并删除。")}
             </p>
           </ModalBody>
@@ -1172,6 +1215,7 @@ export default function UserPage() {
             </Button>
             <Button
               color="danger"
+              isLoading={permSaving}
               onPress={() => void handleRemoveTunnelPerm()}
             >
               {t("确认移除")}
