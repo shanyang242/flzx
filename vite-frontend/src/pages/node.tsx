@@ -46,6 +46,12 @@ import {
 } from "@/components/page-kit";
 import { copyWithToast } from "@/utils/clipboard";
 import {
+  mergeNodeEdit,
+  nodeEditPayload,
+  nodeFields,
+  type NodeEditSnapshot,
+} from "@/utils/node-update";
+import {
   formatNodeRenewalTime,
   getNodeRenewalCycleLabel,
 } from "@/pages/node/renewal";
@@ -107,6 +113,8 @@ const validateIpv6Literal = (ip: string): boolean => ipv6Regex.test(ip.trim());
 const hostnameRegex =
   /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\.(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?))*$/;
 
+type LoadNodesOptions = { silent?: boolean; afterEdit?: boolean };
+
 const PAGE = "node";
 const MOUSE_SENSOR_OPTIONS = { activationConstraint: { distance: 8 } };
 const TOUCH_SENSOR_OPTIONS = {
@@ -143,7 +151,10 @@ export default function NodePage({
   const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
   const [dialogVisible, setDialogVisible] = useState(false);
   const [dialogTitle, setDialogTitle] = useState("");
-  const [isEdit, setIsEdit] = useState(false);
+  const [editSnapshot, setEditSnapshot] = useState<NodeEditSnapshot | null>(
+    null,
+  );
+  const isEdit = editSnapshot !== null;
   const [submitLoading, setSubmitLoading] = useState(false);
   const [deleteModalOpen, setDeleteModalOpen] = useState(false);
   const [deleteLoading, setDeleteLoading] = useState(false);
@@ -267,11 +278,11 @@ export default function NodePage({
   const nodesLoadingRef = useRef(false);
   // A reload asked for during a silent poll (after an edit) runs after it.
   const nodesReloadRef = useRef(false);
-  const loadNodes = useCallback(async (options?: { silent?: boolean }) => {
+  const loadNodes = useCallback(async (options?: LoadNodesOptions) => {
     const silent = options?.silent ?? false;
 
     if (nodesLoadingRef.current) {
-      if (!silent) nodesReloadRef.current = true;
+      if (!silent || options?.afterEdit) nodesReloadRef.current = true;
 
       return;
     }
@@ -284,6 +295,8 @@ export default function NodePage({
     try {
       const res = await getNodeList();
 
+      // A response started before the edit would briefly restore stale data.
+      if (nodesReloadRef.current) return;
       if (res.code === 0) {
         const nodesData: Node[] = (res.data || []).map((node: any) => ({
           ...node,
@@ -504,7 +517,7 @@ export default function NodePage({
   // 新增节点
   const handleAdd = () => {
     setDialogTitle("新增服务器");
-    setIsEdit(false);
+    setEditSnapshot(null);
     setDialogVisible(true);
     resetForm();
   };
@@ -517,7 +530,6 @@ export default function NodePage({
   // 编辑节点
   const handleEdit = useCallback((node: Node) => {
     setDialogTitle("编辑服务器");
-    setIsEdit(true);
 
     const legacy = (node.serverIp || "").trim();
     const normalizedV4 =
@@ -527,7 +539,7 @@ export default function NodePage({
     const normalizedHost =
       !normalizedV4 && !normalizedV6 && legacy ? legacy : "";
 
-    setForm({
+    const initial: NodeForm = {
       id: node.id,
       name: node.name,
       remark: node.remark || "",
@@ -544,7 +556,10 @@ export default function NodePage({
       blockTls: !!node.blockTls,
       blockSocks: !!node.blockSocks,
       extraIPs: node.extraIPs || "",
-    });
+    };
+
+    setEditSnapshot({ node, form: initial });
+    setForm(initial);
     setDialogVisible(true);
   }, []);
 
@@ -671,22 +686,10 @@ export default function NodePage({
     setSubmitLoading(true);
 
     try {
-      const apiCall = isEdit ? updateNode : createNode;
-      const { serverHost, ...rest } = form;
-      const data = {
-        ...rest,
-        remark: form.remark.trim(),
-        expiryTime: form.expiryTime,
-        renewalCycle: form.renewalCycle,
-        extraIPs: form.extraIPs,
-        serverIp:
-          form.serverIpV4?.trim() ||
-          form.serverIpV6?.trim() ||
-          serverHost?.trim() ||
-          "",
-      };
-
-      const res = await apiCall(data);
+      const edit = editSnapshot ? nodeEditPayload(form, editSnapshot) : null;
+      const res = edit
+        ? await updateNode(edit)
+        : await createNode({ id: form.id, ...nodeFields(form) });
 
       if (res.code === 0) {
         invalidatePageCache("admin-overview");
@@ -707,36 +710,13 @@ export default function NodePage({
         }
         setDialogVisible(false);
 
-        if (isEdit) {
-          setNodeList((prev) =>
-            prev.map((n) =>
-              n.id === form.id
-                ? {
-                    ...n,
-                    name: form.name,
-                    remark: form.remark.trim(),
-                    expiryTime: form.expiryTime,
-                    renewalCycle: form.renewalCycle,
-                    serverIp:
-                      form.serverIpV4?.trim() ||
-                      form.serverIpV6?.trim() ||
-                      form.serverHost?.trim() ||
-                      "",
-                    serverIpV4: form.serverIpV4,
-                    serverIpV6: form.serverIpV6,
-                    port: form.port,
-                    tcpListenAddr: form.tcpListenAddr,
-                    udpListenAddr: form.udpListenAddr,
-                    blockHttp: form.blockHttp,
-                    blockTls: form.blockTls,
-                    blockSocks: form.blockSocks,
-                    interfaceName: form.interfaceName,
-                  }
-                : n,
-            ),
-          );
+        if (edit) {
+          setNodeList((prev) => prev.map((n) => mergeNodeEdit(n, edit)));
+          if (import.meta.env.VITE_DEMO !== "true") {
+            void loadNodes({ silent: true, afterEdit: true });
+          }
         } else {
-          loadNodes();
+          void loadNodes();
         }
       } else {
         toast.error(res.msg || (isEdit ? "更新失败" : "创建失败"));

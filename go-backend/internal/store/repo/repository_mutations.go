@@ -15,6 +15,7 @@ import (
 var (
 	ErrForwardPortConflict = errors.New("入口端口已被其他转发占用")
 	ErrNodeNotFound        = errors.New("服务器不存在")
+	ErrNodeEditConflict    = errors.New("服务器配置已被其他操作修改，请刷新后重试")
 	ErrTunnelNotFound      = errors.New("隧道不存在")
 )
 
@@ -105,70 +106,313 @@ func (r *Repository) CreateNode(name, secret, serverIP string, serverIPV4, serve
 	return r.db.Create(&node).Error
 }
 
-func (r *Repository) UpdateNode(id int64, name, serverIP string, serverIPV4, serverIPV6, port, interfaceName, extraIPs, remark, expiryTime, renewalCycle interface{}, tcpAddr, udpAddr string, block model.ProtocolBlock, now int64) error {
-	if err := r.ensureReady(); err != nil {
-		return err
-	}
-	expiry := nullInt64FromInterface(expiryTime)
-	cycle := nullStringFromInterface(renewalCycle)
-	updates := map[string]interface{}{
-		"name":            name,
-		"remark":          nullStringFromInterface(remark),
-		"expiry_time":     expiry,
-		"renewal_cycle":   cycle,
-		"server_ip":       serverIP,
-		"server_ip_v4":    nullStringFromInterface(serverIPV4),
-		"server_ip_v6":    nullStringFromInterface(serverIPV6),
-		"extra_ips":       nullStringFromInterface(extraIPs),
-		"port":            stringFromInterface(port),
-		"interface_name":  nullStringFromInterface(interfaceName),
-		"tcp_listen_addr": tcpAddr,
-		"udp_listen_addr": udpAddr,
-		"block_http":      block.BlockHTTP,
-		"block_tls":       block.BlockTLS,
-		"block_socks":     block.BlockSOCKS,
-		"updated_time":    sql.NullInt64{Int64: now, Valid: true},
-		// Compare against the stored schedule in this same UPDATE. SQLite IS
-		// treats two NULLs as equal and preserves a concurrent dismissal.
-		"expiry_reminder_dismissed": gorm.Expr(
-			"CASE WHEN expiry_time IS ? AND renewal_cycle IS ? THEN expiry_reminder_dismissed ELSE 0 END",
-			expiry, cycle,
-		),
-	}
-	return r.db.Model(&model.Node{}).
-		Where("id = ?", id).
-		Updates(updates).Error
+// NodePatchMask marks which editable node columns were supplied by a request
+// or actually modified by ApplyNodePatch.
+type NodePatchMask struct {
+	Name          bool
+	ServerIP      bool
+	ServerIPV4    bool
+	ServerIPV6    bool
+	Port          bool
+	InterfaceName bool
+	ExtraIPs      bool
+	Remark        bool
+	ExpiryTime    bool
+	RenewalCycle  bool
+	TCPListenAddr bool
+	UDPListenAddr bool
+	BlockHTTP     bool
+	BlockTLS      bool
+	BlockSOCKS    bool
 }
 
-func (r *Repository) RestoreNode(old *model.Node) error {
+func (m NodePatchMask) Any() bool {
+	return m.Name || m.ServerIP || m.ServerIPV4 || m.ServerIPV6 ||
+		m.Port || m.InterfaceName || m.ExtraIPs || m.Remark ||
+		m.ExpiryTime || m.RenewalCycle || m.TCPListenAddr || m.UDPListenAddr ||
+		m.BlockHTTP || m.BlockTLS || m.BlockSOCKS
+}
+
+// NodePatch describes a partial node update. Nil pointers mean the field was
+// omitted and must remain untouched; non-nil pointers carry the explicit value
+// (including valid empty/false/NULL values).
+type NodePatch struct {
+	Name          *string
+	ServerIP      *string
+	ServerIPV4    *sql.NullString
+	ServerIPV6    *sql.NullString
+	Port          *string
+	InterfaceName *sql.NullString
+	ExtraIPs      *sql.NullString
+	Remark        *sql.NullString
+	ExpiryTime    *sql.NullInt64
+	RenewalCycle  *sql.NullString
+	TCPListenAddr *string
+	UDPListenAddr *string
+	BlockHTTP     *bool
+	BlockTLS      *bool
+	BlockSOCKS    *bool
+}
+
+// NodeRollback records the exact columns changed by ApplyNodePatch so a failed
+// sync can conditionally revert only those columns without clobbering
+// concurrent writes to unrelated columns or newer writes to the same column.
+type NodeRollback struct {
+	NodeID                int64
+	OldNode               model.Node
+	NewNode               model.Node
+	Changed               NodePatchMask
+	ScheduleResetReminder bool
+	OldUpdatedTime        sql.NullInt64
+	NewUpdatedTime        sql.NullInt64
+}
+
+func (rb *NodeRollback) HasChanges() bool {
+	return rb != nil && (rb.Changed.Any() || rb.ScheduleResetReminder)
+}
+
+func nullStringEqual(a, b sql.NullString) bool {
+	return a.Valid == b.Valid && (!a.Valid || a.String == b.String)
+}
+
+func nullInt64Equal(a, b sql.NullInt64) bool {
+	return a.Valid == b.Valid && (!a.Valid || a.Int64 == b.Int64)
+}
+
+// ApplyNodePatch reads the latest node row inside a transaction, writes only
+// the explicitly provided fields whose values actually changed, and returns a
+// rollback descriptor covering strictly those modified columns.
+func (r *Repository) ApplyNodePatch(id int64, patch NodePatch, now int64) (*NodeRollback, error) {
+	return r.ApplyNodePatchIf(id, patch, now, nil)
+}
+
+// ApplyNodePatchIf rechecks the edit against the row read in this transaction.
+// matches must be a pure comparison, with no I/O or additional DB queries.
+func (r *Repository) ApplyNodePatchIf(id int64, patch NodePatch, now int64, matches func(*model.Node) bool) (*NodeRollback, error) {
+	if err := r.ensureReady(); err != nil {
+		return nil, err
+	}
+	if id <= 0 {
+		return nil, ErrNodeNotFound
+	}
+	var rb NodeRollback
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var cur model.Node
+		if err := tx.Where("id = ?", id).First(&cur).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNodeNotFound
+			}
+			return err
+		}
+
+		if matches != nil && !matches(&cur) {
+			return ErrNodeEditConflict
+		}
+		rb = NodeRollback{
+			NodeID:         id,
+			OldNode:        cur,
+			NewNode:        cur,
+			OldUpdatedTime: cur.UpdatedTime,
+		}
+		updates := make(map[string]interface{})
+
+		if patch.Name != nil && *patch.Name != cur.Name {
+			updates["name"] = *patch.Name
+			rb.NewNode.Name = *patch.Name
+			rb.Changed.Name = true
+		}
+		if patch.ServerIP != nil && *patch.ServerIP != cur.ServerIP {
+			updates["server_ip"] = *patch.ServerIP
+			rb.NewNode.ServerIP = *patch.ServerIP
+			rb.Changed.ServerIP = true
+		}
+		if patch.ServerIPV4 != nil && !nullStringEqual(*patch.ServerIPV4, cur.ServerIPV4) {
+			updates["server_ip_v4"] = *patch.ServerIPV4
+			rb.NewNode.ServerIPV4 = *patch.ServerIPV4
+			rb.Changed.ServerIPV4 = true
+		}
+		if patch.ServerIPV6 != nil && !nullStringEqual(*patch.ServerIPV6, cur.ServerIPV6) {
+			updates["server_ip_v6"] = *patch.ServerIPV6
+			rb.NewNode.ServerIPV6 = *patch.ServerIPV6
+			rb.Changed.ServerIPV6 = true
+		}
+		if patch.Port != nil && *patch.Port != cur.Port {
+			updates["port"] = *patch.Port
+			rb.NewNode.Port = *patch.Port
+			rb.Changed.Port = true
+		}
+		if patch.InterfaceName != nil && !nullStringEqual(*patch.InterfaceName, cur.InterfaceName) {
+			updates["interface_name"] = *patch.InterfaceName
+			rb.NewNode.InterfaceName = *patch.InterfaceName
+			rb.Changed.InterfaceName = true
+		}
+		if patch.ExtraIPs != nil && !nullStringEqual(*patch.ExtraIPs, cur.ExtraIPs) {
+			updates["extra_ips"] = *patch.ExtraIPs
+			rb.NewNode.ExtraIPs = *patch.ExtraIPs
+			rb.Changed.ExtraIPs = true
+		}
+		if patch.Remark != nil && !nullStringEqual(*patch.Remark, cur.Remark) {
+			updates["remark"] = *patch.Remark
+			rb.NewNode.Remark = *patch.Remark
+			rb.Changed.Remark = true
+		}
+		if patch.ExpiryTime != nil && !nullInt64Equal(*patch.ExpiryTime, cur.ExpiryTime) {
+			updates["expiry_time"] = *patch.ExpiryTime
+			rb.NewNode.ExpiryTime = *patch.ExpiryTime
+			rb.Changed.ExpiryTime = true
+		}
+		if patch.RenewalCycle != nil && !nullStringEqual(*patch.RenewalCycle, cur.RenewalCycle) {
+			updates["renewal_cycle"] = *patch.RenewalCycle
+			rb.NewNode.RenewalCycle = *patch.RenewalCycle
+			rb.Changed.RenewalCycle = true
+		}
+		if patch.TCPListenAddr != nil && *patch.TCPListenAddr != cur.TCPListenAddr {
+			updates["tcp_listen_addr"] = *patch.TCPListenAddr
+			rb.NewNode.TCPListenAddr = *patch.TCPListenAddr
+			rb.Changed.TCPListenAddr = true
+		}
+		if patch.UDPListenAddr != nil && *patch.UDPListenAddr != cur.UDPListenAddr {
+			updates["udp_listen_addr"] = *patch.UDPListenAddr
+			rb.NewNode.UDPListenAddr = *patch.UDPListenAddr
+			rb.Changed.UDPListenAddr = true
+		}
+		if patch.BlockHTTP != nil && *patch.BlockHTTP != cur.BlockHTTP {
+			updates["block_http"] = *patch.BlockHTTP
+			rb.NewNode.BlockHTTP = *patch.BlockHTTP
+			rb.Changed.BlockHTTP = true
+		}
+		if patch.BlockTLS != nil && *patch.BlockTLS != cur.BlockTLS {
+			updates["block_tls"] = *patch.BlockTLS
+			rb.NewNode.BlockTLS = *patch.BlockTLS
+			rb.Changed.BlockTLS = true
+		}
+		if patch.BlockSOCKS != nil && *patch.BlockSOCKS != cur.BlockSOCKS {
+			updates["block_socks"] = *patch.BlockSOCKS
+			rb.NewNode.BlockSOCKS = *patch.BlockSOCKS
+			rb.Changed.BlockSOCKS = true
+		}
+
+		// Reopen the expiry reminder only when this update actually changes the
+		// stored expiry schedule; leave concurrent dismissals untouched otherwise.
+		if (rb.Changed.ExpiryTime || rb.Changed.RenewalCycle) && cur.ExpiryReminderDismissed != 0 {
+			updates["expiry_reminder_dismissed"] = 0
+			rb.NewNode.ExpiryReminderDismissed = 0
+			rb.ScheduleResetReminder = true
+		}
+
+		if len(updates) == 0 {
+			return nil
+		}
+
+		newUpdated := sql.NullInt64{Int64: now, Valid: true}
+		updates["updated_time"] = newUpdated
+		rb.NewUpdatedTime = newUpdated
+		rb.NewNode.UpdatedTime = newUpdated
+
+		res := tx.Model(&model.Node{}).Where("id = ?", id).Updates(updates)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected != 1 {
+			return ErrNodeNotFound
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &rb, nil
+}
+
+// RollbackNodePatch conditionally restores only the columns changed by a prior
+// ApplyNodePatch, skipping any column whose current DB value has since been
+// updated by another operation.
+func (r *Repository) RollbackNodePatch(rb *NodeRollback) error {
 	if err := r.ensureReady(); err != nil {
 		return err
 	}
-	if old == nil || old.ID <= 0 {
-		return errors.New("invalid node snapshot")
+	if rb == nil || rb.NodeID <= 0 {
+		return errors.New("invalid node rollback")
 	}
-	updates := map[string]interface{}{
-		"name":                      old.Name,
-		"remark":                    old.Remark,
-		"expiry_time":               old.ExpiryTime,
-		"renewal_cycle":             old.RenewalCycle,
-		"server_ip":                 old.ServerIP,
-		"server_ip_v4":              old.ServerIPV4,
-		"server_ip_v6":              old.ServerIPV6,
-		"extra_ips":                 old.ExtraIPs,
-		"port":                      old.Port,
-		"interface_name":            old.InterfaceName,
-		"tcp_listen_addr":           old.TCPListenAddr,
-		"udp_listen_addr":           old.UDPListenAddr,
-		"block_http":                old.BlockHTTP,
-		"block_tls":                 old.BlockTLS,
-		"block_socks":               old.BlockSOCKS,
-		"updated_time":              old.UpdatedTime,
-		"expiry_reminder_dismissed": old.ExpiryReminderDismissed,
+	if !rb.HasChanges() {
+		return nil
 	}
-	return r.db.Model(&model.Node{}).
-		Where("id = ?", old.ID).
-		Updates(updates).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		var cur model.Node
+		if err := tx.Where("id = ?", rb.NodeID).First(&cur).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+
+		updates := make(map[string]interface{})
+		if rb.Changed.Name && cur.Name == rb.NewNode.Name {
+			updates["name"] = rb.OldNode.Name
+		}
+		if rb.Changed.ServerIP && cur.ServerIP == rb.NewNode.ServerIP {
+			updates["server_ip"] = rb.OldNode.ServerIP
+		}
+		if rb.Changed.ServerIPV4 && nullStringEqual(cur.ServerIPV4, rb.NewNode.ServerIPV4) {
+			updates["server_ip_v4"] = rb.OldNode.ServerIPV4
+		}
+		if rb.Changed.ServerIPV6 && nullStringEqual(cur.ServerIPV6, rb.NewNode.ServerIPV6) {
+			updates["server_ip_v6"] = rb.OldNode.ServerIPV6
+		}
+		if rb.Changed.Port && cur.Port == rb.NewNode.Port {
+			updates["port"] = rb.OldNode.Port
+		}
+		if rb.Changed.InterfaceName && nullStringEqual(cur.InterfaceName, rb.NewNode.InterfaceName) {
+			updates["interface_name"] = rb.OldNode.InterfaceName
+		}
+		if rb.Changed.ExtraIPs && nullStringEqual(cur.ExtraIPs, rb.NewNode.ExtraIPs) {
+			updates["extra_ips"] = rb.OldNode.ExtraIPs
+		}
+		if rb.Changed.Remark && nullStringEqual(cur.Remark, rb.NewNode.Remark) {
+			updates["remark"] = rb.OldNode.Remark
+		}
+		expiryReverted := false
+		if rb.Changed.ExpiryTime && nullInt64Equal(cur.ExpiryTime, rb.NewNode.ExpiryTime) {
+			updates["expiry_time"] = rb.OldNode.ExpiryTime
+			expiryReverted = true
+		}
+		cycleReverted := false
+		if rb.Changed.RenewalCycle && nullStringEqual(cur.RenewalCycle, rb.NewNode.RenewalCycle) {
+			updates["renewal_cycle"] = rb.OldNode.RenewalCycle
+			cycleReverted = true
+		}
+		if rb.Changed.TCPListenAddr && cur.TCPListenAddr == rb.NewNode.TCPListenAddr {
+			updates["tcp_listen_addr"] = rb.OldNode.TCPListenAddr
+		}
+		if rb.Changed.UDPListenAddr && cur.UDPListenAddr == rb.NewNode.UDPListenAddr {
+			updates["udp_listen_addr"] = rb.OldNode.UDPListenAddr
+		}
+		if rb.Changed.BlockHTTP && cur.BlockHTTP == rb.NewNode.BlockHTTP {
+			updates["block_http"] = rb.OldNode.BlockHTTP
+		}
+		if rb.Changed.BlockTLS && cur.BlockTLS == rb.NewNode.BlockTLS {
+			updates["block_tls"] = rb.OldNode.BlockTLS
+		}
+		if rb.Changed.BlockSOCKS && cur.BlockSOCKS == rb.NewNode.BlockSOCKS {
+			updates["block_socks"] = rb.OldNode.BlockSOCKS
+		}
+		// Restore expiry_reminder_dismissed only if this update reset it, it
+		// has not been dismissed again concurrently, and the schedule changes
+		// that caused the reset are themselves being reverted.
+		if rb.ScheduleResetReminder && cur.ExpiryReminderDismissed == 0 {
+			scheduleIntact := (!rb.Changed.ExpiryTime || expiryReverted) && (!rb.Changed.RenewalCycle || cycleReverted)
+			if scheduleIntact {
+				updates["expiry_reminder_dismissed"] = rb.OldNode.ExpiryReminderDismissed
+			}
+		}
+		if len(updates) == 0 {
+			return nil
+		}
+		if nullInt64Equal(cur.UpdatedTime, rb.NewUpdatedTime) {
+			updates["updated_time"] = rb.OldUpdatedTime
+		}
+		return tx.Model(&model.Node{}).Where("id = ?", rb.NodeID).Updates(updates).Error
+	})
 }
 
 func (r *Repository) GetNodeSecret(nodeID int64) (string, error) {
@@ -927,7 +1171,12 @@ func (r *Repository) AdvanceNodeRenewalCycles(now int64) (int, error) {
 			continue
 		}
 
-		if err := r.db.Model(&model.Node{}).Where("id = ?", node.ID).Update("expiry_time", anchorTime).Error; err != nil {
+		// A node edit may have changed either half of the schedule since the
+		// scan. Never advance a new schedule using the old anchor or cadence.
+		res := r.db.Model(&model.Node{}).
+			Where("id = ? AND expiry_time = ? AND renewal_cycle = ?", node.ID, node.ExpiryTime.Int64, node.RenewalCycle.String).
+			Update("expiry_time", anchorTime)
+		if res.Error != nil || res.RowsAffected == 0 {
 			continue
 		}
 		advanced++

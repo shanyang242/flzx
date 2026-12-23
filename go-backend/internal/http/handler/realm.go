@@ -17,6 +17,9 @@ import (
 // any forward change re-renders its entry nodes' realm config.
 
 type realmRenderOptions struct {
+	// A node edit renders its proposed settings privately. Other renders and
+	// maintenance jobs continue to see the committed row until acceptance.
+	nodeEdit *nodeMutationInput
 	// Return validation errors only for the caller's own target. Other
 	// rules on this node may belong to different users.
 	requiredForwardID int64
@@ -56,6 +59,12 @@ func (h *Handler) realmNodeEndpoints(nodeID int64, opts realmRenderOptions) ([]k
 	node, err := h.getNodeRecord(nodeID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if edit := opts.nodeEdit; edit != nil {
+		node.ProtocolBlock = edit.ProtocolBlock
+		node.TCPListenAddr = edit.TCPListenAddr
+		node.UDPListenAddr = edit.UDPListenAddr
+		node.InterfaceName = edit.InterfaceName
 	}
 	forwards, err := h.repo.ListRealmForwardsByNode(nodeID)
 	if err != nil {
@@ -289,36 +298,56 @@ func (h *Handler) ensureRealmKernel(nodeID int64, create bool) (*model.NodeKerne
 }
 
 func (h *Handler) syncSingleRealmNode(nodeID int64, opts realmRenderOptions) (warning string, maybeApplied bool, err error) {
+	defer h.lockKernelApply(nodeID)()
+	attempted, err := h.applyRealmNodeLocked(nodeID, opts)
+	return h.realmSyncResult(nodeID, attempted, err)
+}
+
+// The caller holds the node's render lock through any associated database
+// commit. A missing kernel with no active endpoints needs no dispatch.
+func (h *Handler) applyRealmNodeLocked(nodeID int64, opts realmRenderOptions) (bool, error) {
 	if nodeID <= 0 {
-		return "", false, nil
+		return false, nil
 	}
 	k, err := h.ensureRealmKernel(nodeID, false)
 	if err != nil {
-		return "", false, err
+		return false, err
 	}
 	if k == nil {
 		// Node has no realm kernel row yet; check whether it needs one.
 		endpoints, _, epErr := h.realmNodeEndpoints(nodeID, opts)
 		if epErr != nil {
-			return "", false, epErr
+			return false, epErr
 		}
 		if len(endpoints) == 0 {
-			return "", false, nil
+			return false, nil
 		}
 		k, err = h.ensureRealmKernel(nodeID, true)
 		if err != nil {
-			return "", false, err
+			return false, err
 		}
 	}
-	install := k.InstalledVersion == ""
-	if err := h.applyKernelWith(k.ID, install, opts); err != nil {
+	return true, h.applyKernelWithLocked(k.ID, k.InstalledVersion == "", opts)
+}
+
+// These two outcomes already save the desired configuration with a warning.
+// Unconfirmed applies require compensation even if the cause mentions offline.
+func realmApplyWarning(err error) bool {
+	return errors.Is(err, errSnapshotPending) || (!errors.Is(err, errUnconfirmedApply) && isNodeOfflineError(err))
+}
+
+func (h *Handler) realmSyncResult(nodeID int64, attempted bool, err error) (string, bool, error) {
+	if !attempted {
+		return "", false, err
+	}
+	if err != nil {
 		if errors.Is(err, errSnapshotPending) {
 			return fmt.Sprintf("服务器 %s %v", h.nodeLabel(nodeID), err), true, nil
 		}
 		if errors.Is(err, errUnconfirmedApply) {
 			return "", true, err
 		}
-		if isNodeOfflineError(err) {
+		if realmApplyWarning(err) {
 			return fmt.Sprintf("服务器 %s 不在线，realm 配置待服务器上线后下发", h.nodeLabel(nodeID)), false, nil
 		}
 		if isNodeTimeoutError(err) {

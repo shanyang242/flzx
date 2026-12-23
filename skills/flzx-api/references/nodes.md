@@ -6,7 +6,7 @@
 |------|--------------|
 | `/api/v1/node/list` | `{}`，列出服务器 |
 | `/api/v1/node/create` | 新建，见下面字段 |
-| `/api/v1/node/update` | `id` 加需保留的服务器配置及修改内容 |
+| `/api/v1/node/update` | `id` 加本次修改的字段，可用 `expected` 检查编辑前的值 |
 | `/api/v1/node/install` | `{"id":1,"mode":"all"}` 获取安装命令 |
 | `/api/v1/node/delete` | `{"id":1,"uninstall":false}` |
 | `/api/v1/node/batch-delete` | `{"ids":[1,2],"uninstall":false}` |
@@ -36,6 +36,12 @@
 `expiryTime` 接受整数毫秒时间戳或对应的十进制字符串，最大值为 `253402300799999`（UTC 9999-12-31 当天最后一毫秒）。传 `0` 或 `null` 清空日期。省略该字段时，创建节点不设到期时间，更新节点保留原日期。负数、超出范围或格式错误的值会导致本次写入失败。
 
 创建成功不保证返回新 ID；再查列表确认。更新时省略的字段（`name`、`serverIp`、`port`、`tcpListenAddr`、`udpListenAddr`、`interfaceName`、`serverIpV4`、`serverIpV6`、`extraIPs`、`remark`、`expiryTime`、`renewalCycle`）均保留数据库现值；显式传空字符串或 `null` 会清空可选文本字段（`tcpListenAddr`、`udpListenAddr` 显式传空时恢复为 `[::]`），而显式传空的 `name`、`serverIp`、`port` 或类型/格式非法的地址会被拒绝。节点连接状态由 agent 上报，不通过编辑 `status` 假装上线。
+
+并发编辑时只提交改动字段。可选的 `expected` 对象填写从服务器列表读取的原值，字段名和单位与更新参数一致。若原值已变，整次保存返回 `code=-1`，请重新读取并核对差异。更新日期或续期周期时建议同时校验这两项。旧客户端省略 `expected` 时，已传入的字段仍表示明确写入。
+
+```json
+{"id":1,"remark":"新备注","expected":{"remark":"旧备注"}}
+```
 
 编辑节点时，仅当到期时间或归一化后的续期周期发生变化，才会重置 `expiryReminderDismissed`。改名、修改备注、原样回传日期或把 `year` 改写为 `12m` 都保留已关闭状态。
 

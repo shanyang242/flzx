@@ -54,6 +54,8 @@ type Handler struct {
 	forwardCleanupMu      sync.Mutex
 	realmDNS              realmDNSCache
 	filterReports         sync.Map // node ID -> last protocol filter report
+	nodeLocksMu           sync.Mutex
+	nodeLocks             map[int64]*nodeLockEntry
 	reservedTunnelSlotsMu sync.Mutex
 	reservedTunnelSlots   map[userTunnelSlotKey]int64
 	reservedPortsMu       sync.Mutex
@@ -122,6 +124,7 @@ func New(repo *repo.Repository, jwtSecret string, trusted ...netip.Prefix) *Hand
 		nodeOnlineRedeployAt:     make(map[int64]time.Time),
 		nodeOnlineRedeployQueued: make(map[int64]struct{}),
 		nodeOnlineRedeploying:    make(map[int64]struct{}),
+		nodeLocks:                make(map[int64]*nodeLockEntry),
 		loginLimiter:             newLoginRateLimiter(),
 		factorLimiter:            newLoginRateLimiter(),
 		trustedProxies:           trusted,

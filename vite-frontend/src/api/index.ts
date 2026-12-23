@@ -51,8 +51,9 @@ export const login = (data: LoginData) =>
 export const createNode = (data: NodeMutationPayload) =>
   Network.post("/node/create", data);
 export const getNodeList = () => Network.post<NodeApiItem[]>("/node/list");
-export const updateNode = (data: NodeMutationPayload) =>
-  Network.post("/node/update", data);
+export const updateNode = (
+  data: NodeMutationPayload & { expected?: NodeMutationPayload },
+) => Network.post("/node/update", data);
 /** Outcome of uninstalling the agent while deleting a server. */
 export type NodeUninstallOutcome = "done" | "pending" | "unsupported";
 export interface NodeDeleteResult {

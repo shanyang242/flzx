@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"sync"
 	"time"
 
 	"go-backend/internal/kernel"
@@ -31,17 +30,6 @@ var (
 	errSnapshotPending        = errors.New("切换快照尚未确认，保留原计费归属")
 	errKernelAlreadyConverged = errors.New("kernel already converged")
 )
-
-// kernelApplyLocks serializes renders and dispatches per kernel so two edits
-// in quick succession cannot reach the agent out of order.
-var kernelApplyLocks sync.Map
-
-func lockKernelApply(kernelID int64) func() {
-	v, _ := kernelApplyLocks.LoadOrStore(kernelID, &sync.Mutex{})
-	mu := v.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
-}
 
 type agentKernelState struct {
 	TCPFilter       *filterStats         `json:"tcpFilter,omitempty"`
@@ -184,7 +172,23 @@ func (h *Handler) buildKernelApplyPayloadInternal(k *model.NodeKernel, opts real
 
 // applyKernel pushes the current configuration of a realm kernel to its node.
 func (h *Handler) applyKernel(kernelID int64, install bool) error {
-	return h.applyKernelWith(kernelID, install, realmRenderOptions{})
+	return h.withKernelApplyLock(kernelID, func() error {
+		return h.applyKernelWithLocked(kernelID, install, realmRenderOptions{})
+	})
+}
+
+// Reconnect and drift repair start with a kernel ID. Join the same per-node
+// lock as the normal render path, including the first render on a new node.
+func (h *Handler) withKernelApplyLock(kernelID int64, apply func() error) error {
+	k, err := h.repo.GetNodeKernel(kernelID)
+	if err != nil {
+		return err
+	}
+	if k == nil {
+		return errors.New("内核不存在")
+	}
+	defer h.lockKernelApply(k.NodeID)()
+	return apply()
 }
 
 func kernelApplyConfirmed(state agentKernelState, hash string, enabled bool, filter *kernel.TCPFilter) bool {
@@ -195,8 +199,8 @@ func kernelApplyConfirmed(state agentKernelState, hash string, enabled bool, fil
 		(filter != nil || state.TCPFilter == nil)
 }
 
-func (h *Handler) applyKernelWith(kernelID int64, install bool, opts realmRenderOptions) error {
-	return h.applyKernelInternal(kernelID, install, opts.snapshotCounters, func(k *model.NodeKernel) (map[string]interface{}, string, []int64, error) {
+func (h *Handler) applyKernelWithLocked(kernelID int64, install bool, opts realmRenderOptions) error {
+	return h.applyKernelLocked(kernelID, install, opts.snapshotCounters, func(k *model.NodeKernel) (map[string]interface{}, string, []int64, error) {
 		return h.buildKernelApplyPayloadInternal(k, opts)
 	})
 }
@@ -205,22 +209,21 @@ func (h *Handler) applyKernelWith(kernelID int64, install bool, opts realmRender
 // matches the current DB render, skipping duplicate applies when a concurrent
 // operation has already converged the kernel after pollStartedAt.
 func (h *Handler) repairKernelDrift(kernelID int64, pollStartedAt int64) error {
-	return h.applyKernelInternal(kernelID, true, false, func(k *model.NodeKernel) (map[string]interface{}, string, []int64, error) {
-		payload, hash, activeForwardIDs, err := h.buildKernelApplyPayloadInternal(k, realmRenderOptions{})
-		if err != nil {
-			return nil, "", nil, err
-		}
-		if k.AppliedHash == hash && k.UpdatedTime >= pollStartedAt {
-			return nil, hash, activeForwardIDs, errKernelAlreadyConverged
-		}
-		return payload, hash, activeForwardIDs, nil
+	return h.withKernelApplyLock(kernelID, func() error {
+		return h.applyKernelLocked(kernelID, true, false, func(k *model.NodeKernel) (map[string]interface{}, string, []int64, error) {
+			payload, hash, activeForwardIDs, err := h.buildKernelApplyPayloadInternal(k, realmRenderOptions{})
+			if err != nil {
+				return nil, "", nil, err
+			}
+			if k.AppliedHash == hash && k.UpdatedTime >= pollStartedAt {
+				return nil, hash, activeForwardIDs, errKernelAlreadyConverged
+			}
+			return payload, hash, activeForwardIDs, nil
+		})
 	})
 }
 
-func (h *Handler) applyKernelInternal(kernelID int64, install bool, requireSnapshot bool, build func(*model.NodeKernel) (map[string]interface{}, string, []int64, error)) error {
-	unlock := lockKernelApply(kernelID)
-	defer unlock()
-
+func (h *Handler) applyKernelLocked(kernelID int64, install bool, requireSnapshot bool, build func(*model.NodeKernel) (map[string]interface{}, string, []int64, error)) error {
 	k, err := h.repo.GetNodeKernel(kernelID)
 	if err != nil {
 		return err
@@ -333,7 +336,10 @@ func (h *Handler) applyKernelInternal(kernelID int64, install bool, requireSnaps
 		fields["installed_version"] = truncate(state.Version, 100)
 	}
 	if err := h.repo.UpdateNodeKernelFields(k.ID, fields); err != nil {
-		return err
+		// The agent has acknowledged the render. Callers must compensate this
+		// node even if recording the acknowledgement itself failed.
+		log.Printf("save applied kernel state failed kernel_id=%d err=%v", k.ID, err)
+		return fmt.Errorf("%w（内核状态写入失败）", errUnconfirmedApply)
 	}
 	if (throughID > 0 || requireSnapshot) && accountingErr != "" {
 		return errSnapshotPending
