@@ -2,9 +2,19 @@
 
 第一次部署请按[安装面板](./install.md)创建空数据卷。面板可以反复重启并复用本版数据，遇到不兼容的数据库会停止启动，不会自动转换或清空原库。
 
+## 从 1.0.5 升级至 1.0.6
+
+1. 先[备份主控](#备份)，保留原有 `.env`、`JWT_SECRET`、数据卷、端口和反向代理配置。数据库新增的通知字段由主控启动时自动补充。
+2. 在原部署目录使用 [1.0.6 完整发布](https://github.com/shanyang242/flzx/releases/tag/1.0.6) 提供的 `docker-compose-v4.yml`。将 `.env` 中的 `FLZX_VERSION` 改为 `1.0.6`。若单独固定过前后端版本，请检查[版本覆盖项](#使用不同的组件版本)。要使用随版 Agent，移除旧的 `FLZX_AGENT_VERSION` 和 `FLZX_INSTALL_SCRIPT_SHA256` 覆盖项。
+3. 执行 `docker compose -f docker-compose-v4.yml config --images`，确认前后端均指向 `1.0.6`，再执行 `docker compose -f docker-compose-v4.yml up -d --pull always`。登录面板检查服务器状态、转发和计量。Telegram 运维通知和日报此时即可使用。
+
 ## 启用 Agent 在线升级
 
-首次启用时，先更新主控前后端并备份节点配置与计量状态。脚本部署的旧节点需在宿主机执行一次新版脚本的 **4. 保留配置升级**，确认 `flzx-agent` 和 `flzx-updater` 正常运行。以后可从[服务器页逐台升级](./agent.md#在线升级与回退)。使用 Docker 或 Docker Compose 时，继续在宿主机更新镜像，保留原有配置和数据卷。
+旧版 Agent 没有独立的升级服务。首次安装这项系统服务需要 root 权限，更新主控无法代替这一步。使用 1.0.6 脚本新装的节点已经包含升级服务。
+
+脚本部署的旧节点请先备份节点目录，在 **服务器** 页打开在线节点的 **更新说明 → 复制升级命令**，以 root 身份在该节点上直接执行。命令自动保留配置，无需选择菜单。若自行运行新版交互式安装脚本，选择 **4. 保留配置升级**。
+
+节点重启会中断该节点的连接。请逐台确认 `flzx-agent` 和 `flzx-updater` 正常运行，面板显示新版 Agent，转发和计量恢复后再继续。后续兼容版本可从[服务器页在线升级](./agent.md#在线升级与回退)。Docker 或 Docker Compose 节点仍需在宿主机更新镜像，保留原配置和数据卷。
 
 ## 从 1.0.4 升级至 1.0.5
 
@@ -63,7 +73,7 @@ docker compose -f docker-compose-v4.yml -f frontend-pin.yml up -d --no-deps --pu
 
 | 发布标签示例 | 部署配置 | 生效范围 |
 | --- | --- | --- |
-| `1.0.5` | `FLZX_VERSION=1.0.5` | 前后端的默认版本 |
+| `1.0.6` | `FLZX_VERSION=1.0.6` | 前后端的默认版本 |
 | `frontend-1.2.0` | `FLZX_FRONTEND_VERSION=1.2.0` | 仅前端 |
 | `backend-1.2.0` | `FLZX_BACKEND_VERSION=1.2.0` | 仅后端 |
 | `agent-1.2.0` | [Agent 标签和校验值](./agent.md#单独发布的-agent) | 节点安装命令 |

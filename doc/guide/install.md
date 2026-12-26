@@ -13,7 +13,7 @@
 
 ## 2. 下载配置与端口约束
 
-在新目录执行以下命令。输入[完整版本](https://github.com/shanyang242/flzx/releases/latest)的数字标签，例如 `1.0.5`。组件标签不能作为全局版本。脚本只在首次部署时创建 `.env`，前后端默认只监听本机。
+在新目录执行以下命令。输入[完整版本](https://github.com/shanyang242/flzx/releases/latest)的数字标签，例如 `1.0.6`。组件标签不能作为全局版本。脚本只在首次部署时创建 `.env`，前后端默认只监听本机。
 
 ```bash
 (
