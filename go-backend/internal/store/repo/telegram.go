@@ -14,7 +14,11 @@ func (r *Repository) TelegramSettings() (model.TelegramSettings, error) {
 	}
 	err := r.db.Where("id = ?", 1).Take(&cfg).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return model.TelegramSettings{ID: 1, Threshold: 5, WindowMinutes: 5, CooldownMinutes: 15}, nil
+		cfg = model.TelegramSettings{ID: 1, Threshold: 5, WindowMinutes: 5, CooldownMinutes: 15}
+		err = nil
+	}
+	if cfg.DailyReport.Time == "" {
+		cfg.DailyReport = model.TelegramDailyReport{Time: "08:00", Users: true, Tunnels: true, Forwards: true, Limit: 5}
 	}
 	return cfg, err
 }
@@ -24,5 +28,18 @@ func (r *Repository) SaveTelegramSettings(cfg model.TelegramSettings) error {
 		return err
 	}
 	cfg.ID = 1
-	return r.db.Save(&cfg).Error
+	// A test result or settings edit must never undo a delivery claim.
+	return r.db.Omit("ReportDay").Save(&cfg).Error
+}
+
+// ClaimTelegramReport records a local send date before the first network call.
+// Ambiguous network failures must not cause duplicate or partial replays.
+func (r *Repository) ClaimTelegramReport(revision int64, day string) (bool, error) {
+	if err := r.ensureReady(); err != nil {
+		return false, err
+	}
+	result := r.db.Model(&model.TelegramSettings{}).
+		Where("id = 1 AND revision = ? AND enabled = ? AND COALESCE(report_day, '') < ?", revision, true, day).
+		UpdateColumn("report_day", day)
+	return result.RowsAffected == 1, result.Error
 }

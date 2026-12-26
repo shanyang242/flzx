@@ -28,7 +28,7 @@
 
 写入未注册的配置键会被拒绝。批量更新只有在全部键和值通过校验后才会提交。
 
-## Telegram 登录通知
+## Telegram 登录通知和每日流量报告
 
 仅限管理员网页会话，以下接口均使用 JSON POST。渠道独立于常规配置，密钥不会通过查询接口返回。请管理员在面板直接填写密钥，不在对话或脚本里索取。
 
@@ -36,6 +36,25 @@
 |---|---|
 | `/api/v1/notification/telegram/get` | 传 `{}`，返回配置和 `configured`（已存密钥）、`lastTestAt`（毫秒）、`lastTestResult` |
 | `/api/v1/notification/telegram/save` | 完整提交 `revision`、`enabled`、`chatId`（字符串）、`topicId`（正整数或 0）、`success`、`failure`、`threshold`（1–30）、`windowMinutes`（1–60）、`cooldownMinutes`（1–1440）。`token` 省略或空值保留，替换时填写新值。清除用 `clearToken: true` 并关闭渠道 |
-| `/api/v1/notification/telegram/test` | 提交当前 `revision`，向已保存渠道发送一条模拟消息。仅在管理员明确请求时调用，每 10 秒最多一次 |
+| `/api/v1/notification/telegram/test` | 提交当前 `revision`，向已保存渠道发送一条模拟消息 |
+| `/api/v1/notification/telegram/test-report` | 提交当前 `revision`，立即向已保存渠道推送实际全站用量和所选排行，可能包含用户名、隧道名和规则名。先保存日报时区。手动测试不占用自动推送次数 |
 
-保存或测试遇到 409 先重新读取渠道，避免覆盖其他页面的修改。通知默认关闭，只对管理员账号的实际成功和认证失败生效。
+`get` 返回 `dailyReport`，`save` 可一并提交完整对象。整个字段省略时保留现有日报设置。
+
+```json
+{
+  "dailyReport": {
+    "enabled": false,
+    "time": "08:00",
+    "timeZone": "Asia/Shanghai",
+    "users": true,
+    "tunnels": true,
+    "forwards": true,
+    "limit": 5
+  }
+}
+```
+
+- `time` 用 24 小时制 `HH:mm`。`timeZone` 为 IANA 时区名，未配置时为空，前端首次填写浏览器时区。自动推送需要渠道和日报的 `enabled` 都为真。
+- `users` 控制昨日计费流量排行。`tunnels`、`forwards` 控制当前规则累计原始字节数的两项排行，隧道按规则归属汇总。`limit` 为 5、10、20 或 0（全部），各榜排除零流量。只有管理员时省略用户排行和规则所属用户名。
+- 两个测试接口仅在管理员明确请求相应测试时调用，共享 10 秒冷却。保存或测试遇到 409 先重新读取渠道，避免覆盖其他页面的修改。登录通知只针对管理员登录事件，日报统计所有用户。

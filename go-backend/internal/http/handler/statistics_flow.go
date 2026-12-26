@@ -129,6 +129,15 @@ func (h *Handler) pruneOldStatisticsFlow(now time.Time) {
 		now = time.Now()
 	}
 	cutoffMs := now.Add(-statisticsFlowRetention).UnixMilli()
+	// With a fall-back clock change, yesterday's first hour can be more
+	// than 48 hours old by the time a late report runs.
+	if cfg := h.telegram.active.Load(); cfg != nil && cfg.Enabled && cfg.DailyReport.Enabled {
+		if loc, err := reportLocation(cfg.DailyReport.TimeZone); err == nil {
+			local := now.In(loc)
+			start := time.Date(local.Year(), local.Month(), local.Day()-1, 0, 0, 0, 0, loc)
+			cutoffMs = min(cutoffMs, start.UnixMilli())
+		}
+	}
 	if err := h.repo.DeleteStatisticsFlowsBefore(cutoffMs); err != nil {
 		log.Printf("prune statistics_flow failed: %v", err)
 	}

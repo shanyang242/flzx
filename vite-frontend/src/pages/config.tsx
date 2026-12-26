@@ -185,6 +185,11 @@ const isSectionKey = (v: string | null): v is SectionKey =>
 const SEARCH_EXTRA: Array<[SectionKey, string, string?]> = [
   ["appearance", "外观模式", "默认主题支持浅色、深色和跟随系统"],
   ["notifications", "Telegram 渠道", "登录通知、失败告警、Bot Token、Chat ID"],
+  [
+    "notifications",
+    "每日流量报告",
+    "Telegram 日报、推送时间、时区、用户排行、隧道和转发规则累计用量",
+  ],
   ["security", "登录 IP 统计", "来源 IP、成功和失败次数"],
 ];
 
@@ -919,7 +924,7 @@ export default function ConfigPage() {
     appearance: `${tr(describeBackground(configs.app_bg_image))} · ${tr("规则页面精简模式")} ${onOff(
       "forward_compact_mode",
     )}`,
-    notifications: tr("Telegram 渠道与管理员登录通知"),
+    notifications: tr("Telegram 渠道、登录通知与每日流量报告"),
     security: `${tr("启用验证码")} ${onOff("captcha_enabled")}`,
   };
 

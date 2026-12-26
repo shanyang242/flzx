@@ -118,6 +118,13 @@ func (n loginNotice) message(panel string, cfg *model.TelegramSettings) string {
 		noticeLabel(panel), title, time.UnixMilli(n.event.At).Format("2006-01-02 15:04:05 MST -07:00"), n.name, n.event.IP, method, n.device)
 }
 
+func (h *Handler) telegramPanelName() string {
+	if item, err := h.repo.GetConfigByName("app_name"); err == nil && item != nil && strings.TrimSpace(item.Value) != "" {
+		return noticeLabel(item.Value)
+	}
+	return "FLZX"
+}
+
 func (h *Handler) runTelegram(ctx context.Context) {
 	var revision int64
 	groups := make(failureGroups)
@@ -137,10 +144,7 @@ func (h *Handler) runTelegram(ctx context.Context) {
 			if n.event.Result == "failure" && !groups.trigger(n.event, cfg) {
 				continue
 			}
-			name := "FLZX"
-			if item, err := h.repo.GetConfigByName("app_name"); err == nil && item != nil && strings.TrimSpace(item.Value) != "" {
-				name = item.Value
-			}
+			name := h.telegramPanelName()
 			if current := h.telegram.active.Load(); current.Revision != cfg.Revision {
 				continue
 			}

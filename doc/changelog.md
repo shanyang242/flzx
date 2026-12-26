@@ -2,6 +2,10 @@
 
 这里记录 FLZX 的发布版本。完整发布文件见 [GitHub Releases](https://github.com/shanyang242/flzx/releases)。
 
+## 未发布
+
+- 管理员可在[设置 → 通知](./guide/users.md#telegram-每日流量报告)开启 Telegram 每日流量报告，自选时间、时区和排行。日报展示全站昨日与今日计费流量、昨日峰值，以及隧道和转发规则的累计原始流量。更新主控前后端即可，节点无需升级。
+
 ## 1.0.5
 
 2026-12-23

@@ -6,6 +6,7 @@ import {
   getTelegram,
   saveTelegram,
   testTelegram,
+  testTelegramReport,
   type TelegramForm,
   type TelegramStatus,
 } from "@/api";
@@ -13,6 +14,11 @@ import { Button } from "@/shadcn-bridge/heroui/button";
 import { Input } from "@/shadcn-bridge/heroui/input";
 import { Switch } from "@/shadcn-bridge/heroui/switch";
 import { ConfigCard, ConfigCardGrid, Field } from "@/pages/config/section";
+import {
+  browserZone,
+  DailyReportCard,
+  reportValidation,
+} from "@/pages/config/daily-report";
 
 const hints = [
   ["windowMinutes", "窗口（分钟）", 60],
@@ -31,6 +37,7 @@ function editable(data: TelegramStatus): TelegramForm {
     threshold,
     windowMinutes,
     cooldownMinutes,
+    dailyReport,
   } = data;
 
   return {
@@ -43,6 +50,10 @@ function editable(data: TelegramStatus): TelegramForm {
     threshold,
     windowMinutes,
     cooldownMinutes,
+    dailyReport: {
+      ...dailyReport,
+      timeZone: dailyReport.timeZone || browserZone,
+    },
   };
 }
 
@@ -52,8 +63,9 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
   const [token, setToken] = useState("");
   const [clearToken, setClearToken] = useState(false);
   const [replace, setReplace] = useState(false);
-  const [busy, setBusy] = useState<"save" | "test" | null>(null);
+  const [busy, setBusy] = useState<"save" | "test" | "report" | null>(null);
   const [error, setError] = useState("");
+  const [reportError, setReportError] = useState("");
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<"success" | "failure">("success");
   const demo = import.meta.env.VITE_DEMO === "true";
@@ -65,6 +77,7 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
     setClearToken(false);
     setReplace(false);
     setError("");
+    setReportError("");
   }
   useEffect(() => {
     let live = true;
@@ -113,9 +126,21 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
       !Number.isInteger(form[key]) || form[key] < 1 || form[key] > max,
   );
   const canTest = !dirty && saved.configured && !!saved.chatId && !replace;
+  const needsZone =
+    !saved.dailyReport.timeZone && saved.configured && !!saved.chatId;
+  const canTestReport = canTest && !needsZone;
+  let reportHint = "测试会发送真实用量和所选排行，不影响定时推送。";
+
+  if (demo) reportHint = "演示环境不会发送日报。";
+  else if (!saved.configured || !saved.chatId)
+    reportHint = "请先保存 Bot Token 和 Chat ID，再测试日报。";
+  else if (dirty || needsZone)
+    reportHint = "保存后可向指定会话发送真实流量日报。";
+
   const locked = !!busy || demo;
   const change = (patch: Partial<TelegramForm>) => {
     setError("");
+    setReportError("");
     setForm({ ...form, ...patch });
   };
 
@@ -136,20 +161,26 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
       toast.success("通知设置已保存");
     } else setError(res.msg || "保存失败");
   }
-  async function test() {
-    if (!saved || !canTest || busy) return;
-    setBusy("test");
+  async function test(kind: "test" | "report") {
+    const report = kind === "report";
+
+    if (!saved || !(report ? canTestReport : canTest) || busy) return;
+    setBusy(kind);
     setError("");
-    const res = await testTelegram(saved.revision);
+    setReportError("");
+    const send = report ? testTelegramReport : testTelegram;
+    const res = await send(saved.revision);
 
     if (res.code === 0 && res.data) {
       reset(res.data);
-      toast.success("测试消息已发送");
+      toast.success(report ? "测试日报已发送" : "测试消息已发送");
     } else {
       const latest = await getTelegram();
 
       if (latest.code === 0 && latest.data) reset(latest.data);
-      setError(res.msg || "发送失败");
+      const showError = report ? setReportError : setError;
+
+      showError(res.msg || "发送失败");
     }
     setBusy(null);
   }
@@ -172,8 +203,9 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
   }
   const blocked =
     locked ||
-    !dirty ||
+    (!dirty && !needsZone) ||
     invalid ||
+    !!reportValidation(form.dailyReport) ||
     (form.enabled && missing.length > 0) ||
     (replace && !token.trim());
 
@@ -186,11 +218,7 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
       )}
       <ConfigCardGrid>
         <ConfigCard title="Telegram 渠道">
-          {toggle(
-            "enabled",
-            "启用渠道",
-            "开启并保存后，按登录通知开关自动发送。",
-          )}
+          {toggle("enabled", "启用渠道", "按下方设置发送登录通知和流量日报。")}
           <Field help="密钥由主控加密保存，保存后无法查看。" label="Bot Token">
             {saved.configured && !replace ? (
               <div className="flex flex-wrap items-center gap-2">
@@ -286,9 +314,8 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
             />
           </Field>
           <div className="rounded-xl bg-default-100 p-3 text-xs leading-5 text-default-600">
-            通知会把面板名、时间、结果、管理员账号、来源
-            IP、验证方式和设备摘要发送到所填 Telegram
-            会话。请确认会话成员有权查看这些信息。
+            登录通知含管理员账号、来源
+            IP、验证方式和设备摘要。日报可包含用户名、隧道名、规则名和用量。请确认会话成员有权查看这些信息。
           </div>
           <div className="space-y-2">
             {missing.length > 0 && (
@@ -312,7 +339,7 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
                 size="sm"
                 startContent={<Send size={14} />}
                 variant="flat"
-                onPress={test}
+                onPress={() => test("test")}
               >
                 发送测试消息
               </Button>
@@ -328,7 +355,7 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
               )}
             </div>
             <p className="text-xs leading-5 text-default-500">
-              仅向已保存的渠道发送模拟消息。关闭自动通知时也可测试。
+              “发送测试消息”只发模拟内容，渠道关闭时也可测试。
             </p>
             <p className="text-xs text-default-500" role="status">
               {saved.lastTestAt
@@ -383,7 +410,7 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
               : `${form.windowMinutes} 分钟内失败 ${form.threshold} 次后告警，冷却 ${form.cooldownMinutes} 分钟。限流、人机验证和挑战失效单独统计。`}
           </p>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-divider pt-4">
-            <span className="text-sm font-medium">通知预览</span>
+            <span className="text-sm font-medium">登录通知预览</span>
             <div className="flex gap-1">
               {(["success", "failure"] as const).map((key) => (
                 <Button
@@ -417,20 +444,57 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
               渠道已关闭，当前不会自动发送。
             </p>
           )}
-          {dirty && (
-            <div className="flex items-center gap-2 text-xs text-default-500">
-              <Button
-                color="primary"
-                isDisabled={blocked}
-                size="sm"
-                onPress={save}
-              >
-                保存全部修改
-              </Button>
-              同时保存渠道和登录通知
-            </div>
-          )}
         </ConfigCard>
+        <DailyReportCard
+          channelEnabled={form.enabled}
+          disabled={locked}
+          value={form.dailyReport}
+          onChange={(dailyReport) => change({ dailyReport })}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="min-w-0 flex-1 basis-56 text-xs leading-5 text-muted-data">
+              {reportHint}
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              {(dirty || needsZone) && (
+                <Button
+                  color="primary"
+                  isDisabled={blocked}
+                  isLoading={busy === "save"}
+                  size="sm"
+                  onPress={save}
+                >
+                  保存全部修改
+                </Button>
+              )}
+              <Button
+                isDisabled={locked || !canTestReport}
+                isLoading={busy === "report"}
+                size="sm"
+                startContent={<Send size={14} />}
+                variant="flat"
+                onPress={() => test("report")}
+              >
+                发送测试日报
+              </Button>
+              {dirty && (
+                <Button
+                  isDisabled={locked}
+                  size="sm"
+                  variant="light"
+                  onPress={() => reset(saved)}
+                >
+                  放弃修改
+                </Button>
+              )}
+            </div>
+          </div>
+          {(reportError || (dirty && error)) && (
+            <p className="text-sm text-danger" role="alert">
+              {reportError || error}
+            </p>
+          )}
+        </DailyReportCard>
       </ConfigCardGrid>
     </>
   );

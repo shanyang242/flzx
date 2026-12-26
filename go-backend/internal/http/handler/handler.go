@@ -163,7 +163,7 @@ func (h *Handler) GetUserAuthState(userID int64) (*auth.UserAuthState, error) {
 
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/login/stats", h.loginStats)
-	for _, action := range []string{"get", "save", "test"} {
+	for _, action := range []string{"get", "save", "test", "test-report"} {
 		mux.HandleFunc("/api/v1/notification/telegram/"+action, h.telegramSettings)
 	}
 	mux.HandleFunc("/api/v1/user/login", h.login)

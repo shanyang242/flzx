@@ -41,17 +41,18 @@ func (h *Handler) initTelegram() {
 }
 
 type telegramForm struct {
-	Revision        int64  `json:"revision"`
-	Enabled         bool   `json:"enabled"`
-	Token           string `json:"token"`
-	ClearToken      bool   `json:"clearToken"`
-	ChatID          string `json:"chatId"`
-	TopicID         int64  `json:"topicId"`
-	Success         bool   `json:"success"`
-	Failure         bool   `json:"failure"`
-	Threshold       int    `json:"threshold"`
-	WindowMinutes   int    `json:"windowMinutes"`
-	CooldownMinutes int    `json:"cooldownMinutes"`
+	Revision        int64                      `json:"revision"`
+	Enabled         bool                       `json:"enabled"`
+	Token           string                     `json:"token"`
+	ClearToken      bool                       `json:"clearToken"`
+	ChatID          string                     `json:"chatId"`
+	TopicID         int64                      `json:"topicId"`
+	Success         bool                       `json:"success"`
+	Failure         bool                       `json:"failure"`
+	Threshold       int                        `json:"threshold"`
+	WindowMinutes   int                        `json:"windowMinutes"`
+	CooldownMinutes int                        `json:"cooldownMinutes"`
+	DailyReport     *model.TelegramDailyReport `json:"dailyReport"`
 }
 
 var telegramToken = regexp.MustCompile(`^[1-9][0-9]{3,19}:[A-Za-z0-9_-]{20,128}$`)
@@ -75,7 +76,8 @@ func (h *Handler) telegramSettings(w http.ResponseWriter, r *http.Request) {
 		response.WriteJSON(w, response.Err(-2, "通知配置不可用"))
 		return
 	}
-	switch strings.TrimPrefix(r.URL.Path, "/api/v1/notification/telegram/") {
+	action := strings.TrimPrefix(r.URL.Path, "/api/v1/notification/telegram/")
+	switch action {
 	case "get":
 		writeTelegram(w, *cfg)
 	case "save":
@@ -85,7 +87,7 @@ func (h *Handler) telegramSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		h.saveTelegram(w, in)
-	case "test":
+	case "test", "test-report":
 		var in struct {
 			Revision int64 `json:"revision"`
 		}
@@ -93,7 +95,7 @@ func (h *Handler) telegramSettings(w http.ResponseWriter, r *http.Request) {
 			response.WriteJSON(w, response.Err(409, "请重新加载已保存的渠道"))
 			return
 		}
-		h.testTelegram(w, r, *cfg)
+		h.testTelegram(w, r, *cfg, action == "test-report")
 	default:
 		response.WriteJSON(w, response.ErrDefault("请求失败"))
 	}
@@ -134,6 +136,10 @@ func (h *Handler) saveTelegram(w http.ResponseWriter, in telegramForm) {
 		invalid("次数范围 1–30，统计窗口 1–60 分钟，冷却 1–1440 分钟")
 		return
 	}
+	if err := updateReportSchedule(&cfg, in, time.Now()); err != nil {
+		invalid(err.Error())
+		return
+	}
 	if in.ClearToken {
 		cfg.EncryptedToken = nil
 	}
@@ -170,13 +176,18 @@ func (h *Handler) saveTelegram(w http.ResponseWriter, in telegramForm) {
 	writeTelegram(w, cfg)
 }
 
-func (h *Handler) testTelegram(w http.ResponseWriter, r *http.Request, cfg model.TelegramSettings) {
+func (h *Handler) testTelegram(w http.ResponseWriter, r *http.Request, cfg model.TelegramSettings, report bool) {
 	if cfg.ChatID == "" || len(cfg.EncryptedToken) == 0 {
 		response.WriteJSON(w, response.ErrDefault("请先保存 Bot Token 和 Chat ID"))
 		return
 	}
 	t := &h.telegram
 	t.mu.Lock()
+	if cfg.Revision != t.active.Load().Revision {
+		t.mu.Unlock()
+		response.WriteJSON(w, response.Err(409, "渠道已变更，请重新加载"))
+		return
+	}
 	if time.Now().Before(t.nextTest) {
 		t.mu.Unlock()
 		response.WriteJSON(w, response.Err(429, "请在 10 秒后再试"))
@@ -184,17 +195,29 @@ func (h *Handler) testTelegram(w http.ResponseWriter, r *http.Request, cfg model
 	}
 	t.nextTest = time.Now().Add(10 * time.Second)
 	t.mu.Unlock()
-	err := h.sendTelegram(r.Context(), cfg, "FLZX · 通知测试\n这是一条模拟消息，未发生真实登录。")
-	cfg.LastTestAt = time.Now().UnixMilli()
-	cfg.LastTestResult = "测试消息已发送"
-	if err != nil {
-		cfg.LastTestResult = err.Error()
+	var err error
+	result := "测试消息已发送"
+	if report {
+		result = "测试日报已发送"
+		var messages []string
+		messages, err = h.telegramReportMessages(cfg.DailyReport, time.Now())
+		if err == nil {
+			err = h.sendTelegramReport(r.Context(), cfg, messages)
+		}
+	} else {
+		err = h.sendTelegram(r.Context(), cfg, "FLZX · 通知测试\n这是一条模拟消息，未发生真实登录。")
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if cfg.Revision != t.active.Load().Revision {
 		response.WriteJSON(w, response.Err(409, "渠道已变更，请重新加载"))
 		return
+	}
+	cfg = *t.active.Load()
+	cfg.LastTestAt = time.Now().UnixMilli()
+	cfg.LastTestResult = result
+	if err != nil {
+		cfg.LastTestResult = err.Error()
 	}
 	if e := h.repo.SaveTelegramSettings(cfg); e != nil {
 		response.WriteJSON(w, response.Err(-2, "保存测试结果失败"))

@@ -54,6 +54,13 @@ func initializeSchema(db *gorm.DB) error {
 					}
 				}
 			}
+			for _, field := range []string{"DailyReport", "ReportFrom", "ReportDay"} {
+				if !m.HasColumn(&model.TelegramSettings{}, field) {
+					if err := m.AddColumn(&model.TelegramSettings{}, field); err != nil {
+						return err
+					}
+				}
+			}
 			return nil
 		}
 

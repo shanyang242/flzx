@@ -267,6 +267,16 @@ export const getFlowStatistics = () =>
   Network.post<StatisticsFlowApiItem[]>("/flow/statistics");
 
 // 网站配置相关接口
+export interface TelegramDailyReport {
+  enabled: boolean;
+  time: string;
+  timeZone: string;
+  users: boolean;
+  tunnels: boolean;
+  forwards: boolean;
+  limit: number;
+}
+
 export interface TelegramForm {
   revision: number;
   enabled: boolean;
@@ -277,6 +287,7 @@ export interface TelegramForm {
   threshold: number;
   windowMinutes: number;
   cooldownMinutes: number;
+  dailyReport: TelegramDailyReport;
 }
 export interface TelegramStatus extends TelegramForm {
   configured: boolean;
@@ -291,6 +302,12 @@ export const saveTelegram = (
 ) => Network.post<TelegramStatus>("/notification/telegram/save", data);
 export const testTelegram = (revision: number) =>
   Network.post<TelegramStatus>("/notification/telegram/test", { revision });
+export const testTelegramReport = (revision: number) =>
+  Network.post<TelegramStatus>(
+    "/notification/telegram/test-report",
+    { revision },
+    { timeout: 120_000 },
+  );
 
 export interface LoginStatsQuery {
   from?: number;
