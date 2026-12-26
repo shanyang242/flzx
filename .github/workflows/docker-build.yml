@@ -72,6 +72,10 @@ jobs:
     needs: check-version
     if: needs.check-version.outputs.component == 'full' || needs.check-version.outputs.component == 'agent'
     runs-on: ubuntu-latest
+    environment: flzx-release
+    env:
+      # Public Ed25519 verification key for the official release line.
+      OFFICIAL_AGENT_PUBLIC_KEY: 2bfab220b4f076272fbeb06d581b9b28af00f6044855f183be40f66ecbb72f6f
     outputs:
       install_sha: ${{ steps.bundle.outputs.install_sha }}
     steps:
@@ -84,12 +88,14 @@ jobs:
         working-directory: go-agent
         env:
           VERSION: ${{ needs.check-version.outputs.version }}
-          FLZX_AGENT_SIGNING_KEY: ${{ secrets.FLZX_AGENT_SIGNING_KEY }}
+          FLZX_AGENT_SIGNING_KEY: ${{ github.repository != 'shanyang242/flzx' && secrets.FLZX_AGENT_SIGNING_KEY || '' }}
         run: |
           mkdir -p ../artifacts
-          # Optional Ed25519 pin. Never pass the private key to the compiler.
           pin=""
-          if [[ -n "$FLZX_AGENT_SIGNING_KEY" ]]; then
+          if [[ "$GITHUB_REPOSITORY" == "shanyang242/flzx" ]]; then
+            pin="$OFFICIAL_AGENT_PUBLIC_KEY"
+            [[ "$pin" =~ ^[a-f0-9]{64}$ ]]
+          elif [[ -n "$FLZX_AGENT_SIGNING_KEY" ]]; then
             pin=$(node ../.github/scripts/agent-sign.mjs public)
           fi
           unset FLZX_AGENT_SIGNING_KEY
@@ -101,11 +107,14 @@ jobs:
         env:
           TAG: ${{ needs.check-version.outputs.tag }}
         run: bash .github/scripts/agent-bundle.sh "$TAG" "$GITHUB_REPOSITORY" artifacts
-      - name: Sign pinned installer when a release key is configured
+      - name: Sign pinned installer and verify the official signing key
         env:
           FLZX_AGENT_SIGNING_KEY: ${{ secrets.FLZX_AGENT_SIGNING_KEY }}
         run: |
-          if [[ -n "$FLZX_AGENT_SIGNING_KEY" ]]; then
+          if [[ "$GITHUB_REPOSITORY" == "shanyang242/flzx" ]]; then
+            [[ -n "$FLZX_AGENT_SIGNING_KEY" ]] || { echo "::error::Missing Agent signing key"; exit 1; }
+            node .github/scripts/agent-sign.mjs sign "$OFFICIAL_AGENT_PUBLIC_KEY"
+          elif [[ -n "$FLZX_AGENT_SIGNING_KEY" ]]; then
             node .github/scripts/agent-sign.mjs sign
           fi
       - uses: actions/upload-artifact@v6

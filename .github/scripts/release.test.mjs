@@ -189,14 +189,15 @@ test("online agent releases pin the signing key and authenticate the complete in
   const signer = resolve(".github/scripts/agent-sign.mjs");
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const env = { ...process.env, FLZX_AGENT_SIGNING_KEY: privateKey.export({ format: "pem", type: "pkcs8" }) };
-  const run = action => execFileSync(process.execPath, [signer, action], { cwd, env });
+  const run = (...args) => execFileSync(process.execPath, [signer, ...args], { cwd, env, stdio: "pipe" });
   const raw = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url");
   assert.equal(run("public").toString().trim(), raw.toString("hex"));
   mkdirSync(join(cwd, "artifacts"));
   const path = join(cwd, "artifacts", "install.sh");
   const installer = readFileSync("install.sh");
   writeFileSync(path, installer);
-  run("sign");
+  assert.throws(() => run("sign", "0".repeat(64)), /does not match/);
+  run("sign", raw.toString("hex"));
   const signature = readFileSync(path + ".sig");
   assert.equal(verify(null, installer, publicKey, signature), true);
   assert.equal(verify(null, installer.subarray(1), publicKey, signature), false);
