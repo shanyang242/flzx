@@ -35,6 +35,9 @@ PINNED_VERSION=""
 # 固定二进制 SHA-256 摘要（Release 构建时自动填充，防止镜像或传输篡改）
 PINNED_SHA256_AMD64=""
 PINNED_SHA256_ARM64=""
+# A change to the installed units, accounts or Realm ABI that requires a
+# manual install must also change this compatibility marker.
+UPDATE_PROTOCOL="1"
 
 # 获取系统架构
 get_architecture() {
@@ -48,9 +51,12 @@ get_architecture() {
 resolve_agent_installation() {
   local etc_root="${AGENT_ETC_ROOT:-/etc}"
   AGENT_NAME="flzx-agent"
+  UPDATER_NAME="flzx-updater"
   INSTALL_DIR="$etc_root/flzx-agent"
   AGENT_SYSTEMD_SERVICE_FILE="$etc_root/systemd/system/$AGENT_NAME.service"
   AGENT_OPENRC_SERVICE_FILE="$etc_root/init.d/$AGENT_NAME"
+  UPDATER_SYSTEMD_SERVICE_FILE="$etc_root/systemd/system/$UPDATER_NAME.service"
+  UPDATER_OPENRC_SERVICE_FILE="$etc_root/init.d/$UPDATER_NAME"
 }
 SERVICE_MANAGER="${SERVICE_MANAGER:-}"
 
@@ -62,6 +68,7 @@ ensure_alpine_runtime_dependencies() {
 
   command -v curl >/dev/null 2>&1 || missing_packages+=(curl)
   command -v nft >/dev/null 2>&1 || missing_packages+=(nftables)
+  command -v flock >/dev/null 2>&1 || missing_packages+=(flock)
   [[ -f /etc/ssl/certs/ca-certificates.crt ]] || missing_packages+=(ca-certificates)
 
   if [[ ${#missing_packages[@]} -eq 0 ]]; then
@@ -286,26 +293,28 @@ agent_service_exists() {
 
 stop_agent_service() {
   ensure_service_manager || return 1
+  local name="${1:-$AGENT_NAME}"
 
   case "$SERVICE_MANAGER" in
     systemd)
-      systemctl stop "$AGENT_NAME" 2>/dev/null
+      systemctl stop "$name" 2>/dev/null
       ;;
     openrc)
-      rc-service "$AGENT_NAME" stop 2>/dev/null
+      rc-service "$name" stop 2>/dev/null
       ;;
   esac
 }
 
 disable_agent_service() {
   ensure_service_manager || return 1
+  local name="${1:-$AGENT_NAME}"
 
   case "$SERVICE_MANAGER" in
     systemd)
-      systemctl disable "$AGENT_NAME" 2>/dev/null || true
+      systemctl disable "$name" 2>/dev/null || true
       ;;
     openrc)
-      rc-update del "$AGENT_NAME" default 2>/dev/null || true
+      rc-update del "$name" default 2>/dev/null || true
       ;;
   esac
 }
@@ -370,7 +379,7 @@ EOF
       ;;
     openrc)
       mkdir -p "$(dirname "$AGENT_OPENRC_SERVICE_FILE")"
-      cat > "$AGENT_OPENRC_SERVICE_FILE" <<EOF
+      cat > "$AGENT_OPENRC_SERVICE_FILE" <<EOF || return 1
 #!/sbin/openrc-run
 
 name="$AGENT_NAME"
@@ -391,31 +400,87 @@ EOF
   esac
 }
 
+# The updater must survive the Agent's restart. Only the local service
+# account can access its Unix socket. The Agent itself stays unprivileged.
+write_updater_service() {
+  case "$SERVICE_MANAGER" in
+    systemd)
+      cat > "$UPDATER_SYSTEMD_SERVICE_FILE" <<EOF
+[Unit]
+Description=FLZX Agent Updater
+After=network.target
+
+[Service]
+WorkingDirectory=$INSTALL_DIR
+ExecStart=$INSTALL_DIR/$AGENT_NAME -updater
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER
+ProtectSystem=strict
+ReadWritePaths=$INSTALL_DIR
+PrivateTmp=yes
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+EOF
+      ;;
+    openrc)
+      cat > "$UPDATER_OPENRC_SERVICE_FILE" <<EOF || return 1
+#!/sbin/openrc-run
+
+name="$UPDATER_NAME"
+description="FLZX Agent Updater"
+command="$INSTALL_DIR/$AGENT_NAME"
+command_args="-updater"
+directory="$INSTALL_DIR"
+command_background="yes"
+pidfile="/run/\${RC_SVCNAME}.pid"
+output_log="/dev/null"
+error_log="/dev/null"
+
+depend() {
+  need net
+}
+EOF
+      chmod 755 "$UPDATER_OPENRC_SERVICE_FILE"
+      ;;
+  esac
+}
+
 enable_and_start_agent_service() {
   ensure_service_manager || return 1
+  local name="${1:-$AGENT_NAME}"
 
   case "$SERVICE_MANAGER" in
     systemd)
       systemctl daemon-reload &&
-        systemctl enable "$AGENT_NAME" &&
-        systemctl start "$AGENT_NAME"
+        systemctl enable "$name" &&
+        systemctl start "$name" 9>&-
       ;;
     openrc)
-      rc-update add "$AGENT_NAME" default &&
-        rc-service "$AGENT_NAME" start
+      rc-update add "$name" default &&
+        rc-service "$name" start 9>&-
       ;;
   esac
 }
 
 agent_service_is_active() {
   ensure_service_manager || return 1
+  local name="${1:-$AGENT_NAME}"
 
   case "$SERVICE_MANAGER" in
     systemd)
-      systemctl is-active --quiet "$AGENT_NAME"
+      systemctl is-active --quiet "$name"
       ;;
     openrc)
-      rc-service "$AGENT_NAME" status >/dev/null 2>&1
+      rc-service "$name" status >/dev/null 2>&1
       ;;
   esac
 }
@@ -438,11 +503,11 @@ remove_agent_service() {
 
   case "$SERVICE_MANAGER" in
     systemd)
-      rm -f "$AGENT_SYSTEMD_SERVICE_FILE"
+      rm -f "$AGENT_SYSTEMD_SERVICE_FILE" "$UPDATER_SYSTEMD_SERVICE_FILE"
       systemctl daemon-reload 2>/dev/null || true
       ;;
     openrc)
-      rm -f "$AGENT_OPENRC_SERVICE_FILE"
+      rm -f "$AGENT_OPENRC_SERVICE_FILE" "$UPDATER_OPENRC_SERVICE_FILE"
       ;;
   esac
 }
@@ -452,10 +517,10 @@ agent_service_status_hint() {
 
   case "$SERVICE_MANAGER" in
     systemd)
-      echo "systemctl status $AGENT_NAME --no-pager"
+      echo "systemctl status ${1:-$AGENT_NAME} --no-pager"
       ;;
     openrc)
-      echo "rc-service $AGENT_NAME status"
+      echo "rc-service ${1:-$AGENT_NAME} status"
       ;;
   esac
 }
@@ -472,10 +537,36 @@ agent_service_file_path() {
   esac
 }
 
+updater_service_file_path() {
+  case "$SERVICE_MANAGER" in
+    systemd) echo "$UPDATER_SYSTEMD_SERVICE_FILE" ;;
+    openrc) echo "$UPDATER_OPENRC_SERVICE_FILE" ;;
+    *) return 1 ;;
+  esac
+}
+
+# Share an advisory lock with the online updater. Call from a subshell so
+# every return path releases it. Service daemons must never inherit fd 9.
+lock_agent_installation() {
+  local lock="$INSTALL_DIR/.update.lock" mask
+  if ! command -v flock >/dev/null 2>&1; then
+    echo "❌ 需要 flock 命令，请安装 util-linux（Alpine 安装 flock）。" >&2
+    return 1
+  fi
+  mask=$(umask)
+  umask 077
+  if [[ -L "$lock" || ( -e "$lock" && ! -f "$lock" ) ]] ||
+      ! exec 9>>"$lock" || ! flock -n 9; then
+    echo "❌ 无法锁定安装目录，请确认没有正在进行的升级或卸载。" >&2
+    return 1
+  fi
+  umask "$mask"
+}
+
 wait_for_agent_service_active() {
   local attempt
   for attempt in 1 2 3; do
-    if agent_service_is_active; then
+    if agent_service_is_active "${1:-$AGENT_NAME}"; then
       return 0
     fi
     if [[ $attempt -lt 3 ]]; then
@@ -554,7 +645,7 @@ while getopts "a:s:" opt; do
 done
 
 # 安装功能
-install_agent() {
+install_agent() (
   echo "🚀 开始安装 FLZX agent..."
 
   if [[ ${FLZX_KEEP_CONFIG:-0} == 1 ]]; then
@@ -570,6 +661,7 @@ install_agent() {
   ensure_service_accounts || { echo "❌ 请检查 FLZX 三个专用系统账户和同名组" >&2; return 1; }
   ensure_service_manager || return 1
   ensure_download_url_initialized || return 1
+  lock_agent_installation || return 1
   if ! command -v nft >/dev/null 2>&1 || ! nft list tables >/dev/null; then
     echo "❌ 需要 nftables 和计费权限，请在宿主机检查 nft list tables。" >&2
     return 1
@@ -582,7 +674,13 @@ install_agent() {
   local backup_config="$INSTALL_DIR/config.json.bak"
   local service_file=""
   local backup_service="$INSTALL_DIR/$AGENT_NAME.service.bak"
+  local updater_file backup_updater="$INSTALL_DIR/$UPDATER_NAME.service.bak"
   service_file=$(agent_service_file_path) || return 1
+  updater_file=$(updater_service_file_path) || return 1
+  if [[ -L "$updater_file" || -L "$service_file" ]]; then
+    echo "❌ 服务文件不能是符号链接。" >&2
+    return 1
+  fi
 
   # Check the proposed configuration without touching the running installation.
   local proposed
@@ -603,7 +701,7 @@ install_agent() {
   local has_backup_config=0
   local has_backup_service=0
   local had_existing_service=0
-  rm -f "$backup_binary" "$backup_config" "$backup_service"
+  rm -f "$backup_binary" "$backup_config" "$backup_service" "$backup_updater" || return 1
 
   if [[ -f "$target_binary" ]]; then
     if ! cp "$target_binary" "$backup_binary" || ! chmod +x "$backup_binary"; then
@@ -622,12 +720,20 @@ install_agent() {
     has_backup_config=1
   fi
   if [[ -f "$service_file" ]]; then
-    if ! cp "$service_file" "$backup_service"; then
+    if ! cp -p "$service_file" "$backup_service"; then
       rm -f "$tmp_binary" "$backup_binary" "$backup_config" "$backup_service"
       echo "❌ 备份已有服务文件失败，已中止安装并保留当前服务。" >&2
       return 1
     fi
     has_backup_service=1
+  fi
+
+  local updater_was_active=0 updater_started=0
+  if [[ -f "$updater_file" ]]; then
+    cp -p "$updater_file" "$backup_updater" || return 1
+    if agent_service_is_active "$UPDATER_NAME"; then
+      updater_was_active=1
+    fi
   fi
 
   local was_active=0
@@ -643,8 +749,19 @@ install_agent() {
     fi
   done
 
+  local update_state="" file
+  local -a update_files=(.update.json .agent-previous .update-restore .update-stage .update-backup)
   rollback_install() {
     rm -f "$tmp_binary"
+    if [[ $updater_started -eq 1 ]]; then
+      if ! stop_agent_service "$UPDATER_NAME" && agent_service_is_active "$UPDATER_NAME"; then
+        echo "⚠️ 无法停止升级服务，请检查运行状态和 $INSTALL_DIR 中的备份。" >&2
+        return 1
+      fi
+      if [[ ! -f "$backup_updater" ]]; then
+        disable_agent_service "$UPDATER_NAME"
+      fi
+    fi
     if ! stop_agent_service >/dev/null 2>&1 && agent_service_is_active; then
       echo "⚠️ 无法停止新服务，请检查运行状态和 $INSTALL_DIR 中的备份。" >&2
       return 1
@@ -677,6 +794,18 @@ install_agent() {
       disable_agent_service >/dev/null 2>&1 || true
       rm -f "$service_file"
     fi
+    if [[ -f "$backup_updater" ]]; then
+      mv -f "$backup_updater" "$updater_file" || failed=1
+    else
+      rm -f "$updater_file" || failed=1
+    fi
+    if [[ -n "$update_state" ]]; then
+      for file in "${update_files[@]}"; do
+        [[ -e "$update_state/$file" ]] || continue
+        mv -f "$update_state/$file" "$INSTALL_DIR/$file" || failed=1
+      done
+      rmdir "$update_state" || failed=1
+    fi
     if [[ $failed -ne 0 ]]; then
       echo "⚠️ 恢复文件失败，请检查 $INSTALL_DIR 中的备份。" >&2
       return 1
@@ -684,18 +813,43 @@ install_agent() {
     if [[ $was_active -eq 1 ]]; then
       if ! enable_and_start_agent_service || ! wait_for_agent_service_active; then
         echo "⚠️ 已恢复原文件，但原服务重启失败。" >&2
-        return 1
+        failed=1
       fi
     fi
+    if [[ $updater_was_active -eq 1 ]]; then
+      if ! enable_and_start_agent_service "$UPDATER_NAME" || ! wait_for_agent_service_active "$UPDATER_NAME"; then
+        echo "⚠️ 已恢复原文件，但升级服务重启失败。" >&2
+        failed=1
+      fi
+    fi
+    return "$failed"
   }
 
+  # Stop even during systemd's auto-restart delay to cancel a queued start.
+  if [[ -f "$updater_file" ]] && ! stop_agent_service "$UPDATER_NAME" &&
+     { [[ $SERVICE_MANAGER == systemd ]] || agent_service_is_active "$UPDATER_NAME"; }; then
+    echo "❌ 停止升级服务失败，已取消替换。" >&2
+    return 1
+  fi
   if agent_service_exists; then
     had_existing_service=1
     if agent_service_is_active; then
       was_active=1
-      stop_agent_service || { echo "❌ 停止服务失败，已取消替换。" >&2; return 1; }
+      if ! stop_agent_service; then
+        echo "❌ 停止服务失败，已取消替换。" >&2
+        if [[ $updater_was_active -eq 1 ]]; then enable_and_start_agent_service "$UPDATER_NAME"; fi
+        return 1
+      fi
     fi
   fi
+
+  # A manual install supersedes the updater's rollback point. Keep it until
+  # both new services have started, in case we must restore the old pair.
+  update_state=$(mktemp -d "$INSTALL_DIR/.manual-upgrade.XXXXXX") || { rollback_install; return 1; }
+  for file in "${update_files[@]}"; do
+    [[ -e "$INSTALL_DIR/$file" ]] || continue
+    mv "$INSTALL_DIR/$file" "$update_state/" || { rollback_install; return 1; }
+  done
 
   if ! mv -f "$tmp_binary" "$target_binary" || ! chmod 755 "$target_binary"; then
     echo "❌ 替换 FLZX agent 程序失败。" >&2
@@ -718,7 +872,7 @@ install_agent() {
     rm -f "$INSTALL_DIR/.uninstalled" || { rollback_install; return 1; }
   fi
   # 创建 systemd 或 OpenRC 服务
-  if ! write_agent_service; then
+  if ! write_agent_service || ! write_updater_service; then
     echo "❌ 写入服务文件失败。" >&2
     rollback_install
     return 1
@@ -733,18 +887,27 @@ install_agent() {
     return 1
   fi
 
-  rm -f "$backup_binary" "$backup_config" "$backup_service"
-  echo "✅ 安装完成，FLZX agent 服务已启动并设置为开机启动。"
+  updater_started=1
+  if ! enable_and_start_agent_service "$UPDATER_NAME" || ! wait_for_agent_service_active "$UPDATER_NAME" ||
+     ! (sleep 2 && agent_service_is_active "$UPDATER_NAME"); then
+    echo "❌ FLZX 升级服务启动失败，请检查服务状态。" >&2
+    agent_service_status_hint "$UPDATER_NAME" >&2
+    rollback_install
+    return 1
+  fi
+  rm -rf "$update_state"
+  rm -f "$backup_binary" "$backup_config" "$backup_service" "$backup_updater"
+  echo "✅ 安装完成，FLZX agent 和升级服务已启动并设置为开机启动。"
   echo "📁 配置目录: $INSTALL_DIR"
   echo "🔧 服务状态: $(agent_service_status)"
   return 0
-}
+)
 
 # 卸载功能
-uninstall_agent() {
+uninstall_agent() (
   echo "🗑️ 开始卸载 FLZX agent..."
   ensure_service_manager || return 1
-  if [[ ! -d "$INSTALL_DIR" ]]; then
+  if [[ ! -d "$INSTALL_DIR" || -L "$INSTALL_DIR" ]]; then
     echo "❌ FLZX agent 未安装。" >&2
     return 1
   fi
@@ -756,9 +919,22 @@ uninstall_agent() {
   fi
 
   # 停止并禁用服务
+  lock_agent_installation || return 1
+  local updater_file
+  updater_file=$(updater_service_file_path) || return 1
+  if [[ -f "$updater_file" ]]; then
+    if ! stop_agent_service "$UPDATER_NAME" && agent_service_is_active "$UPDATER_NAME"; then
+      echo "❌ 无法停止升级服务，已取消卸载。" >&2
+      return 1
+    fi
+    disable_agent_service "$UPDATER_NAME"
+  fi
   if agent_service_exists; then
     echo "🛑 停止并禁用服务..."
-    stop_agent_service
+    if ! stop_agent_service && agent_service_is_active; then
+      echo "❌ 无法停止 Agent 服务，已取消卸载。" >&2
+      return 1
+    fi
     disable_agent_service
   fi
 
@@ -769,7 +945,7 @@ uninstall_agent() {
   fi
 
   # 删除服务文件
-  if [[ -f "$AGENT_SYSTEMD_SERVICE_FILE" || -f "$AGENT_OPENRC_SERVICE_FILE" ]]; then
+  if [[ -f "$AGENT_SYSTEMD_SERVICE_FILE" || -f "$AGENT_OPENRC_SERVICE_FILE" || -f "$updater_file" ]]; then
     remove_agent_service
     echo "🧹 删除服务文件"
   fi
@@ -781,7 +957,7 @@ uninstall_agent() {
   fi
 
   echo "✅ 卸载完成"
-}
+)
 
 main() {
   resolve_agent_installation || return 1

@@ -39,10 +39,12 @@ type connWrap struct {
 }
 
 type nodeSession struct {
-	nodeID int64
-	secret string
-	conn   *connWrap
-	crypto *security.AESCrypto // 缓存的 AES 加密器，避免每条消息重建
+	nodeID  int64
+	secret  string
+	conn    *connWrap
+	crypto  *security.AESCrypto // 缓存的 AES 加密器，避免每条消息重建
+	version string
+	update  AgentUpdateStatus // guarded by Server.mu, never inherited across reconnects
 }
 
 type adminSession struct {
@@ -79,11 +81,12 @@ const (
 
 type CommandResult struct {
 	// Keep the original numeric representation for 64-bit kernel counters.
-	KernelData json.RawMessage        `json:"-"`
-	Type       string                 `json:"type"`
-	Success    bool                   `json:"success"`
-	Message    string                 `json:"message"`
-	Data       map[string]interface{} `json:"data,omitempty"`
+	KernelData  json.RawMessage        `json:"-"`
+	AgentUpdate *AgentUpdateStatus     `json:"-"`
+	Type        string                 `json:"type"`
+	Success     bool                   `json:"success"`
+	Message     string                 `json:"message"`
+	Data        map[string]interface{} `json:"data,omitempty"`
 }
 
 type Server struct {
@@ -105,6 +108,8 @@ type Server struct {
 }
 
 type SystemInfo struct {
+	AgentUpdate *AgentUpdateStatus `json:"agentUpdate,omitempty"`
+
 	Uptime           uint64  `json:"uptime"`
 	BytesReceived    uint64  `json:"bytes_received"`
 	BytesTransmitted uint64  `json:"bytes_transmitted"`
@@ -307,7 +312,8 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 	if old, ok := s.nodes[nodeID]; ok {
 		_ = old.conn.conn.Close()
 	}
-	ns := &nodeSession{nodeID: nodeID, secret: secret, conn: cw, crypto: nodeCrypto}
+	ns := &nodeSession{nodeID: nodeID, secret: secret, conn: cw, crypto: nodeCrypto, version: version}
+	delete(s.lastMetric, nodeID)
 	s.nodes[nodeID] = ns
 	s.mu.Unlock()
 
@@ -372,18 +378,7 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 					Data json.RawMessage `json:"data"`
 				}
 				if err := json.Unmarshal([]byte(msg), &envelope); err == nil && len(envelope.Data) > 0 {
-					// 解析 SystemInfo 并调用 hook
-					var sysInfo SystemInfo
-					if json.Unmarshal(envelope.Data, &sysInfo) == nil {
-						s.mu.RLock()
-						onMetric := s.onNodeMetric
-						s.mu.RUnlock()
-						if onMetric != nil {
-							onMetric(nodeID, sysInfo)
-						}
-					}
-					// 广播内层 data 给前端（保持平坦结构兼容性）
-					s.broadcastTyped(nodeID, "metric", string(envelope.Data))
+					s.handleNodeMetric(ns, envelope.Data)
 				}
 				continue
 			default:
@@ -396,6 +391,39 @@ func (s *Server) handleNode(w http.ResponseWriter, r *http.Request, nodeID int64
 
 		s.broadcastInfo(nodeID, msg)
 	}
+}
+
+func (s *Server) handleNodeMetric(ns *nodeSession, raw json.RawMessage) {
+	var info SystemInfo
+	if json.Unmarshal(raw, &info) != nil {
+		return
+	}
+	s.mu.Lock()
+	if s.nodes[ns.nodeID] != ns {
+		s.mu.Unlock()
+		return
+	}
+	ns.recordAgentStatus(info.AgentUpdate)
+	onMetric := s.onNodeMetric
+	s.mu.Unlock()
+	if onMetric != nil {
+		onMetric(ns.nodeID, info)
+	}
+	// Job details belong to the administrator's update API, not the
+	// dashboard metric stream or its reconnect replay. Preserve unknown
+	// metrics sent by newer agents.
+	if info.AgentUpdate != nil {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			return
+		}
+		delete(fields, "agentUpdate")
+		var err error
+		if raw, err = json.Marshal(fields); err != nil {
+			return
+		}
+	}
+	s.broadcastTyped(ns.nodeID, "metric", string(raw))
 }
 
 func newRequestID(prefix string) string {
@@ -509,6 +537,18 @@ func (s *Server) SendCommandContext(ctx context.Context, nodeID int64, cmdType s
 			}
 			return result, errors.New(result.Message)
 		}
+		if result.AgentUpdate != nil && result.Type == cmdType+"Response" {
+			s.mu.Lock()
+			if s.nodes[nodeID] != ns {
+				s.mu.Unlock()
+				return CommandResult{}, errors.New("服务器已重连，请重新检查状态")
+			}
+			if !ns.recordAgentStatus(result.AgentUpdate) {
+				s.mu.Unlock()
+				return CommandResult{}, errors.New("升级回执与当前 Agent 不匹配")
+			}
+			s.mu.Unlock()
+		}
 		return result, nil
 	case <-ctx.Done():
 		cleanup()
@@ -544,6 +584,11 @@ func (s *Server) tryResolvePending(nodeID int64, message string) bool {
 	}
 	if resp.Type == "KernelApplyResponse" || resp.Type == "KernelStatusResponse" {
 		result.KernelData = resp.Data
+	} else if resp.Type == "AgentUpdateStatusResponse" || resp.Type == "AgentUpdateResponse" || resp.Type == "AgentUpdateConfirmResponse" {
+		var update AgentUpdateStatus
+		if json.Unmarshal(resp.Data, &update) == nil {
+			result.AgentUpdate = &update
+		}
 	} else if len(resp.Data) > 0 {
 		var data map[string]interface{}
 		if err := json.Unmarshal(resp.Data, &data); err == nil {

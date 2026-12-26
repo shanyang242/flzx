@@ -23,7 +23,15 @@ func main() {
 	flag.BoolVar(&printVersion, "V", false, "print version")
 	checkConfig := flag.String("check-config", "", "validate a config file and exit without starting services")
 	role := flag.String("role", "", "internal service role")
+	updateService := flag.Bool("updater", false, "run the local script-install update service")
 	flag.Parse()
+
+	if *updateService {
+		if err := runUpdater(); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	if printVersion {
 		fmt.Fprintf(os.Stdout, "flzx-agent %s (%s %s/%s)\n",

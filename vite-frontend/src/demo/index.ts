@@ -7,6 +7,8 @@ import type {
 import axios from "axios";
 import toast from "react-hot-toast";
 
+import { demoAgent, demoAgentRequest } from "./agent-updates";
+
 import { t } from "@/i18n";
 import { writeLoginSession } from "@/utils/session";
 
@@ -270,6 +272,23 @@ async function answer(config: InternalAxiosRequestConfig) {
     };
   }
 
+  if (bare === "node/agent-status" || bare === "node/agent-update") {
+    if (role !== "admin")
+      return { code: 403, msg: "仅限管理员", ts: Date.now() };
+    const rows = (book["node/list"]?.[0]?.res.data ?? []) as {
+      id: number;
+      version: string;
+    }[];
+
+    return {
+      ...demoAgentRequest(
+        rows,
+        bare === "node/agent-update" ? JSON.parse(key) : undefined,
+      ),
+      ts: Date.now(),
+    };
+  }
+
   if (bare === "node/install") {
     const addr = "https://panel.demo.flzx.dev";
     const secret = "demo8f2c4a9e1b7d3f6a0c5e2b8d4f1a";
@@ -295,6 +314,11 @@ async function answer(config: InternalAxiosRequestConfig) {
   if (entries?.length && !write) {
     const hit = entries.find((e) => e.key === key) ?? entries[0];
     const cloned = structuredClone(hit.res);
+
+    if (bare === "node/list" && Array.isArray(cloned.data)) {
+      for (const n of cloned.data)
+        n.version = demoAgent(n.id, n.version).version;
+    }
 
     // This demo uses unscaled traffic examples for both counters.
     if (bare === "forward/list" && Array.isArray(cloned.data)) {

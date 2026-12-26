@@ -84,16 +84,30 @@ jobs:
         working-directory: go-agent
         env:
           VERSION: ${{ needs.check-version.outputs.version }}
+          FLZX_AGENT_SIGNING_KEY: ${{ secrets.FLZX_AGENT_SIGNING_KEY }}
         run: |
           mkdir -p ../artifacts
+          # Optional Ed25519 pin. Never pass the private key to the compiler.
+          pin=""
+          if [[ -n "$FLZX_AGENT_SIGNING_KEY" ]]; then
+            pin=$(node ../.github/scripts/agent-sign.mjs public)
+          fi
+          unset FLZX_AGENT_SIGNING_KEY
           for arch in amd64 arm64; do
-            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -ldflags="-s -w -X main.version=$VERSION" -o "../artifacts/flzx-agent-$arch" .
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -ldflags="-s -w -X main.version=$VERSION -X flzx-agent/internal/updater.repository=$GITHUB_REPOSITORY -X flzx-agent/internal/updater.signingKey=$pin" -o "../artifacts/flzx-agent-$arch" .
           done
       - name: Generate and verify the release installer
         id: bundle
         env:
           TAG: ${{ needs.check-version.outputs.tag }}
         run: bash .github/scripts/agent-bundle.sh "$TAG" "$GITHUB_REPOSITORY" artifacts
+      - name: Sign pinned installer when a release key is configured
+        env:
+          FLZX_AGENT_SIGNING_KEY: ${{ secrets.FLZX_AGENT_SIGNING_KEY }}
+        run: |
+          if [[ -n "$FLZX_AGENT_SIGNING_KEY" ]]; then
+            node .github/scripts/agent-sign.mjs sign
+          fi
       - uses: actions/upload-artifact@v6
         with:
           name: agent-bundle

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"flzx-agent/internal/crypto"
+	"flzx-agent/internal/updater"
 	"github.com/gorilla/websocket"
 	"github.com/shirou/gopsutil/v3/cpu"
 	"github.com/shirou/gopsutil/v3/disk"
@@ -33,28 +34,29 @@ import (
 
 // SystemInfo 系统信息结构体
 type SystemInfo struct {
-	Uptime           uint64     `json:"uptime"`
-	BytesReceived    uint64     `json:"bytes_received"`
-	BytesTransmitted uint64     `json:"bytes_transmitted"`
-	CPUUsage         float64    `json:"cpu_usage"`
-	MemoryUsage      float64    `json:"memory_usage"`
-	DiskUsage        float64    `json:"disk_usage"`
-	Load1            float64    `json:"load1"`
-	Load5            float64    `json:"load5"`
-	Load15           float64    `json:"load15"`
-	TCPConns         int64      `json:"tcp_conns"`
-	UDPConns         int64      `json:"udp_conns"`
-	NetInSpeed       int64      `json:"net_in_speed"`
-	NetOutSpeed      int64      `json:"net_out_speed"`
-	CPUCores         int        `json:"cpu_cores,omitempty"`
-	MemUsed          uint64     `json:"mem_used,omitempty"`
-	MemTotal         uint64     `json:"mem_total,omitempty"`
-	DiskUsed         uint64     `json:"disk_used,omitempty"`
-	DiskTotal        uint64     `json:"disk_total,omitempty"`
-	SwapUsed         uint64     `json:"swap_used,omitempty"`
-	SwapTotal        uint64     `json:"swap_total,omitempty"`
-	ProcessCount     int64      `json:"process_count,omitempty"`
-	Host             *HostFacts `json:"host,omitempty"`
+	AgentUpdate      *updater.Status `json:"agentUpdate,omitempty"`
+	Uptime           uint64          `json:"uptime"`
+	BytesReceived    uint64          `json:"bytes_received"`
+	BytesTransmitted uint64          `json:"bytes_transmitted"`
+	CPUUsage         float64         `json:"cpu_usage"`
+	MemoryUsage      float64         `json:"memory_usage"`
+	DiskUsage        float64         `json:"disk_usage"`
+	Load1            float64         `json:"load1"`
+	Load5            float64         `json:"load5"`
+	Load15           float64         `json:"load15"`
+	TCPConns         int64           `json:"tcp_conns"`
+	UDPConns         int64           `json:"udp_conns"`
+	NetInSpeed       int64           `json:"net_in_speed"`
+	NetOutSpeed      int64           `json:"net_out_speed"`
+	CPUCores         int             `json:"cpu_cores,omitempty"`
+	MemUsed          uint64          `json:"mem_used,omitempty"`
+	MemTotal         uint64          `json:"mem_total,omitempty"`
+	DiskUsed         uint64          `json:"disk_used,omitempty"`
+	DiskTotal        uint64          `json:"disk_total,omitempty"`
+	SwapUsed         uint64          `json:"swap_used,omitempty"`
+	SwapTotal        uint64          `json:"swap_total,omitempty"`
+	ProcessCount     int64           `json:"process_count,omitempty"`
+	Host             *HostFacts      `json:"host,omitempty"`
 }
 
 // NetworkStats 网络统计信息
@@ -541,7 +543,9 @@ func (w *WebSocketReporter) collectSystemInfo() SystemInfo {
 	lastNetBytesTransmitted = networkStats.BytesTransmitted
 	lastNetTime = now
 
+	update, _ := updater.Query(ServiceStateDir, w.version, InContainer(), "AgentUpdateStatus", nil)
 	return SystemInfo{
+		AgentUpdate:      &update,
 		Uptime:           getUptime(),
 		BytesReceived:    networkStats.BytesReceived,
 		BytesTransmitted: networkStats.BytesTransmitted,
@@ -800,6 +804,10 @@ func (w *WebSocketReporter) routeCommand(ctx context.Context, cmd CommandMessage
 	case "UninstallAgent":
 		err = w.handleUninstallAgent()
 		response.Type = "UninstallAgentResponse"
+
+	case "AgentUpdateStatus", "AgentUpdate", "AgentUpdateConfirm":
+		response.Type = cmd.Type + "Response"
+		response.Data, err = updater.Query(ServiceStateDir, w.version, InContainer(), cmd.Type, cmd.Data)
 
 	case "KernelApply", "KernelControl", "KernelStatus", "KernelReceiptAck":
 		response.Type = cmd.Type + "Response"

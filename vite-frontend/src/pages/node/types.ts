@@ -35,6 +35,7 @@ export interface Node {
   };
   extraIPs?: string;
   version?: string;
+  agentLabel?: string;
   /** What the agent reports about the machine (agents 3.9.0 on). */
   hostOs?: string;
   hostKernel?: string;

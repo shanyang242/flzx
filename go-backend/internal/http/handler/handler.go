@@ -54,6 +54,7 @@ type Handler struct {
 	forwardCleanupMu      sync.Mutex
 	realmDNS              realmDNSCache
 	filterReports         sync.Map // node ID -> last protocol filter report
+	agentChecks           sync.Map // at most one pending upgrade health check per node
 	nodeLocksMu           sync.Mutex
 	nodeLocks             map[int64]*nodeLockEntry
 	reservedTunnelSlotsMu sync.Mutex
@@ -133,6 +134,9 @@ func New(repo *repo.Repository, jwtSecret string, trusted ...netip.Prefix) *Hand
 	h.initTelegram()
 	h.wsServer.SetNodeOnlineHook(h.onNodeOnline)
 	h.wsServer.SetNodeMetricHook(func(nodeID int64, info ws.SystemInfo) {
+		if info.AgentUpdate != nil && info.AgentUpdate.Phase == "checking" {
+			h.checkAgentUpdate(nodeID)
+		}
 		if info.Host != nil {
 			go h.storeNodeHostFacts(nodeID, info.Host)
 		}
@@ -192,6 +196,8 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/api/v1/node/update", h.nodeUpdate)
 	mux.HandleFunc("/api/v1/node/delete", h.nodeDelete)
 	mux.HandleFunc("/api/v1/node/install", h.nodeInstall)
+	mux.HandleFunc("/api/v1/node/agent-status", h.nodeAgentStatus)
+	mux.HandleFunc("/api/v1/node/agent-update", h.nodeAgentUpdate)
 	mux.HandleFunc("/api/v1/node/update-order", h.nodeUpdateOrder)
 	mux.HandleFunc("/api/v1/node/dismiss-expiry-reminder", h.nodeDismissExpiryReminder)
 	mux.HandleFunc("/api/v1/node/batch-delete", h.nodeBatchDelete)

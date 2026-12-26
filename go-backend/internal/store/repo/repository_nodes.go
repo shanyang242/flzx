@@ -60,6 +60,17 @@ func (r *Repository) UpdateNodeStatus(nodeID int64, status int) error {
 
 // ─── List Methods (return map[string]interface{}) ────────────────────
 
+// ListNodeVersions avoids loading credentials and unrelated node configuration
+// on every update-progress refresh.
+func (r *Repository) ListNodeVersions() ([]model.Node, error) {
+	if err := r.ensureReady(); err != nil {
+		return nil, err
+	}
+	var nodes []model.Node
+	err := r.db.Select("id", "version").Order("inx ASC, id ASC").Find(&nodes).Error
+	return nodes, err
+}
+
 func (r *Repository) ListNodes() ([]map[string]interface{}, error) {
 	if err := r.ensureReady(); err != nil {
 		return nil, err

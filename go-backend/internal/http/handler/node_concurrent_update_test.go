@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"runtime"
 	"strings"
 	"sync"
@@ -45,9 +46,14 @@ func decodeAppliedRealm(t *testing.T, data json.RawMessage) appliedRealmSnapshot
 
 func startAsyncMockNode(t *testing.T, h *Handler, nodeID int64, secret string, reply func(cleanupAgentCommand) ws.CommandResult) {
 	t.Helper()
+	startVersionedMockNode(t, h, nodeID, secret, "", reply)
+}
+
+func startVersionedMockNode(t *testing.T, h *Handler, nodeID int64, secret, version string, reply func(cleanupAgentCommand) ws.CommandResult) func(any) error {
+	t.Helper()
 	ts := httptest.NewServer(h.wsServer)
 	t.Cleanup(ts.Close)
-	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"?type=1", http.Header{"X-Node-Secret": {secret}})
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(ts.URL, "http")+"?type=1&version="+url.QueryEscape(version), http.Header{"X-Node-Secret": {secret}})
 	if err != nil {
 		t.Fatalf("dial node %d: %v", nodeID, err)
 	}
@@ -107,6 +113,11 @@ func startAsyncMockNode(t *testing.T, h *Handler, nodeID int64, secret string, r
 	}
 	if !h.wsServer.IsNodeOnline(nodeID) {
 		t.Fatalf("mock node %d did not come online", nodeID)
+	}
+	return func(metric any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return writeEncryptedNodeJSON(conn, crypto, map[string]any{"type": "metric", "data": metric})
 	}
 }
 

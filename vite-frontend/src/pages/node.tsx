@@ -86,6 +86,11 @@ import {
   type InstallCommands,
 } from "@/pages/node/agent-modals";
 import { NodeFilterModal } from "@/pages/node/filter-modal";
+import {
+  AgentUpdateModal,
+  useAgentOverview,
+} from "@/pages/node/agent-update-modal";
+import { inProgress, updateLabel } from "@/pages/node/agent-update";
 import { NodeRow } from "@/pages/node/node-row";
 import {
   NodeCard,
@@ -177,6 +182,9 @@ export default function NodePage({
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [batchDeleteModalOpen, setBatchDeleteModalOpen] = useState(false);
   const [batchLoading, setBatchLoading] = useState(false);
+  const [updateIds, setUpdateIds] = useState<number[] | null>(null);
+  const { overview: agentOverview, jobs: agentJobs } =
+    useAgentOverview(!updateIds);
 
   // 安装命令相关状态
   const [installCommandModal, setInstallCommandModal] = useState(false);
@@ -938,7 +946,29 @@ export default function NodePage({
     );
   }, []);
 
-  const localNodes = sortedNodes;
+  const agentById = useMemo(
+    () => new Map(agentOverview?.nodes.map((agent) => [agent.id, agent])),
+    [agentOverview],
+  );
+  const localNodes = useMemo(
+    () =>
+      sortedNodes.map((node) => {
+        const agent = agentById.get(node.id);
+
+        if (
+          !agent ||
+          (node.connectionStatus !== "online" && !inProgress[agent.phase])
+        )
+          return node;
+        const agentLabel = updateLabel(
+          agent,
+          agentOverview?.targetVersion || "",
+        );
+
+        return agentLabel ? { ...node, agentLabel } : node;
+      }),
+    [sortedNodes, agentById, agentOverview],
+  );
 
   const filteredLocalNodes = useMemo(() => {
     const keywordFiltered = filterNodesByKeyword(
@@ -1142,6 +1172,11 @@ export default function NodePage({
         <SelectionBar
           actions={[
             {
+              key: "upgrade",
+              label: tr("升级"),
+              onPress: () => setUpdateIds(Array.from(selectedIds)),
+            },
+            {
               key: "delete",
               label: tr("删除"),
               danger: true,
@@ -1334,6 +1369,10 @@ export default function NodePage({
       {(() => {
         const node = nodeList.find((n) => n.id === sheetNodeId) ?? null;
         const online = node?.connectionStatus === "online";
+        const agent = node ? agentById.get(node.id) : undefined;
+        const active = agent && inProgress[agent.phase];
+        const available =
+          agent && updateLabel(agent, agentOverview?.targetVersion || "");
         const expiryMeta = node
           ? getNodeExpiryMeta(node.expiryTime, node.renewalCycle)
           : null;
@@ -1374,8 +1413,19 @@ export default function NodePage({
                     {
                       key: "install",
                       label: "安装命令",
-                      color: "primary" as const,
+                      color: available ? undefined : ("primary" as const),
                       onPress: () => handleCopyInstallCommand(node),
+                    },
+                    {
+                      key: "agent",
+                      label: active
+                        ? "升级进度"
+                        : agent && !agent.supported
+                          ? "更新说明"
+                          : "升级 Agent",
+                      color: available ? ("primary" as const) : undefined,
+                      disabled: !online && !active,
+                      onPress: () => setUpdateIds([node.id]),
                     },
                     {
                       key: "edit",
@@ -1465,6 +1515,17 @@ export default function NodePage({
         installCommands={installCommands}
         setInstallCommandModal={setInstallCommandModal}
       />
+      {updateIds && updateIds.length > 0 && (
+        <AgentUpdateModal
+          ids={updateIds}
+          jobs={agentJobs}
+          nodes={nodeList}
+          onClose={() => {
+            setUpdateIds(null);
+            void loadNodes({ silent: true });
+          }}
+        />
+      )}
 
       {/* 批量删除确认模态框 */}
       <BatchDeleteNodesModal

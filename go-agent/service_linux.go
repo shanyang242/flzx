@@ -14,10 +14,22 @@ import (
 
 	"flzx-agent/internal/agent"
 	"flzx-agent/internal/kernel"
+	"flzx-agent/internal/updater"
 	"golang.org/x/sys/unix"
 )
 
 const serviceDir = "/etc/flzx-agent"
+
+func runUpdater() error {
+	if agent.InContainer() || os.Geteuid() != 0 {
+		return errors.New("仅脚本安装的宿主机服务可运行更新程序")
+	}
+	id, err := serviceID("agent")
+	if err != nil {
+		return err
+	}
+	return updater.Run(version, id.Uid, id.Gid)
+}
 
 func serviceID(name string) (*syscall.Credential, error) {
 	u, err := user.Lookup("flzx-" + name)

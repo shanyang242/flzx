@@ -855,19 +855,7 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 	}
 	// Component releases have a namespaced Git tag but a numeric container tag.
 	version := strings.TrimPrefix(tag, "agent-")
-	scriptURL := fmt.Sprintf("https://github.com/%s/releases/latest/download/install.sh", githubRepo)
-	if tag != "latest" {
-		scriptURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/install.sh", githubRepo, tag)
-	}
-
-	// Keep the verified release origin independent of user-provided arguments.
-	const httpsOnly = " --proto '=https' --proto-redir '=https'"
-	cmd := "curl -fsSL " + scriptURL + " -o ./install.sh" + httpsOnly
-	if expectedSHA != "" {
-		cmd += fmt.Sprintf(" && printf '%%s  ./install.sh\\n' '%s' | sha256sum -c -", expectedSHA)
-	} else {
-		cmd += " && curl -fsSL " + scriptURL + ".sha256 -o ./install.sh.sha256" + httpsOnly + " && sha256sum -c ./install.sh.sha256 && rm -f ./install.sh.sha256"
-	}
+	cmd := downloadAgentInstaller(tag, expectedSHA)
 	cmd += " && chmod +x ./install.sh && ./install.sh -a " + shellQuote(address) + " -s " + shellQuote(secret)
 	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
 	case "docker":
@@ -885,6 +873,20 @@ func (h *Handler) nodeInstall(w http.ResponseWriter, r *http.Request) {
 	default:
 		response.WriteJSON(w, response.OK(cmd))
 	}
+}
+
+// Keep the verified release origin independent of user-provided arguments.
+func downloadAgentInstaller(tag, expectedSHA string) string {
+	scriptURL := fmt.Sprintf("https://github.com/%s/releases/latest/download/install.sh", githubRepo)
+	if tag != "latest" {
+		scriptURL = fmt.Sprintf("https://github.com/%s/releases/download/%s/install.sh", githubRepo, tag)
+	}
+	const httpsOnly = " --proto '=https' --proto-redir '=https'"
+	cmd := "curl -fsSL " + scriptURL + " -o ./install.sh" + httpsOnly
+	if expectedSHA != "" {
+		return cmd + fmt.Sprintf(" && printf '%%s  ./install.sh\\n' '%s' | sha256sum -c -", expectedSHA)
+	}
+	return cmd + " && curl -fsSL " + scriptURL + ".sha256 -o ./install.sh.sha256" + httpsOnly + " && sha256sum -c ./install.sh.sha256 && rm -f ./install.sh.sha256"
 }
 
 var agentReleaseTag = regexp.MustCompile(`^(agent-)?[0-9][0-9A-Za-z.-]{0,127}$`)

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { archiveFrontend, baseline, checkArchiveRequest, checkRefresh, compose, frontendChanges, plan, promotions,
@@ -184,6 +184,24 @@ test("standalone backend requires a trusted installer from a full release", () =
   assert.throws(() => baseline("frontend", { ...release, tag_name: "agent-1.2.3" }));
 });
 
+test("online agent releases pin the signing key and authenticate the complete installer", t => {
+  const cwd = scratch(t);
+  const signer = resolve(".github/scripts/agent-sign.mjs");
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const env = { ...process.env, FLZX_AGENT_SIGNING_KEY: privateKey.export({ format: "pem", type: "pkcs8" }) };
+  const run = action => execFileSync(process.execPath, [signer, action], { cwd, env });
+  const raw = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url");
+  assert.equal(run("public").toString().trim(), raw.toString("hex"));
+  mkdirSync(join(cwd, "artifacts"));
+  const path = join(cwd, "artifacts", "install.sh");
+  const installer = readFileSync("install.sh");
+  writeFileSync(path, installer);
+  run("sign");
+  const signature = readFileSync(path + ".sig");
+  assert.equal(verify(null, installer, publicKey, signature), true);
+  assert.equal(verify(null, installer.subarray(1), publicKey, signature), false);
+});
+
 for (const tag of [version, "agent-" + version]) {
   test(tag + ": release installer is pinned to both architecture binaries", t => {
     const cwd = scratch(t);
@@ -195,6 +213,7 @@ for (const tag of [version, "agent-" + version]) {
     for (const arch of ["amd64", "arm64"]) writeFileSync(join(out, "flzx-agent-" + arch), arch);
     bash(bundle, [tag, "example/flzx", out.replaceAll("\\", "/")], { cwd, env: { ...process.env, GITHUB_OUTPUT: "outputs" } });
     const script = read(join(out, "install.sh"));
+    assert.match(script, /^UPDATE_PROTOCOL="1"$/m);
     assert.ok(script.includes('REPO="example/flzx"'));
     assert.ok(script.includes('PINNED_VERSION="' + tag + '"'));
     for (const arch of ["amd64", "arm64"]) {

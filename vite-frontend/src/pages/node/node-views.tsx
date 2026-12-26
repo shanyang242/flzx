@@ -149,6 +149,11 @@ const NodeCardBody = memo(function NodeCardBody({
               {node.name}
             </span>
             <span className="sr-only">{status}</span>
+            {node.agentLabel && (
+              <Chip className="shrink-0" size="sm" variant="flat">
+                {node.agentLabel}
+              </Chip>
+            )}
           </div>
           <div
             className="flex shrink-0 items-center gap-1"
@@ -391,6 +396,11 @@ export function NodeTable({
                     >
                       {node.name}
                     </button>
+                    {node.agentLabel && (
+                      <Chip className="shrink-0" size="sm" variant="flat">
+                        {node.agentLabel}
+                      </Chip>
+                    )}
                     {node.nftError?.trim() && (
                       <Chip
                         color="warning"

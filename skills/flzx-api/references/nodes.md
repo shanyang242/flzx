@@ -8,6 +8,8 @@
 | `/api/v1/node/create` | 新建，见下面字段 |
 | `/api/v1/node/update` | `id` 加本次修改的字段，可用 `expected` 检查编辑前的值 |
 | `/api/v1/node/install` | `{"id":1,"mode":"all"}` 获取安装命令 |
+| `/api/v1/node/agent-status` | `{}` 查询主控固定的目标版本、手动升级命令和各节点的升级能力、进度 |
+| `/api/v1/node/agent-update` | `{"id":1,"action":"upgrade","targetVersion":"1.2.3"}` 对一台节点发起升级或回退 |
 | `/api/v1/node/delete` | `{"id":1,"uninstall":false}` |
 | `/api/v1/node/batch-delete` | `{"ids":[1,2],"uninstall":false}` |
 | `/api/v1/node/update-order` | `{"nodes":[{"id":1,"inx":0}]}` |
@@ -59,6 +61,17 @@
 
 安装命令将面板地址规范为 HTTPS，并校验域名、IPv6 和端口。脚本在停服前用校验过摘要的新版程序检查配置。Docker 显式重装时会解除当前数据卷的卸载标记。
 
+## Agent 在线升级和回退
+
+仅管理员可操作。升级和回退都需要重启被控端，会中断此节点上的连接。先明确操作的节点、目标版本和维护窗口。
+
+1. 调用 `agent-status`。外层 `targetTag` 是主控固定的完整发布标签，`targetVersion` 是不带 `agent-` 前缀的版本号，`manualCommand` 是保留原配置且不含节点密钥的升级命令。若未固定稳定版或安装脚本摘要无效，这三个字段为空，`reason` 说明原因。不要把安装命令当作升级命令。
+2. 在 `nodes` 中按 `id` 找到目标。每项返回 `mode`（`script`、`docker` 或 `unknown`）、`supported`、`version`、`phase`、`jobId`、`targetVersion`（该节点任务的目标）、`previousVersion` 和 `message`。仅在线、`mode="script"` 且 `supported=true` 的节点支持在线操作。老节点先在宿主机手动升级一次，Docker 或 Compose 需要更新镜像并重建容器。
+3. 升级时，向 `agent-update` 提交 `id`、`action:"upgrade"` 和外层 `targetVersion`。仅支持三段数字稳定版本，目标必须高于当前版本。回退时传 `action:"rollback"`，`targetVersion` 必须等于该节点非空的 `previousVersion`。回退使用本地保留的上一版本。不要提交下载地址、脚本、标签或校验值。
+4. 返回 `code=0` 说明节点接收了任务，`data` 是对应节点状态。保存 `jobId` 再查询 `agent-status`。状态包括 `idle`、`downloading`、`verifying`、`restarting`、`checking`、`succeeded`、`failed` 和 `rolled_back`。短暂离线期间可能查不到任务，避免重复下发。仅当任务编号一致、`phase="succeeded"` 且运行版本等于目标版本时判定成功。`rolled_back` 表示新版本未通过验收，已自动恢复原版本。
+
+主控会在切换前后检查转发配置、监听和计量状态。批量操作以相同接口逐台执行，失败、自动恢复或结果不确定时暂停，检查节点后再继续。
+
 ## 删除
 
 批量删除每次最多提交 100 个 `ids`，重复项也计入请求上限，同一节点只处理一次。先全局去重再分批，保持各批的 `uninstall` 选择一致。分别检查 `deleted`、`failed`、`uninstalled`、`pending`、`unsupported` 和 `warnings`。请求中断时停止后续操作并复查节点列表。
@@ -67,4 +80,4 @@
 
 删除会在卸载前检查最后一个转发入口和未结算回执。收到拒绝时，先为受影响规则增加可用入口或迁移规则，并等待回执处理完成。
 
-检查卸载结果 `done`、`pending`、`unsupported` 与 `warnings`。节点离线时不能把待处理卸载报告为已经完成。没有节点远程升级、回滚或多内核安装 API。
+检查卸载结果 `done`、`pending`、`unsupported` 与 `warnings`。节点离线时不能把待处理卸载报告为已经完成。

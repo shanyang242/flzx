@@ -80,8 +80,13 @@ const NodeRowContent = memo(function NodeRowContent({
   return (
     <ListRow
       badges={
-        showExpiry || Boolean(node.nftError?.trim()) ? (
-          <div className="flex shrink-0 items-center gap-1">
+        showExpiry || Boolean(node.nftError?.trim()) || node.agentLabel ? (
+          <div className="flex flex-wrap items-center gap-1">
+            {node.agentLabel && (
+              <Chip className="shrink-0" size="sm" variant="flat">
+                {node.agentLabel}
+              </Chip>
+            )}
             {node.nftError?.trim() && (
               <Chip
                 className="shrink-0"

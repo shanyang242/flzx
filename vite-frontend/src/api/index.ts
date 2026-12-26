@@ -51,6 +51,44 @@ export const login = (data: LoginData) =>
 export const createNode = (data: NodeMutationPayload) =>
   Network.post("/node/create", data);
 export const getNodeList = () => Network.post<NodeApiItem[]>("/node/list");
+export interface AgentStatus {
+  id: number;
+  mode: "script" | "docker" | "unknown";
+  supported: boolean;
+  version: string;
+  phase:
+    | "idle"
+    | "downloading"
+    | "verifying"
+    | "restarting"
+    | "checking"
+    | "succeeded"
+    | "failed"
+    | "rolled_back";
+  jobId: string;
+  targetVersion: string;
+  previousVersion: string;
+  message: string;
+}
+export interface AgentOverview {
+  targetTag: string;
+  targetVersion: string;
+  manualCommand: string;
+  reason?: string;
+  nodes: AgentStatus[];
+}
+export const getAgentStatus = () =>
+  Network.post<AgentOverview>("/node/agent-status");
+export const updateAgent = (
+  id: number,
+  action: "upgrade" | "rollback",
+  targetVersion: string,
+) =>
+  Network.post<AgentStatus>("/node/agent-update", {
+    id,
+    action,
+    targetVersion,
+  });
 export const updateNode = (
   data: NodeMutationPayload & { expected?: NodeMutationPayload },
 ) => Network.post("/node/update", data);
