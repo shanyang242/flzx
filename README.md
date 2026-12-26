@@ -27,6 +27,28 @@ FLZX 是个人自用的开源端口转发管理工具，基于 [FLYX](https://gi
 >
 > **仅供技术交流与学习。** 请在自己拥有或已获授权的环境中使用，自行承担使用风险。详见[免责声明](#免责声明)。
 
+## 🤖 AI 部署提示词
+
+复制以下提示词发送给具备服务器操作能力的 AI 助手，即可快速部署 FLZX 主控。
+
+```text
+请帮我在当前服务器部署 FLZX 主控面板。
+
+项目地址：https://github.com/shanyang242/flzx
+安装文档：https://shanyang242.github.io/flzx/guide/install
+
+请阅读官方文档，检查服务器环境，使用 Docker Compose 部署最新完整发布版本，仅安装主控，无需安装节点。
+
+部署前询问我是否需要配置域名及 HTTPS 反向代理，如不需要，请提供 SSH 隧道访问方式。
+如遇端口冲突或已有数据，请先询问我。
+
+部署完成后检查服务状态，告知我访问地址，并提示我在部署目录执行以下命令获取初始管理员账号和密码：
+
+docker compose -f docker-compose-v4.yml exec backend cat /app/data/initial-admin-credentials.txt
+
+提醒我首次登录后立即修改账号和密码。
+```
+
 ## 主要功能
 
 ### 隧道与转发
