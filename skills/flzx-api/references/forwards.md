@@ -81,4 +81,4 @@
 
 `POST /api/v1/forward/reset-flow` 的请求体为 `{"id":1}`，仅管理员可调用。它是重置计数的写操作，不是查询。
 
-列表的 `inFlow`、`outFlow` 是按隧道模式和倍率计算的计费字节。`rawInFlow`、`rawOutFlow` 为实际统计的原始字节。重置规则流量会清零两组计数。批量操作即使 `code: 0` 也可能有未完成项，请检查三项计数、`failures` 和 `warnings`。
+列表的 `inFlow`、`outFlow` 分别为用户上传、下载的计费字节数，按隧道模式和倍率计算。`rawInFlow`、`rawOutFlow` 分别为用户上传、下载的原始字节数。重置规则流量会清零两组计数。批量操作即使 `code: 0` 也可能有未完成项，请检查三项计数、`failures` 和 `warnings`。

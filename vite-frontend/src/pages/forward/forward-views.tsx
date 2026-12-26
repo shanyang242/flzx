@@ -76,9 +76,9 @@ export const getAddressCount = (addressString: string): number => {
 export const hasForwardFlow = (forward: Forward) =>
   getForwardDisplayFlow(forward) > 0 || forward.inFlow + forward.outFlow > 0;
 
-export const getForwardFlowText = (incoming = 0, outgoing = 0): string =>
-  incoming + outgoing > 0
-    ? `↑${formatTraffic(outgoing)} ↓${formatTraffic(incoming)}`
+export const getForwardFlowText = (inFlow = 0, outFlow = 0): string =>
+  inFlow + outFlow > 0
+    ? `↑${formatTraffic(inFlow)} ↓${formatTraffic(outFlow)}`
     : formatTraffic(0);
 
 interface ForwardRowRenderProps {
