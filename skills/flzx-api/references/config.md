@@ -28,7 +28,7 @@
 
 写入未注册的配置键会被拒绝。批量更新只有在全部键和值通过校验后才会提交。
 
-## Telegram 登录通知和每日流量报告
+## Telegram 登录通知、运维通知和每日流量报告
 
 仅限管理员网页会话，以下接口均使用 JSON POST。渠道独立于常规配置，密钥不会通过查询接口返回。请管理员在面板直接填写密钥，不在对话或脚本里索取。
 
@@ -38,6 +38,16 @@
 | `/api/v1/notification/telegram/save` | 完整提交 `revision`、`enabled`、`chatId`（字符串）、`topicId`（正整数或 0）、`success`、`failure`、`threshold`（1–30）、`windowMinutes`（1–60）、`cooldownMinutes`（1–1440）。`token` 省略或空值保留，替换时填写新值。清除用 `clearToken: true` 并关闭渠道 |
 | `/api/v1/notification/telegram/test` | 提交当前 `revision`，向已保存渠道发送一条模拟消息 |
 | `/api/v1/notification/telegram/test-report` | 提交当前 `revision`，立即向已保存渠道推送实际全站用量和所选排行，可能包含用户名、隧道名和规则名。先保存日报时区。手动测试不占用自动推送次数 |
+
+`get` 返回 `alerts`，`save` 可一并提交完整对象。省略整个对象保留已有设置，提交对象时请带齐五个布尔值。各项默认关闭，需要渠道 `enabled` 为真才推送。
+
+| `alerts` 字段 | 触发条件 |
+| --- | --- |
+| `nodeOffline` | 曾经连接的服务器持续离线满 2 分钟 |
+| `nodeRecovery` | 离线满 2 分钟后恢复，可独立于离线提醒开启 |
+| `trafficAbnormal` | 在线服务器持续出现计量异常满 5 分钟 |
+| `realmFailure` | 应运行的 Realm 自动重试后仍连续上报运行失败 |
+| `quotaExhausted` | 用户总配额或隧道配额耗尽，主控新触发转发暂停 |
 
 `get` 返回 `dailyReport`，`save` 可一并提交完整对象。整个字段省略时保留现有日报设置。
 

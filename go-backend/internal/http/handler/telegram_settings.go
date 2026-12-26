@@ -24,6 +24,8 @@ type telegramService struct {
 	mu        sync.Mutex
 	active    atomic.Pointer[model.TelegramSettings]
 	queue     chan loginNotice
+	alerts    chan telegramAlert
+	watches   map[int64]*telegramNodeWatch // guarded by mu
 	nextTest  time.Time
 	transport http.RoundTripper
 	timeout   time.Duration
@@ -31,6 +33,8 @@ type telegramService struct {
 
 func (h *Handler) initTelegram() {
 	h.telegram.queue = make(chan loginNotice, 64)
+	h.telegram.alerts = make(chan telegramAlert, 64)
+	h.telegram.watches = make(map[int64]*telegramNodeWatch)
 	h.telegram.timeout = 5 * time.Second
 	cfg, err := h.repo.TelegramSettings()
 	if err != nil {
@@ -52,6 +56,7 @@ type telegramForm struct {
 	Threshold       int                        `json:"threshold"`
 	WindowMinutes   int                        `json:"windowMinutes"`
 	CooldownMinutes int                        `json:"cooldownMinutes"`
+	Alerts          *model.TelegramAlerts      `json:"alerts"`
 	DailyReport     *model.TelegramDailyReport `json:"dailyReport"`
 }
 
@@ -140,6 +145,9 @@ func (h *Handler) saveTelegram(w http.ResponseWriter, in telegramForm) {
 		invalid(err.Error())
 		return
 	}
+	if in.Alerts != nil {
+		cfg.Alerts = *in.Alerts
+	}
 	if in.ClearToken {
 		cfg.EncryptedToken = nil
 	}
@@ -168,10 +176,12 @@ func (h *Handler) saveTelegram(w http.ResponseWriter, in telegramForm) {
 	cfg.Success, cfg.Failure = in.Success, in.Failure
 	cfg.Threshold, cfg.WindowMinutes, cfg.CooldownMinutes = in.Threshold, in.WindowMinutes, in.CooldownMinutes
 	cfg.Revision++
+	cfg.Incidents = activeIncidents(cfg)
 	if err := h.repo.SaveTelegramSettings(cfg); err != nil {
 		response.WriteJSON(w, response.Err(-2, "保存通知设置失败"))
 		return
 	}
+	t.trimWatches(cfg)
 	t.active.Store(&cfg)
 	writeTelegram(w, cfg)
 }

@@ -187,6 +187,11 @@ const SEARCH_EXTRA: Array<[SectionKey, string, string?]> = [
   ["notifications", "Telegram 渠道", "登录通知、失败告警、Bot Token、Chat ID"],
   [
     "notifications",
+    "运维通知",
+    "服务器离线、服务器恢复、流量统计异常、Realm 运行异常、用户流量耗尽",
+  ],
+  [
+    "notifications",
     "每日流量报告",
     "Telegram 日报、推送时间、时区、用户排行、隧道和转发规则累计用量",
   ],
@@ -924,7 +929,7 @@ export default function ConfigPage() {
     appearance: `${tr(describeBackground(configs.app_bg_image))} · ${tr("规则页面精简模式")} ${onOff(
       "forward_compact_mode",
     )}`,
-    notifications: tr("Telegram 渠道、登录通知与每日流量报告"),
+    notifications: tr("Telegram 渠道、登录与运维通知、流量日报"),
     security: `${tr("启用验证码")} ${onOff("captcha_enabled")}`,
   };
 

@@ -141,9 +141,13 @@ func (r *Repository) MarkForwardPausePending(forwardID int64, pauseReason string
 	if err := r.ensureReady(); err != nil {
 		return err
 	}
-	return r.db.Model(&model.Forward{}).Where("id = ?", forwardID).Updates(map[string]interface{}{
+	res := r.db.Model(&model.Forward{}).Where("id = ?", forwardID).Updates(map[string]interface{}{
 		"pause_reason": pauseReason, "pause_pending": 1, "resume_pending": 0, "updated_time": now,
-	}).Error
+	})
+	if res.Error == nil && res.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return res.Error
 }
 
 func (r *Repository) MarkForwardResumePending(forwardID int64, now int64) error {
@@ -156,6 +160,16 @@ func (r *Repository) MarkForwardResumePending(forwardID int64, now int64) error 
 			"status": 0, "pause_reason": model.ForwardPauseReasonQuota,
 			"pause_pending": 0, "resume_pending": 1, "updated_time": now,
 		}).Error
+}
+
+func (r *Repository) HasUnpausedUserForward(userID int64) (bool, error) {
+	if err := r.ensureReady(); err != nil {
+		return false, err
+	}
+	res := r.db.Select("id").
+		Where("user_id = ? AND status = 1 AND pause_pending = 0 AND pause_reason <> ?", userID, model.ForwardPauseReasonManual).
+		Limit(1).Find(&model.Forward{})
+	return res.RowsAffected > 0, res.Error
 }
 
 func (r *Repository) MarkUserActiveForwardsPausePending(userID int64, pauseReason string, now int64) error {

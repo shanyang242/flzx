@@ -26,6 +26,14 @@ const hints = [
   ["cooldownMinutes", "冷却（分钟）", 1440],
 ] as const;
 
+const alertOptions = [
+  ["nodeOffline", "服务器离线", "连续离线 2 分钟后通知。"],
+  ["nodeRecovery", "服务器恢复", "离线满 2 分钟后重新上线时通知。"],
+  ["trafficAbnormal", "流量统计异常", "统计异常持续 5 分钟后通知。"],
+  ["realmFailure", "Realm 运行异常", "Realm 自动恢复失败时通知。"],
+  ["quotaExhausted", "用户流量耗尽", "流量用尽并触发转发暂停时通知。"],
+] as const;
+
 function editable(data: TelegramStatus): TelegramForm {
   const {
     revision,
@@ -37,6 +45,7 @@ function editable(data: TelegramStatus): TelegramForm {
     threshold,
     windowMinutes,
     cooldownMinutes,
+    alerts,
     dailyReport,
   } = data;
 
@@ -50,6 +59,7 @@ function editable(data: TelegramStatus): TelegramForm {
     threshold,
     windowMinutes,
     cooldownMinutes,
+    alerts,
     dailyReport: {
       ...dailyReport,
       timeZone: dailyReport.timeZone || browserZone,
@@ -111,10 +121,9 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
       </div>
     );
 
+  const savedForm = editable(saved);
   const dirty =
-    !!token ||
-    clearToken ||
-    JSON.stringify(form) !== JSON.stringify(editable(saved));
+    !!token || clearToken || JSON.stringify(form) !== JSON.stringify(savedForm);
   const needsToken =
     (!saved.configured || clearToken || replace) && !token.trim();
   const missing = [
@@ -208,6 +217,33 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
     !!reportValidation(form.dailyReport) ||
     (form.enabled && missing.length > 0) ||
     (replace && !token.trim());
+  const alertsDirty = alertOptions.some(
+    ([key]) => form.alerts?.[key] !== saved.alerts?.[key],
+  );
+  const showReportActions =
+    !alertsDirty ||
+    JSON.stringify(form.dailyReport) !== JSON.stringify(savedForm.dailyReport);
+  const saveChanges = (dirty || needsZone) && (
+    <Button
+      color="primary"
+      isDisabled={blocked}
+      isLoading={busy === "save"}
+      size="sm"
+      onPress={save}
+    >
+      保存全部修改
+    </Button>
+  );
+  const discardChanges = dirty && (
+    <Button
+      isDisabled={locked}
+      size="sm"
+      variant="light"
+      onPress={() => reset(saved)}
+    >
+      放弃修改
+    </Button>
+  );
 
   return (
     <>
@@ -218,7 +254,11 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
       )}
       <ConfigCardGrid>
         <ConfigCard title="Telegram 渠道">
-          {toggle("enabled", "启用渠道", "按下方设置发送登录通知和流量日报。")}
+          {toggle(
+            "enabled",
+            "启用渠道",
+            "按下方设置发送登录通知、运维通知和流量日报。",
+          )}
           <Field help="密钥由主控加密保存，保存后无法查看。" label="Bot Token">
             {saved.configured && !replace ? (
               <div className="flex flex-wrap items-center gap-2">
@@ -315,7 +355,7 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
           </Field>
           <div className="rounded-xl bg-default-100 p-3 text-xs leading-5 text-default-600">
             登录通知含管理员账号、来源
-            IP、验证方式和设备摘要。日报可包含用户名、隧道名、规则名和用量。请确认会话成员有权查看这些信息。
+            IP、验证方式和设备摘要。运维通知和日报可能包含服务器名、用户名、隧道名、规则名和用量。请确认会话成员有权查看这些信息。
           </div>
           <div className="space-y-2">
             {missing.length > 0 && (
@@ -343,16 +383,7 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
               >
                 发送测试消息
               </Button>
-              {dirty && (
-                <Button
-                  isDisabled={locked}
-                  size="sm"
-                  variant="light"
-                  onPress={() => reset(saved)}
-                >
-                  放弃修改
-                </Button>
-              )}
+              {discardChanges}
             </div>
             <p className="text-xs leading-5 text-default-500">
               “发送测试消息”只发模拟内容，渠道关闭时也可测试。
@@ -445,6 +476,42 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
             </p>
           )}
         </ConfigCard>
+        {form.alerts && (
+          <ConfigCard fullWidth title="运维通知">
+            <div className="grid grid-cols-1 gap-y-4 lg:grid-cols-2 lg:gap-x-14">
+              {alertOptions.map(([key, label, help]) => (
+                <Field key={key} inline help={help} label={label}>
+                  <Switch
+                    aria-label={label}
+                    isDisabled={locked}
+                    isSelected={form.alerts[key]}
+                    size="sm"
+                    onValueChange={(v) =>
+                      change({ alerts: { ...form.alerts, [key]: v } })
+                    }
+                  />
+                </Field>
+              ))}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs leading-5 text-muted-data">
+                  同一异常持续期间只通知一次。
+                  {!form.enabled && "当前渠道已关闭。"}
+                </p>
+                {alertsDirty && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {saveChanges}
+                    {discardChanges}
+                  </div>
+                )}
+                {alertsDirty && error && (
+                  <p className="text-sm text-danger" role="alert">
+                    {error}
+                  </p>
+                )}
+              </div>
+            </div>
+          </ConfigCard>
+        )}
         <DailyReportCard
           channelEnabled={form.enabled}
           disabled={locked}
@@ -456,17 +523,7 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
               {reportHint}
             </p>
             <div className="flex flex-wrap items-center gap-2">
-              {(dirty || needsZone) && (
-                <Button
-                  color="primary"
-                  isDisabled={blocked}
-                  isLoading={busy === "save"}
-                  size="sm"
-                  onPress={save}
-                >
-                  保存全部修改
-                </Button>
-              )}
+              {showReportActions && saveChanges}
               <Button
                 isDisabled={locked || !canTestReport}
                 isLoading={busy === "report"}
@@ -477,19 +534,10 @@ export function NotificationSettings({ panelName }: { panelName: string }) {
               >
                 发送测试日报
               </Button>
-              {dirty && (
-                <Button
-                  isDisabled={locked}
-                  size="sm"
-                  variant="light"
-                  onPress={() => reset(saved)}
-                >
-                  放弃修改
-                </Button>
-              )}
+              {showReportActions && discardChanges}
             </div>
           </div>
-          {(reportError || (dirty && error)) && (
+          {(reportError || (showReportActions && dirty && error)) && (
             <p className="text-sm text-danger" role="alert">
               {reportError || error}
             </p>

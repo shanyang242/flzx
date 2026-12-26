@@ -94,6 +94,7 @@ type Server struct {
 	jwtSecret        string
 	upgrader         websocket.Upgrader
 	onNodeOnline     func(nodeID int64)
+	onNodeStatus     func(nodeID int64, online bool)
 	onNodeMetric     func(nodeID int64, info SystemInfo)
 	getUserAuthState func(userID int64) (*auth.UserAuthState, error)
 
@@ -152,6 +153,12 @@ func (s *Server) SetNodeOnlineHook(fn func(nodeID int64)) {
 	}
 	s.mu.Lock()
 	s.onNodeOnline = fn
+	s.mu.Unlock()
+}
+
+func (s *Server) SetNodeStatusHook(fn func(nodeID int64, online bool)) {
+	s.mu.Lock()
+	s.onNodeStatus = fn
 	s.mu.Unlock()
 }
 
@@ -635,6 +642,12 @@ func (s *Server) failPendingForNode(nodeID int64, message string) {
 }
 
 func (s *Server) broadcastStatus(nodeID int64, status int) {
+	s.mu.RLock()
+	hook := s.onNodeStatus
+	s.mu.RUnlock()
+	if hook != nil {
+		hook(nodeID, status == 1)
+	}
 	payload := map[string]interface{}{
 		"id":   strconv.FormatInt(nodeID, 10),
 		"type": "status",

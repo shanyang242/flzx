@@ -315,6 +315,14 @@ export interface TelegramDailyReport {
   limit: number;
 }
 
+export interface TelegramAlerts {
+  nodeOffline: boolean;
+  nodeRecovery: boolean;
+  trafficAbnormal: boolean;
+  realmFailure: boolean;
+  quotaExhausted: boolean;
+}
+
 export interface TelegramForm {
   revision: number;
   enabled: boolean;
@@ -325,6 +333,7 @@ export interface TelegramForm {
   threshold: number;
   windowMinutes: number;
   cooldownMinutes: number;
+  alerts: TelegramAlerts;
   dailyReport: TelegramDailyReport;
 }
 export interface TelegramStatus extends TelegramForm {

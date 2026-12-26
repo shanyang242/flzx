@@ -286,6 +286,16 @@ const tableFits = await evaluate(`(() => {
 })()`);
 if (!tableFits) problems.push("mobile forward: table cannot scroll");
 
+await visit("mobile", "config?section=notifications");
+const alertsReadOnly = await evaluate(`(() => {
+  const labels = ["服务器离线", "服务器恢复", "流量统计异常", "Realm 运行异常", "用户流量耗尽"];
+  return labels.every(name => {
+    const el = document.querySelector('#config-notifications [role="switch"][aria-label="' + name + '"]');
+    return el?.offsetWidth && el.disabled && el.getAttribute("aria-checked") === "false";
+  });
+})()`);
+if (!alertsReadOnly) problems.push("mobile notifications: operations alerts should be visible, off and read-only");
+
 await visit("mobile", "config?section=appearance");
 for (const mode of ["dark", "light", "system"]) {
   const applied = await evaluate(`(async () => {

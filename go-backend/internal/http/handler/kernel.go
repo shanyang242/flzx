@@ -479,7 +479,7 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 		// Compare against a fresh render from the database so a stale configHash
 		// left behind by a timed-out & rolled-back operation can never be falsely
 		// confirmed as applied.
-		_, targetHash, _, err := h.buildKernelApplyPayloadInternal(&k, realmRenderOptions{})
+		payload, targetHash, _, err := h.buildKernelApplyPayloadInternal(&k, realmRenderOptions{})
 		if err != nil || targetHash == "" {
 			// The last attempted hash may describe a rolled-back operation.
 			// Retry next poll and still process the counters below.
@@ -487,6 +487,7 @@ func (h *Handler) pollNodeKernels(nodeID int64, reconnecting bool) {
 			continue
 		}
 		s, ok := byType[k.KernelType]
+		h.observeRealm(nodeID, payload["enabled"] == true, ok && s.ConfigHash == targetHash, s)
 		if !ok || s.ConfigHash != targetHash || status.NftSyncPending {
 			// The reconnect path owns its own retry. On status polls, repair any
 			// drift between the agent's live configHash and the DB's desired hash.

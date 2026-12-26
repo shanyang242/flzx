@@ -160,7 +160,9 @@ func (h *Handler) pauseUserForwardsOnTunnelWithReason(userID, tunnelID int64, re
 		log.Printf("list active forwards user=%d tunnel=%d: %v", userID, tunnelID, err)
 		return
 	}
-	h.reconcileAutoForwardsLocked(forwards, &reason, false, false)
+	if h.reconcileAutoForwardsLocked(forwards, &reason, false, false) {
+		h.notifyQuotaExhausted(userID, tunnelID)
+	}
 }
 
 func (h *Handler) currentAutoPauseReasonForForward(f *forwardRecord, now int64) (string, error) {
@@ -208,10 +210,11 @@ type autoForwardReconcilePlan struct {
 // Persist intent for every candidate before issuing whole-node KernelApply RPCs,
 // sync each affected node once with the combined desired state, and confirm each
 // forward independently once all of its entry nodes have acknowledged the change.
-// All callers hold quotaControlMu.
-func (h *Handler) reconcileAutoForwardsLocked(forwards []forwardRecord, forcedReason *string, requireResumePending, requirePausePending bool) {
+// All callers hold quotaControlMu. Only a newly persisted quota pause of a
+// running rule counts as a trigger, even if the node needs a later retry.
+func (h *Handler) reconcileAutoForwardsLocked(forwards []forwardRecord, forcedReason *string, requireResumePending, requirePausePending bool) (quotaTriggered bool) {
 	if len(forwards) == 0 {
-		return
+		return false
 	}
 	now := time.Now().UnixMilli()
 	plans := make([]autoForwardReconcilePlan, 0, len(forwards))
@@ -269,6 +272,9 @@ func (h *Handler) reconcileAutoForwardsLocked(forwards []forwardRecord, forcedRe
 					log.Printf("apply %s forward=%d user=%d: %v", action, cur.ID, cur.UserID, err)
 					continue
 				}
+				if reason == model.ForwardPauseReasonQuota && cur.Status == 1 && cur.PausePending == 0 {
+					quotaTriggered = true
+				}
 			}
 		}
 
@@ -294,7 +300,7 @@ func (h *Handler) reconcileAutoForwardsLocked(forwards []forwardRecord, forcedRe
 		})
 	}
 	if len(plans) == 0 {
-		return
+		return quotaTriggered
 	}
 
 	nodeErrors := make(map[int64]error, len(allNodeIDs))
@@ -326,6 +332,7 @@ func (h *Handler) reconcileAutoForwardsLocked(forwards []forwardRecord, forcedRe
 			log.Printf("apply %s forward=%d user=%d: %v", plan.action, plan.forward.ID, plan.forward.UserID, err)
 		}
 	}
+	return quotaTriggered
 }
 
 func (h *Handler) retryPendingPauseForwards() {
@@ -745,10 +752,11 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 	flow, flowMiB := normalizeUserFlowQuota(req.Flow, req.FlowMiB)
 
 	var (
-		renewed     []forwardRecord
-		pauseReason string
-		businessErr error
-		txErr       error
+		renewed        []forwardRecord
+		pauseReason    string
+		quotaTriggered bool
+		businessErr    error
+		txErr          error
 	)
 	func() {
 		h.quotaControlMu.Lock()
@@ -801,6 +809,14 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 			}
 			pauseReason = userPauseReason(saved, now)
 			if pauseReason != model.ForwardPauseReasonNone {
+				// This edit pre-marks all pauses in the transaction, before
+				// reconciliation can distinguish a new pause from a retry.
+				cfg := h.telegram.active.Load()
+				if pauseReason == model.ForwardPauseReasonQuota && cfg != nil && cfg.Enabled && cfg.Alerts.QuotaExhausted {
+					// A notification lookup must never block enforcement.
+					active, err := tx.HasUnpausedUserForward(cur.ID)
+					quotaTriggered = err == nil && active
+				}
 				return tx.MarkUserActiveForwardsPausePending(cur.ID, pauseReason, now)
 			}
 			return nil
@@ -808,6 +824,9 @@ func (h *Handler) userUpdate(w http.ResponseWriter, r *http.Request) {
 		h.forwardPortMu.Unlock()
 		if txErr != nil {
 			return
+		}
+		if quotaTriggered {
+			h.notifyQuotaExhausted(req.ID, 0)
 		}
 		if pauseReason != model.ForwardPauseReasonNone {
 			h.pauseUserActiveForwardsWithReason(req.ID, pauseReason)

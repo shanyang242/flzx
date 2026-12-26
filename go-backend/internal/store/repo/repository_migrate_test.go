@@ -160,11 +160,11 @@ func TestTelegramReportMigrationPreservesChannel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate an existing v12 channel without the additive report fields.
+	// Simulate an existing v12 channel without report and operational alert fields.
 	if err := r.DB().Exec("INSERT INTO telegram_settings(id,revision,enabled,chat_id,encrypted_token,success) VALUES(1,9,1,'-10',X'010203',1)").Error; err != nil {
 		t.Fatal(err)
 	}
-	for _, column := range []string{"daily_report", "report_from", "report_day"} {
+	for _, column := range []string{"daily_report", "report_from", "report_day", "alerts", "incidents"} {
 		if err := r.DB().Exec("ALTER TABLE telegram_settings DROP COLUMN " + column).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -177,7 +177,8 @@ func TestTelegramReportMigrationPreservesChannel(t *testing.T) {
 	defer r.Close()
 	c, err := r.TelegramSettings()
 	if err != nil || c.Revision != 9 || !c.Enabled || !c.Success || c.ChatID != "-10" || !slices.Equal(c.EncryptedToken, []byte{1, 2, 3}) ||
-		c.DailyReport.Enabled || c.DailyReport.Time != "08:00" || c.DailyReport.Limit != 5 {
+		c.DailyReport.Enabled || c.DailyReport.Time != "08:00" || c.DailyReport.Limit != 5 ||
+		c.Alerts != (model.TelegramAlerts{}) || len(c.Incidents) != 0 {
 		t.Fatalf("upgrade failed: %+v %v", c, err)
 	}
 	if ok, err := r.ClaimTelegramReport(8, "2026-12-26"); ok || err != nil {

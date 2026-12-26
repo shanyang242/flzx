@@ -180,6 +180,13 @@ async function answer(config: InternalAxiosRequestConfig) {
         threshold: 5,
         windowMinutes: 5,
         cooldownMinutes: 15,
+        alerts: {
+          nodeOffline: false,
+          nodeRecovery: false,
+          trafficAbnormal: false,
+          realmFailure: false,
+          quotaExhausted: false,
+        },
         dailyReport: {
           enabled: false,
           time: "08:00",

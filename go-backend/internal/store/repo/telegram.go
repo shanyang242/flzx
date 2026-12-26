@@ -32,6 +32,16 @@ func (r *Repository) SaveTelegramSettings(cfg model.TelegramSettings) error {
 	return r.db.Omit("ReportDay").Save(&cfg).Error
 }
 
+// New node records have a NULL version until the first agent connection.
+func (r *Repository) TelegramNodes() ([]model.Node, error) {
+	if err := r.ensureReady(); err != nil {
+		return nil, err
+	}
+	var nodes []model.Node
+	err := r.db.Select("id", "name", "nft_error").Where("version IS NOT NULL").Find(&nodes).Error
+	return nodes, err
+}
+
 // ClaimTelegramReport records a local send date before the first network call.
 // Ambiguous network failures must not cause duplicate or partial replays.
 func (r *Repository) ClaimTelegramReport(revision int64, day string) (bool, error) {

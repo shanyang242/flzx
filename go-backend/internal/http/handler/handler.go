@@ -132,6 +132,7 @@ func New(repo *repo.Repository, jwtSecret string, trusted ...netip.Prefix) *Hand
 		diagnosisInFlight:        make(map[int64]int),
 	}
 	h.initTelegram()
+	h.wsServer.SetNodeStatusHook(h.observeNodeConnection)
 	h.wsServer.SetNodeOnlineHook(h.onNodeOnline)
 	h.wsServer.SetNodeMetricHook(func(nodeID int64, info ws.SystemInfo) {
 		if info.AgentUpdate != nil && info.AgentUpdate.Phase == "checking" {
