@@ -29,7 +29,7 @@ features:
   - title: nftables 流量统计
     details: 通过节点侧 nftables（inet flzx_kernel）按端口统计流量，支持单/双向计费模式、流量倍率与超额自动停用/重置恢复。切换计量表时，节点可补交未确认的计量回执，面板按回执去重。
   - title: 账号安全
-    details: 账号只使用网页会话，最长 24 小时，可查看和退出登录设备。用户可自行启用动态验证码。管理员可按来源 IP 查询登录结果，并选择是否启用 Telegram 提醒。
+    details: 账号只使用网页会话，最长 24 小时，可查看和退出登录设备。用户可自行启用动态验证码。管理员可启用 Turnstile 人机验证和 Telegram 提醒，并按来源 IP 查询登录结果。
   - title: 两个面板容器
     details: Go 后端使用 SQLite，前端由 Nginx 提供服务。同一版本内可单独更新前端，面板和节点镜像支持 Linux AMD64 / ARM64。新版节点将控制、转发和计费分开运行，启动 Realm 前核对程序摘要。
 ---

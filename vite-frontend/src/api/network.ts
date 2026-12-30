@@ -13,13 +13,19 @@ interface PanelAddress {
   inx: boolean;
 }
 
+export const PANEL_ADDRESS_CHANGED = "flzx:panel-address-changed";
+
 const setPanelAddressesFunc = (newAddress: PanelAddress[]) => {
+  const previous = baseURL;
+
   newAddress.forEach((item) => {
     if (item.inx) {
       baseURL = `${item.address}/api/v1/`;
       axios.defaults.baseURL = baseURL;
     }
   });
+  if (previous !== baseURL)
+    window.dispatchEvent(new Event(PANEL_ADDRESS_CHANGED));
 };
 
 function getWebViewPanelAddress() {
